@@ -345,26 +345,42 @@ function fitMobileRoom(screen: HTMLElement) {
   const viewport = window.visualViewport
   if (!viewport) return
   const phoneLayout = window.matchMedia('(max-width: 760px), (max-height: 520px) and (pointer: coarse)')
+  const chatInput = screen.querySelector('#chat-input')
   let frame = 0
-  let keyboardWasOpen = false
+  let viewportWidth = 0
+  let fullHeight = 0
+  let keyboard: 'chat' | 'form' | null = null
   function resize() {
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
-      if (!phoneLayout.matches || viewport!.scale > 1.05) {
+      const { width, height, offsetTop, scale } = viewport!
+      if (!phoneLayout.matches || scale > 1.05) {
         screen.style.removeProperty('--visible-height')
         screen.style.removeProperty('--visible-top')
         delete screen.dataset.keyboard
-        keyboardWasOpen = false
+        viewportWidth = 0
+        fullHeight = 0
+        keyboard = null
         return
       }
       const active = document.activeElement
       const editing = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement && !active.readOnly
-      const keyboard = editing && viewport!.height + 120 < window.innerHeight
-      screen.style.setProperty('--visible-height', `${Math.floor(viewport!.height)}px`)
-      screen.style.setProperty('--visible-top', `${Math.round(viewport!.offsetTop)}px`)
-      screen.dataset.keyboard = String(keyboard)
-      if (keyboard && !keyboardWasOpen) active.closest('form')?.scrollIntoView({ block: 'nearest' })
-      keyboardWasOpen = keyboard
+      const available = Math.max(height, window.innerHeight)
+      if (Math.abs(width - viewportWidth) > 24 || (!editing && keyboard === null)) fullHeight = available
+      else fullHeight = Math.max(fullHeight, available)
+      viewportWidth = width
+      screen.style.setProperty('--visible-height', `${Math.floor(height)}px`)
+      screen.style.setProperty('--visible-top', `${Math.round(offsetTop)}px`)
+
+      // Some web views shrink both heights. Keep the full height until the keyboard has closed.
+      let nextKeyboard = keyboard
+      if (height + 120 >= fullHeight) nextKeyboard = null
+      else if (editing) nextKeyboard = active === chatInput ? 'chat' : 'form'
+      if (nextKeyboard === keyboard) return
+      keyboard = nextKeyboard
+      if (keyboard) screen.dataset.keyboard = keyboard
+      else delete screen.dataset.keyboard
+      if (keyboard === 'form') active?.closest('form')?.scrollIntoView({ block: 'nearest' })
     })
   }
   viewport.addEventListener('resize', resize)

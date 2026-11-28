@@ -177,6 +177,7 @@ h1, h2, p, figure { margin: 0; }
 .room-main { min-width: 0; min-height: 0; max-height: 100%; overflow: auto; scrollbar-width: thin; }
 .player-stage {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   width: 100%;
   aspect-ratio: 16 / 9;
@@ -446,7 +447,6 @@ h1, h2, p, figure { margin: 0; }
   .player-panel { min-height: 0; }
   .player-panel > :not(.player-stage), .media-picker { flex-shrink: 0; }
   .player-stage {
-    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     aspect-ratio: var(--video-aspect-ratio, 16 / 9);
     min-height: 0;
     max-height: none;
@@ -483,8 +483,43 @@ h1, h2, p, figure { margin: 0; }
   .chat-panel { min-height: 148px; }
 }
 
-.room-screen[data-keyboard='true'] .room-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(170px, 1fr); overflow: auto; }
-.room-screen[data-keyboard='true'] .room-main { overflow: visible; }
+@media (max-width: 760px), (max-height: 520px) and (orientation: landscape) and (pointer: coarse) {
+  .player-panel { max-width: 100%; margin-inline: auto; }
+  @media (prefers-reduced-motion: no-preference) {
+    .player-panel { transition: max-width 180ms ease-out; }
+    .player-stage { transition: max-height 180ms ease-out; }
+  }
+}
+
+.room-screen[data-keyboard='form'] .room-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(170px, 1fr); overflow: auto; }
+.room-screen[data-keyboard='form'] .room-main { overflow: visible; }
+
+.room-screen[data-keyboard='chat'] {
+  --chat-preview-height: clamp(0px, calc(var(--visible-height, 100dvh) - env(safe-area-inset-top) - 182px), 115px);
+  grid-template-rows: minmax(0, 1fr);
+  padding-bottom: 0;
+}
+.room-screen[data-keyboard='chat'] .room-header,
+.room-screen[data-keyboard='chat'] .player-panel > :not(.player-stage, .sr-only),
+.room-screen[data-keyboard='chat'] .media-picker { display: none; }
+.room-screen[data-keyboard='chat'] .room-layout {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 6px;
+  padding-block: 6px;
+  overflow: hidden;
+  overflow: clip;
+}
+.room-screen[data-keyboard='chat'] .room-main {
+  position: relative;
+  z-index: 0;
+  max-height: max(0px, calc(var(--visible-height, 100dvh) - env(safe-area-inset-top) - 140px));
+  overflow: hidden;
+}
+.room-screen[data-keyboard='chat'] .player-panel { max-width: calc(var(--chat-preview-height) * 16 / 9); }
+.room-screen[data-keyboard='chat'] .player-stage { min-height: 0; max-height: max(0px, calc(var(--chat-preview-height) - 2px)); }
+.room-screen[data-keyboard='chat'] .chat-panel { position: relative; z-index: 1; min-height: 0; max-height: none; }
+.room-screen[data-keyboard='chat'] .chat-form textarea { max-height: 60px; }
 
 @media (max-width: 520px) {
   .shell { width: calc(100% - 30px); }

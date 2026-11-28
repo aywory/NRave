@@ -181,7 +181,7 @@ function closeTestRoom(t, host, guest, origin) {
   t.after(async () => {
     const match = host.url().match(/\/r\/([A-Za-z0-9_-]{16})\/?$/)
     if (match) await host.request.post(`${origin}/api/rooms/${match[1]}/close`, { headers: { Origin: origin } }).catch(() => {})
-    await Promise.all([host.close(), guest.close()])
+    await Promise.all([host.close(), guest?.close()])
   })
 }
 
@@ -946,13 +946,45 @@ test('На широком экране видео и чат используют
 })
 
 if (process.env.NRAVE_MOBILE_TESTS === '1') {
-  test('WebKit на телефонных размерах', { timeout: 60_000 }, async (t) => {
-    const app = await startServer({ port: 0 })
-    t.after(app.close)
+  async function setKeyboardViewport(page, height, offsetTop = 0, layoutHeight = height) {
+    await page.evaluate(({ height, offsetTop, layoutHeight }) => {
+      Object.defineProperties(visualViewport, {
+        height: { configurable: true, get: () => height },
+        offsetTop: { configurable: true, get: () => offsetTop },
+      })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => layoutHeight })
+      visualViewport.dispatchEvent(new Event('resize'))
+      visualViewport.dispatchEvent(new Event('scroll'))
+    }, { height, offsetTop, layoutHeight })
+  }
+
+  function waitForCompactChat(page) {
+    return page.waitForFunction(() => {
+      const stage = document.querySelector('#player-stage').getBoundingClientRect()
+      const video = document.querySelector('#room-video').getBoundingClientRect()
+      const chat = document.querySelector('#chat-panel').getBoundingClientRect()
+      const input = document.querySelector('#chat-input')
+      const field = input.getBoundingClientRect()
+      const send = document.querySelector('#chat-send').getBoundingClientRect()
+      const bottom = visualViewport.offsetTop + visualViewport.height
+      return document.querySelector('#room-screen').dataset.keyboard === 'chat'
+        && stage.width <= 205 && stage.height <= 115 && stage.bottom <= chat.top
+        && video.bottom <= stage.bottom + 1 && video.height <= stage.height + 1
+        && bottom - chat.bottom >= -1 && bottom - chat.bottom < 12
+        && field.bottom <= bottom && send.bottom <= bottom
+        && document.elementFromPoint(field.x + field.width / 2, field.y + field.height / 2) === input
+    }, undefined, { timeout: 5000 })
+  }
+
+  test('WebKit на телефонных размерах', { timeout: 90_000 }, async (t) => {
+    const target = process.env.NRAVE_TEST_ORIGIN
+    const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+    if (app.close) t.after(app.close)
     const browser = await webkit.launch()
-    t.after(() => browser.close())
     const host = await browser.newPage({ ...devices['iPhone 12'] })
     const guest = await browser.newPage({ ...devices['iPhone 12'] })
+    closeTestRoom(t, host, guest, app.origin)
+    t.after(() => browser.close())
     await openRoom(host, guest, app.origin, false)
 
     for (const [width, height] of [[375, 812], [390, 844], [393, 852], [402, 874], [430, 932], [440, 956], [844, 390]]) {
@@ -968,20 +1000,35 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
       }, { width, height }, { timeout: 5000 })
     }
 
-    await guest.setViewportSize({ width: 390, height: 844 })
+    await guest.setViewportSize({ width: 393, height: 852 })
+    await guest.waitForFunction(() => document.querySelector('#room-screen').style.getPropertyValue('--visible-height') === '852px')
     await sendChat(guest, 'Сообщение из WebKit')
     await chatMessage(host, 'Сообщение из WebKit').waitFor()
-    await guest.getByRole('textbox', { name: 'Сообщение' }).focus()
-    await guest.evaluate(() => {
-      Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => 360 })
-      visualViewport.dispatchEvent(new Event('resize'))
-    })
-    await guest.waitForFunction(() => document.querySelector('#room-screen')?.dataset.keyboard === 'true'
-      && document.querySelector('#chat-form').getBoundingClientRect().bottom <= 361)
+    const normal = await guest.locator('#player-stage').boundingBox()
+    const input = guest.getByRole('textbox', { name: 'Сообщение' })
+    await input.focus()
+    await setKeyboardViewport(guest, 324, 24)
+    await waitForCompactChat(guest)
+    const compact = await guest.locator('#player-stage').boundingBox()
+    assert.ok(compact.height >= 100 && compact.height < normal.height)
+    await input.fill('Сообщение при открытой клавиатуре')
+    await guest.getByRole('button', { name: 'Отправить', exact: true }).tap()
+    await chatMessage(host, 'Сообщение при открытой клавиатуре').waitFor()
+    await input.focus()
+    await setKeyboardViewport(guest, 195, 24)
+    await waitForCompactChat(guest)
+    await input.blur()
+    await guest.evaluate(() => new Promise(requestAnimationFrame))
+    await waitForCompactChat(guest)
+    await setKeyboardViewport(guest, 852)
+    await guest.waitForFunction((height) => !document.querySelector('#room-screen').dataset.keyboard
+      && Math.abs(document.querySelector('#player-stage').getBoundingClientRect().height - height) < 1,
+    normal.height)
 
     const chromiumBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
-    t.after(() => chromiumBrowser.close())
     const mobile = await chromiumBrowser.newPage({ ...devices['iPhone 12'] })
+    closeTestRoom(t, mobile, null, app.origin)
+    t.after(() => chromiumBrowser.close())
     await mobile.addInitScript(() => {
       const canPlay = HTMLMediaElement.prototype.canPlayType
       HTMLMediaElement.prototype.canPlayType = function (type) {
@@ -993,7 +1040,17 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await mobile.getByRole('button', { name: 'Воспроизвести' }).tap()
     await waitForPosition(mobile, 0.1, false)
     assert.match(await mobile.locator(VIDEO).evaluate((video) => video.currentSrc), /\/demo\.mp4$/)
-    t.diagnostic(`WebKit ${browser.version()}. 375–440 px, альбомная ориентация, чат и уменьшение высоты клавиатурой. Резервный MP4 воспроизведён в Chromium с мобильным размером.`)
+    await mobile.locator(VIDEO).evaluate((video) => { window.playingVideo = video })
+    const position = await mobile.locator(VIDEO).evaluate((video) => video.currentTime)
+    await mobile.getByRole('textbox', { name: 'Сообщение' }).focus()
+    await setKeyboardViewport(mobile, 324, 0, 844)
+    await waitForCompactChat(mobile)
+    await waitForPosition(mobile, position + 0.5, false)
+    await setKeyboardViewport(mobile, 844)
+    await mobile.waitForFunction(() => !document.querySelector('#room-screen').dataset.keyboard
+      && document.activeElement?.id === 'chat-input')
+    assert.ok(await mobile.locator(VIDEO).evaluate((video) => video === window.playingVideo && !video.paused))
+    t.diagnostic(`WebKit ${browser.version()}. 375–440 px, альбомная ориентация, чат при открытой клавиатуре. Видео уменьшилось с ${Math.round(normal.height)} до ${Math.round(compact.height)} px и восстановило размер. В Chromium резервный MP4 продолжил играть при открытии и закрытии клавиатуры.`)
   })
 }
 
