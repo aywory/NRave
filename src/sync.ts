@@ -43,6 +43,8 @@ const RATE_SETTLED_DRIFT = 0.08
 const CATCH_UP_DRIFT = 0.84
 const CATCH_UP_DELAY_MS = 400
 const SEEK_COOLDOWN_MS = 2800
+const SEEK_BUFFER_MARGIN = 0.25
+const RESUME_BUFFER_WAIT_MS = 2400
 
 export class RoomPlayer {
   private socket: WebSocket | null = null
@@ -59,6 +61,7 @@ export class RoomPlayer {
   private muted = true
   private nativeRequest: { revision: number; until: number } | null = null
   private preparation: Preparation | null = null
+  private resumeSeekRevision: number | null = null
   private ignorePlayerEventsUntil = 0
   private lastPlayAttempt = -Infinity
   private clockSamples: ClockSample[] = []
@@ -291,6 +294,7 @@ export class RoomPlayer {
   private holdLocalPlayback() {
     window.clearTimeout(this.scheduleTimer)
     this.driftStartedAt = null
+    this.resumeSeekRevision = null
     this.expectPlayerEvents()
     this.player?.pause()
     this.player?.setRate?.(1)
@@ -404,6 +408,7 @@ export class RoomPlayer {
     this.localMode = false
     this.nativeRequest = null
     this.preparation = null
+    this.resumeSeekRevision = null
     this.driftStartedAt = null
     this.lastSeekAt = -Infinity
     this.lastPlayAttempt = -Infinity
@@ -525,13 +530,29 @@ export class RoomPlayer {
     player.seek(position, playing)
   }
 
+  private finishResumeSeek(player: Player, reading: Reading, position: number, now: number) {
+    if (reading.mode === 'buffering') return false
+    const drift = position - reading.position
+    const canSeekWithinBuffer = (reading.bufferedAhead ?? 0) >= drift + SEEK_BUFFER_MARGIN
+    const needsMoreData = !reading.ready || (drift >= CATCH_UP_DRIFT && !canSeekWithinBuffer)
+    if (needsMoreData && now - this.lastSeekAt < RESUME_BUFFER_WAIT_MS) return false
+
+    this.resumeSeekRevision = null
+    // A cold seek can finish after the room has advanced. Align once in the loaded range before playing.
+    if (reading.ready && drift > 0.3 && canSeekWithinBuffer) {
+      this.seekPlayer(player, position, false, now)
+      return false
+    }
+    return true
+  }
+
   private correctDrift(player: Player, reading: Reading, position: number, now: number) {
     const drift = position - reading.position
     const needsSeek = drift >= CATCH_UP_DRIFT || (!player.setRate && drift < -1)
     this.driftStartedAt = needsSeek ? this.driftStartedAt ?? now : null
     const bufferedAhead = reading.bufferedAhead
     // Let the decoder keep playing until the destination has data to continue from.
-    const canSeekWithinBuffer = bufferedAhead === undefined || bufferedAhead >= drift + 0.25
+    const canSeekWithinBuffer = bufferedAhead === undefined || bufferedAhead >= drift + SEEK_BUFFER_MARGIN
     if (this.driftStartedAt !== null && now - this.driftStartedAt >= CATCH_UP_DELAY_MS && canSeekWithinBuffer
       && reading.seekable && now - this.lastSeekAt >= SEEK_COOLDOWN_MS) {
       this.seekPlayer(player, position, true, now)
@@ -582,6 +603,13 @@ export class RoomPlayer {
       const position = positionAt(state, now, duration)
       const playing = state.playing && (duration === null || position < duration)
       const nativeVideo = Boolean(player.setRate)
+      if (this.resumeSeekRevision !== null) {
+        if (!playing || this.resumeSeekRevision !== state.revision || force) this.resumeSeekRevision = null
+        else if (!this.finishResumeSeek(player, reading, position, observedAt)) {
+          this.emitView()
+          return
+        }
+      }
       if (state.revision !== this.appliedRevision || force) {
         this.driftStartedAt = null
         const starting = playing && (state.action === 'play' || this.appliedRevision < 0) && !force
@@ -590,13 +618,20 @@ export class RoomPlayer {
         const needsSeek = Math.abs(position - reading.position) > seekTolerance
         const newCommand = this.appliedRevision >= 0 && state.revision > this.appliedRevision
         const canSeek = reading.seekable && (newCommand || reading.mode !== 'buffering')
+        const resumeBeforePlaying = playing && nativeVideo && this.appliedRevision < 0 && reading.mode !== 'playing' && !gesture
         if (!needsSeek || canSeek) this.appliedRevision = state.revision
         if (!playing && (reading.mode === 'playing' || reading.mode === 'buffering')) {
           this.expectPlayerEvents()
           player.pause()
         }
-        if (needsSeek && canSeek) this.seekPlayer(player, position, playing, observedAt)
-        else player.setRate?.(1)
+        if (needsSeek && canSeek) {
+          if (resumeBeforePlaying) this.resumeSeekRevision = state.revision
+          this.seekPlayer(player, position, playing && !resumeBeforePlaying, observedAt)
+          if (resumeBeforePlaying) {
+            this.emitView()
+            return
+          }
+        } else player.setRate?.(1)
       } else if (playing && reading.mode === 'playing') {
         this.correctDrift(player, reading, position, observedAt)
       } else {
@@ -632,7 +667,8 @@ export class RoomPlayer {
     const preparing = Boolean(this.timeline?.start)
     const playing = preparing || Boolean(latest?.playing && (duration === null || positionAt(latest, Math.max(latest.effectiveAt, this.serverTime()), duration) < duration))
     const ready = Boolean(reading?.ready && !reading.error)
-    const available = ready && !document.hidden && !reading?.needsActivation && reading?.mode !== 'ad' && reading?.mode !== 'buffering'
+    const buffering = this.resumeSeekRevision !== null || reading?.mode === 'buffering'
+    const available = ready && !document.hidden && !reading?.needsActivation && reading?.mode !== 'ad' && !buffering
     if (this.connection === 'connected' && this.lastReadySent !== available) {
       this.send({ type: 'ready', ready: available, mediaVersion: this.mediaVersion, rtt: this.roundTripTime() })
       this.lastReadySent = available
@@ -645,7 +681,7 @@ export class RoomPlayer {
       playing,
       actualPlaying: reading?.mode === 'playing',
       ready,
-      buffering: reading?.mode === 'buffering',
+      buffering,
       preparing,
       startError: this.timeline?.startError ?? null,
       advertising: reading?.mode === 'ad',

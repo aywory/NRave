@@ -528,6 +528,30 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
   const newcomer = await guestBrowser.newPage()
   t.after(() => newcomer.close())
   await delayRoomMessages(newcomer, 130, 170)
+  await newcomer.addInitScript(() => {
+    const prototype = HTMLMediaElement.prototype
+    const time = Object.getOwnPropertyDescriptor(prototype, 'currentTime')
+    const seeking = Object.getOwnPropertyDescriptor(prototype, 'seeking')
+    let pending = null
+    let delayed = false
+    Object.defineProperty(prototype, 'seeking', {
+      ...seeking,
+      get() { return this === pending || seeking.get.call(this) },
+    })
+    Object.defineProperty(prototype, 'currentTime', {
+      ...time,
+      set(position) {
+        if (!delayed && this.id === 'room-video' && position > 1) {
+          delayed = true
+          pending = this
+          window.setTimeout(() => {
+            pending = null
+            time.set.call(this, position)
+          }, 1400)
+        } else time.set.call(this, position)
+      },
+    })
+  })
   await newcomer.goto(newUrl)
   await waitForPosition(newcomer, beforeSwap, false)
   assert.equal(await newcomer.locator('#chat-messages li').count(), 0)
@@ -693,7 +717,7 @@ function sampleYoutubeMetadata(endpoint, options) {
   }] })
 }
 
-test('Приглашение и синхронизация в двух браузерах', { timeout: 135_000 }, async (t) => {
+test('Приглашение и синхронизация в двух браузерах', { timeout: process.env.NRAVE_TEST_ORIGIN ? 220_000 : 135_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
   if (app.close) t.after(app.close)
@@ -739,22 +763,36 @@ test('Мобильный плеер сохраняет плавность при
   await Promise.all(pages.map(trackMedia))
   await openRoom(host, guest, app.origin)
   await host.getByRole('button', { name: 'Воспроизвести' }).click()
-  await eventGap(pages, 'playing')
-  await sampleGap(pages, { paused: false, samples: 3 })
+  let clockShift
+  const readyBy = Date.now() + 15_000
+  while (Date.now() < readyBy) {
+    const [hostPlayback, guestPlayback] = await positions(pages)
+    const difference = hostPlayback.position - guestPlayback.position
+    if (!hostPlayback.paused && !guestPlayback.paused && hostPlayback.position >= 1 && guestPlayback.position >= 1
+      && Math.abs(difference) <= 0.25) {
+      clockShift = 0.45 + difference
+      break
+    }
+    await wait(110)
+  }
+  assert.notEqual(clockShift, undefined, 'Плееры вышли на общую позицию до имитации расхождения')
 
-  await guest.locator(VIDEO).evaluate((video) => {
+  await guest.locator(VIDEO).evaluate((video, clockShift) => {
     const prototype = HTMLMediaElement.prototype
     const time = Object.getOwnPropertyDescriptor(prototype, 'currentTime')
     const ready = Object.getOwnPropertyDescriptor(prototype, 'readyState').get
     const buffer = Object.getOwnPropertyDescriptor(prototype, 'buffered').get
     const seeks = []
+    // Simulate the mobile playhead clock without seeking or making a media request from the test.
+    let clockOffset = clockShift
     let stalledAt = null
     let shortBuffer = false
     Object.defineProperties(video, {
       currentTime: {
-        get: () => stalledAt ?? time.get.call(video),
+        get: () => stalledAt ?? time.get.call(video) + clockOffset,
         set(position) {
           seeks.push({ from: video.currentTime, to: position })
+          clockOffset = 0
           time.set.call(video, position)
         },
       },
@@ -768,14 +806,13 @@ test('Мобильный плеер сохраняет плавность при
         video.dispatchEvent(new Event('waiting'))
       },
       recover() {
-        time.set.call(video, stalledAt)
+        clockOffset = stalledAt - time.get.call(video)
         stalledAt = null
         shortBuffer = true
       },
       allowFullBuffer() { shortBuffer = false },
     }
-    time.set.call(video, video.currentTime + 0.45)
-  })
+  }, clockShift)
 
   const smallGap = await sampleGap(pages, { paused: false, samples: 15 })
   const guestSeeks = () => guest.evaluate(() => window.mobilePlayback.seeks)
