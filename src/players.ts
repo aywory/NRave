@@ -124,7 +124,15 @@ function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
   let activation = false
   let playing: Promise<void> | null = null
   let failed = false
-  for (const event of ['loadedmetadata', 'durationchange', 'canplay', 'waiting', 'seeking', 'seeked', 'playing', 'pause', 'ended']) {
+  video.addEventListener('loadedmetadata', () => {
+    const { videoWidth, videoHeight } = video
+    const portrait = videoHeight > videoWidth
+    video.toggleAttribute('data-portrait', portrait)
+    if (!portrait && videoWidth && videoHeight) stage.style.setProperty('--video-aspect-ratio', `${videoWidth} / ${videoHeight}`)
+    else stage.style.removeProperty('--video-aspect-ratio')
+    report()
+  }, { signal: listeners.signal })
+  for (const event of ['durationchange', 'canplay', 'waiting', 'seeking', 'seeked', 'playing', 'pause', 'ended']) {
     video.addEventListener(event, () => report(), { signal: listeners.signal })
   }
   video.addEventListener('error', () => {
@@ -178,6 +186,7 @@ function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     },
     destroy() {
       listeners.abort()
+      stage.style.removeProperty('--video-aspect-ratio')
       video.pause()
       video.removeAttribute('src')
       video.load()

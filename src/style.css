@@ -439,6 +439,23 @@ h1, h2, p, figure { margin: 0; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
+@media (min-width: 761px) and (min-height: 521px) {
+  .room-screen .shell { width: calc(100% - clamp(20px, 2vw, 40px)); }
+  .room-layout { grid-template-columns: minmax(0, 1fr) clamp(300px, 20vw, 400px); gap: 12px; padding-block: 12px; }
+  .room-main, .player-panel { display: flex; flex-direction: column; }
+  .player-panel { min-height: 0; }
+  .player-panel > :not(.player-stage), .media-picker { flex-shrink: 0; }
+  .player-stage {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    aspect-ratio: var(--video-aspect-ratio, 16 / 9);
+    min-height: 0;
+    max-height: none;
+  }
+  .player-stage > video { object-fit: cover; }
+  .player-stage > video[data-portrait] { object-fit: contain; }
+  .chat-panel { max-height: none; }
+}
+
 @media (max-width: 880px) {
   .shell { width: calc(100% - 48px); }
   .home { grid-template-columns: 1fr; align-content: start; padding-block: 56px; gap: 30px; }

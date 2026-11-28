@@ -906,6 +906,45 @@ test('Мобильный плеер сохраняет плавность при
   t.diagnostic(`В мобильном профиле. Расхождение ${Math.round(smallGap * 1000)} мс без перемотки, после восстановления ${Math.round(recoveredGap * 1000)} мс.`)
 })
 
+test('На широком экране видео и чат используют доступное пространство', { timeout: 60_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  const hostBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const guestBrowser = await firefox.launch()
+  const host = await hostBrowser.newPage()
+  const guest = await guestBrowser.newPage()
+  const pages = [host, guest]
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([hostBrowser.close(), guestBrowser.close(), app.close?.()]))
+  await openRoom(host, guest, app.origin)
+
+  for (const [width, height] of [[1280, 720], [1916, 899], [2560, 1440]]) {
+    await Promise.all(pages.map(async (page) => {
+      await page.setViewportSize({ width, height })
+      await page.waitForFunction(({ width, height }) => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect()
+        const stage = box('#player-stage')
+        const video = box('#room-video')
+        const chat = box('#chat-panel')
+        const composer = box('#chat-form')
+        return stage.left <= 24 && width - chat.right <= 24 && stage.width >= width * 0.67
+          && chat.left > stage.right && chat.bottom >= height - 20 && composer.bottom <= height
+          && Math.abs(video.width - stage.width) < 1 && Math.abs(video.height - stage.height) < 1
+          && getComputedStyle(document.querySelector('#room-video')).objectFit === 'cover'
+          && box('.controls').bottom <= height && document.documentElement.scrollWidth <= width
+      }, { width, height }, { timeout: 5000 })
+    }))
+  }
+
+  await host.setViewportSize({ width: 1366, height: 768 })
+  await host.getByRole('button', { name: 'Видео', exact: true }).click()
+  await host.waitForFunction(() => {
+    const picker = document.querySelector('#media-picker')
+    return !picker.hidden && picker.getBoundingClientRect().bottom <= innerHeight
+      && document.querySelector('#player-stage').getBoundingClientRect().height >= 180
+  }, undefined, { timeout: 5000 })
+})
+
 if (process.env.NRAVE_MOBILE_TESTS === '1') {
   test('WebKit на телефонных размерах', { timeout: 60_000 }, async (t) => {
     const app = await startServer({ port: 0 })
