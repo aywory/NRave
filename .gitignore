@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.cache/
+test-results/
+playwright-report/
+.env
+.env.*
+!.env.example
+.openai/hosting.json

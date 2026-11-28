@@ -1,0 +1,803 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { test } from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
+import { chromium, firefox, devices, webkit } from 'playwright'
+import { startServer } from '../server/index.js'
+import { parseMediaLink, youtubeMetadataLookup } from '../server/media.js'
+import { UPLOAD_PART_BYTES } from '../shared/uploads.js'
+
+const MAX_GAP_SECONDS = 1
+const VIDEO = '#room-video'
+const SEEK = 'Перемотка'
+const SAMPLE_YOUTUBE_ID = 'M7lc1UVf-VE'
+const LIVE_SOURCES = {
+  mp4: { link: process.env.NRAVE_TEST_MP4_URL ?? 'https://media.w3.org/2010/05/sintel/trailer.mp4', provider: 'file' },
+  webm: { link: process.env.NRAVE_TEST_WEBM_URL ?? 'https://media.w3.org/2010/05/sintel/trailer.webm', provider: 'file' },
+  youtube: { link: `https://youtu.be/${SAMPLE_YOUTUBE_ID}`, provider: 'youtube' },
+  vk: { link: process.env.NRAVE_TEST_VK_URL, provider: 'vk' },
+  'vk-sdk': { link: 'https://vkvideo.ru/video-10_20', provider: 'vk', fixture: true },
+}
+
+test('Распознавание ссылок и проверка метаданных', async () => {
+  const youtube = parseMediaLink('https://youtu.be/M7lc1UVf-VE?t=1m4s')
+  assert.equal(youtube.media.id, SAMPLE_YOUTUBE_ID)
+  assert.equal(youtube.position, 64)
+  const vk = parseMediaLink('https://vk.ru/video_embed.php?oid=-123&amp;id=456&amp;hash=example&amp;hd=2')
+  assert.equal(vk.media.embedUrl, 'https://vk.ru/video_embed.php?oid=-123&id=456&hash=example&hd=2&js_api=1')
+  const file = parseMediaLink('https://media.example/a/clip.MP4?token=example#t=2.5')
+  assert.equal(file.position, 2.5)
+  assert.equal(file.media.url, 'https://media.example/a/clip.MP4?token=example')
+  assert.throws(() => parseMediaLink('https://youtube.com.example/watch?v=M7lc1UVf-VE'), /прямые ссылки/)
+  assert.throws(() => parseMediaLink('http://media.example/video.mp4'), /HTTPS/)
+  await assert.rejects(youtubeMetadataLookup('')(SAMPLE_YOUTUBE_ID), /нужен ключ/)
+})
+
+async function trackMedia(page) {
+  await page.addInitScript(() => {
+    window.mediaEvents = []
+    for (const name of ['playing', 'pause', 'seeked']) {
+      document.addEventListener(name, (event) => {
+        if (event.target instanceof HTMLVideoElement) {
+          window.mediaEvents.push({
+            name, at: performance.timeOrigin + performance.now(), position: event.target.currentTime,
+          })
+        }
+      }, true)
+    }
+  })
+}
+
+async function delayRoomMessages(page, delayMs, downMs = delayMs) {
+  let connection
+  await page.routeWebSocket(/\/api\/rooms\/[^/]+\/socket$/, (client) => {
+    const server = client.connectToServer()
+    const wire = { client, server, blocked: false, skipType: null, skipOutgoing: null }
+    connection = wire
+    async function forward(message, destination, latency) {
+      await wait(latency)
+      if (wire.blocked) return
+      try { await destination.send(message) } catch { /* A closed test connection cannot receive in-flight frames. */ }
+    }
+    client.onMessage((message) => {
+      if (wire.skipOutgoing && typeof message === 'string' && JSON.parse(message).type === wire.skipOutgoing) {
+        wire.skipOutgoing = null
+        return
+      }
+      return forward(message, server, delayMs)
+    })
+    server.onMessage(async (message) => {
+      if (wire.skipType && typeof message === 'string' && JSON.parse(message).type === wire.skipType) {
+        wire.skipType = null
+        return
+      }
+      await forward(message, client, downMs)
+    })
+  })
+  return {
+    disconnect() {
+      assert.ok(connection, 'Соединение участника открыто')
+      const { client, server } = connection
+      connection.blocked = true
+      return Promise.all([client.close({ code: 1012 }), server.close({ code: 1012 })])
+    },
+    blackout() { connection.blocked = true },
+    dropNext(type) { connection.skipType = type },
+    dropNextOutgoing(type) { connection.skipOutgoing = type },
+  }
+}
+
+async function clearMediaEvents(pages) {
+  await Promise.all(pages.map((page) => page.evaluate(() => { window.mediaEvents.length = 0 })))
+}
+
+async function eventGap(pages, name, minPosition = 0, after) {
+  const occurred = await Promise.all(pages.map(async (page) => {
+    const event = await page.waitForFunction(({ name, minPosition, after }) => {
+      const afterIndex = after ? window.mediaEvents.findIndex((item) => item.name === after) : -1
+      if (after && afterIndex === -1) return false
+      return window.mediaEvents.find((item, index) => index > afterIndex && item.name === name && item.position >= minPosition)
+    }, { name, minPosition, after }, { timeout: after ? 16_000 : 5000 })
+    return event.jsonValue()
+  }))
+  const seconds = Math.abs(occurred[0].at - occurred[1].at) / 1000
+  assert.ok(seconds <= MAX_GAP_SECONDS, `${name}: разница ${seconds.toFixed(3)} с`)
+  return seconds
+}
+
+async function positions(pages, selector = VIDEO) {
+  return Promise.all(pages.map((page) => page.locator(selector).first().evaluate((video) => ({
+    position: video.currentTime, paused: video.paused,
+  }))))
+}
+
+async function sampleGap(pages, { paused, samples = 1, selector = VIDEO } = {}) {
+  let max = 0
+  for (let sample = 0; sample < samples; sample += 1) {
+    const [host, guest] = await positions(pages, selector)
+    assert.equal(host.paused, paused, 'Режим плеера ведущего')
+    assert.equal(guest.paused, paused, 'Режим плеера гостя')
+    const seconds = Math.abs(host.position - guest.position)
+    assert.ok(seconds <= MAX_GAP_SECONDS, `Разница позиций ${seconds.toFixed(3)} с (${host.position.toFixed(3)} и ${guest.position.toFixed(3)} с)`)
+    max = Math.max(max, seconds)
+    if (sample + 1 < samples) await wait(110)
+  }
+  return max
+}
+
+async function networkTrace(browser) {
+  const page = await browser.newPage()
+  try {
+    const response = await page.goto('https://www.cloudflare.com/cdn-cgi/trace', { timeout: 15_000 })
+    assert.ok(response?.ok(), 'HTTPS-проверка выхода из браузера')
+    const trace = await page.locator('body').innerText()
+    const ip = trace.match(/^ip=(.+)$/m)?.[1]
+    const edge = trace.match(/^colo=(\w+)$/m)?.[1]
+    assert.ok(ip && edge, 'Адрес выхода и узел Cloudflare определены')
+    return { ip, edge }
+  } finally {
+    await page.close()
+  }
+}
+
+function seekTo(page, position) {
+  return page.getByRole('slider', { name: SEEK }).evaluate((slider, value) => {
+    slider.valueAsNumber = value
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    slider.dispatchEvent(new Event('change', { bubbles: true }))
+  }, position)
+}
+
+async function openRoom(host, guest, origin, waitForVideo = true) {
+  await host.goto(origin)
+  await host.getByRole('button', { name: 'Создать комнату' }).click()
+  await host.getByRole('button', { name: 'Пригласить друга' }).click()
+  const invite = host.getByLabel('Ссылка-приглашение')
+  await invite.waitFor({ state: 'visible' })
+  const inviteUrl = await invite.inputValue()
+  assert.match(inviteUrl, /\/r\/[A-Za-z0-9_-]{16}#invite=[A-Za-z0-9_-]{32}$/)
+  await host.getByRole('button', { name: 'Закрыть приглашение' }).click()
+  await guest.goto(inviteUrl)
+  const timeout = origin.startsWith('https:') ? 20_000 : 10_000
+  await Promise.all([host, guest].map((page) => page.waitForFunction((waitForVideo) =>
+    document.querySelector('#member-count')?.textContent === '2 / 2'
+      && document.querySelector('#connection')?.dataset.state === 'connected'
+      && (!waitForVideo || document.querySelector('#guest-status')?.textContent === 'Готов к просмотру'),
+  waitForVideo, { timeout }).catch(async (error) => {
+    const status = await page.evaluate(() => ({
+      connection: document.querySelector('#connection')?.dataset.state,
+      members: document.querySelector('#member-count')?.textContent,
+      guest: document.querySelector('#guest-status')?.textContent,
+      page: document.title,
+    })).catch(() => null)
+    throw new Error('Тайм-аут входа в комнату ' + JSON.stringify(status), { cause: error })
+  })))
+  assert.equal(new URL(guest.url()).hash, '', 'Удалён токен из адресной строки')
+  assert.equal(await guest.getByRole('slider', { name: SEEK }).count(), 0)
+  return inviteUrl
+}
+
+function closeTestRoom(t, host, guest, origin) {
+  t.after(async () => {
+    const match = host.url().match(/\/r\/([A-Za-z0-9_-]{16})\/?$/)
+    if (match) await host.request.post(`${origin}/api/rooms/${match[1]}/close`, { headers: { Origin: origin } }).catch(() => {})
+    await Promise.all([host.close(), guest.close()])
+  })
+}
+
+async function runScenario(t, hostBrowser, guestBrowser, origin, options) {
+  const host = await hostBrowser.newPage()
+  const guest = await guestBrowser.newPage()
+  closeTestRoom(t, host, guest, origin)
+  const pages = [host, guest]
+  const errors = []
+  await Promise.all(pages.map(async (page) => {
+    page.on('pageerror', (error) => errors.push(error.message))
+    await trackMedia(page)
+  }))
+  const network = options.delayMs ? await delayRoomMessages(guest, options.delayMs) : null
+
+  const socket = host.waitForEvent('websocket', { predicate: (connection) => connection.url().includes('/api/rooms/') })
+  const inviteUrl = await openRoom(host, guest, origin)
+  assert.equal(new URL((await socket).url()).protocol, origin.startsWith('https:') ? 'wss:' : 'ws:')
+  const eventGaps = []
+  const positionGaps = []
+  for (let round = 0; round < 3; round += 1) {
+    await clearMediaEvents(pages)
+    await host.getByRole('button', { name: 'Воспроизвести' }).click()
+    eventGaps.push(await eventGap(pages, 'playing'))
+    positionGaps.push(await sampleGap(pages, { paused: false, samples: 9 }))
+
+    await clearMediaEvents(pages)
+    const playingSeek = 22 + round * 2
+    await seekTo(host, playingSeek)
+    eventGaps.push(await eventGap(pages, 'seeked', playingSeek - 0.03))
+    positionGaps.push(await sampleGap(pages, { paused: false, samples: 4 }))
+
+    await clearMediaEvents(pages)
+    await host.getByRole('button', { name: 'Пауза' }).click()
+    eventGaps.push(await eventGap(pages, 'pause'))
+    positionGaps.push(await sampleGap(pages, { paused: true }))
+
+    await clearMediaEvents(pages)
+    const pausedSeek = 38 + round * 2
+    await seekTo(host, pausedSeek)
+    eventGaps.push(await eventGap(pages, 'seeked', pausedSeek - 0.03))
+    positionGaps.push(await sampleGap(pages, { paused: true }))
+    for (const { position } of await positions(pages)) {
+      assert.ok(Math.abs(position - pausedSeek) < 0.1, `Позиция после перемотки ${position.toFixed(3)} с`)
+    }
+  }
+
+  await clearMediaEvents(pages)
+  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  eventGaps.push(await eventGap(pages, 'playing'))
+  await guest.reload()
+  await guest.waitForFunction(() => {
+    const video = document.querySelector('#room-video')
+    return video && !video.paused && video.currentTime >= 42
+  }, undefined, { timeout: 5000 })
+  positionGaps.push(await sampleGap(pages, { paused: false, samples: 6 }))
+
+  if (network) {
+    await network.disconnect()
+    await guest.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'reconnecting')
+    await guest.waitForFunction(() =>
+      document.querySelector('#connection')?.dataset.state === 'connected'
+        && document.querySelector('#room-video')?.paused === false,
+    undefined, { timeout: 5000 })
+    positionGaps.push(await sampleGap(pages, { paused: false, samples: 6 }))
+  }
+
+  const third = await guestBrowser.newPage()
+  t.after(() => third.close())
+  await third.goto(inviteUrl)
+  const alert = await third.getByRole('alert').textContent()
+  assert.match(alert, /Место гостя уже занято/)
+  assert.deepEqual(errors, [], 'Ошибки JavaScript в браузерах')
+
+  const sampleCount = 3 * 15 + (network ? 12 : 6)
+  t.diagnostic(`Максимум по позициям ${(Math.max(...positionGaps) * 1000).toFixed(0)} мс. Число замеров ${sampleCount}.`)
+  t.diagnostic(`Максимум между событиями плееров ${(Math.max(...eventGaps) * 1000).toFixed(0)} мс (${eventGaps.length} команд).`)
+}
+
+function setHidden(page, hidden) {
+  return page.evaluate((value) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => value })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value ? 'hidden' : 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+}
+
+function waitForPosition(page, position, paused) {
+  return page.waitForFunction(({ position, paused }) => {
+    const video = document.querySelector('#room-video')
+    return document.querySelector('#connection')?.dataset.state === 'connected'
+      && video && video.paused === paused && video.currentTime >= position - 0.05 && !video.seeking
+  }, { position, paused }, { timeout: 8500 })
+}
+
+function chatMessage(page, text) {
+  return page.locator('#chat-messages').getByText(text, { exact: true })
+}
+
+async function sendChat(page, text, shortcut = false) {
+  const input = page.getByRole('textbox', { name: 'Сообщение' })
+  await input.fill(text)
+  if (shortcut) await input.press('Enter')
+  else await page.getByRole('button', { name: 'Отправить', exact: true }).click()
+}
+
+test('Чат догоняет сообщения без перезагрузки комнаты', { timeout: 95_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  const hostBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const proxy = process.env.NRAVE_TEST_GUEST_PROXY
+  const guestBrowser = await firefox.launch(proxy ? { proxy: { server: proxy } } : {})
+  const host = await hostBrowser.newPage()
+  const guest = await guestBrowser.newPage()
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([hostBrowser.close(), guestBrowser.close(), app.close?.()]))
+  if (proxy) {
+    const [first, second] = await Promise.all([networkTrace(hostBrowser), networkTrace(guestBrowser)])
+    assert.ok(first.ip !== second.ip, 'У участников разные выходы в интернет')
+  }
+  const wire = await delayRoomMessages(guest, 130, 170)
+  await openRoom(host, guest, app.origin, false)
+  let navigations = 0
+  for (const page of [host, guest]) {
+    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations += 1 })
+  }
+
+  const missed = 'Сообщение после пропущенного обновления'
+  wire.dropNext('chat-entry')
+  await sendChat(host, missed)
+  await chatMessage(host, missed).waitFor({ timeout: 6500 })
+  await chatMessage(guest, missed).waitFor({ timeout: 6500 })
+  assert.equal(await chatMessage(guest, missed).count(), 1)
+
+  const background = 'Сообщение в свёрнутую вкладку'
+  await setHidden(guest, true)
+  await sendChat(host, background)
+  await chatMessage(guest, background).waitFor({ timeout: 6500 })
+  await setHidden(guest, false)
+  await guest.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected')
+
+  const reply = 'Ответ после повторной отправки'
+  wire.dropNextOutgoing('chat-send')
+  await sendChat(guest, reply, true)
+  await chatMessage(host, reply).waitFor({ timeout: 6500 })
+  await chatMessage(guest, reply).waitFor({ timeout: 6500 })
+  assert.equal(await chatMessage(host, reply).count(), 1)
+  assert.equal(await guest.getByRole('textbox', { name: 'Сообщение' }).inputValue(), '')
+  assert.equal(navigations, 0, 'Сообщения восстанавливаются в открытой странице')
+})
+
+async function chooseFile(page, payload) {
+  await page.locator('#source-open').click()
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Файл с компьютера' }).click(),
+  ])
+  await chooser.setFiles(payload)
+}
+
+async function waitForUploadedVideo(pages, fileName) {
+  await Promise.all(pages.map((page) => page.waitForFunction(({ fileName, selector }) => {
+    const video = document.querySelector(selector)
+    return document.querySelector('#media-title')?.textContent === fileName
+      && video?.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+      && document.querySelector('#host-status')?.textContent === 'Готов к просмотру'
+      && document.querySelector('#guest-status')?.textContent === 'Готов к просмотру'
+  }, { fileName, selector: VIDEO }, { timeout: 35_000 }).catch(async (error) => {
+    const feedback = await page.locator('#media-feedback.error-text').textContent({ timeout: 1000 }).catch(() => '')
+    throw feedback ? new Error(feedback) : error
+  })))
+}
+
+test('Локальный файл доступен только двум участникам и воспроизводится синхронно', { timeout: 150_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  if (app.close) t.after(app.close)
+  const proxy = process.env.NRAVE_TEST_GUEST_PROXY
+  const hostBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const guestBrowser = await firefox.launch(proxy ? { proxy: { server: proxy } } : {})
+  t.after(() => Promise.all([hostBrowser.close(), guestBrowser.close()]))
+  if (proxy) {
+    const [first, second] = await Promise.all([networkTrace(hostBrowser), networkTrace(guestBrowser)])
+    assert.ok(first.ip !== second.ip, 'Для участников используются разные выходы в интернет')
+    t.diagnostic(`Два интернет-выхода, узлы Cloudflare ${first.edge} и ${second.edge}.`)
+  }
+  const host = await hostBrowser.newPage()
+  const guest = await guestBrowser.newPage()
+  closeTestRoom(t, host, guest, app.origin)
+  const pages = [host, guest]
+  await Promise.all(pages.map(trackMedia))
+  await openRoom(host, guest, app.origin, false)
+  const room = new URL(host.url()).pathname.split('/')[2]
+  const api = `${app.origin}/api/rooms/${room}`
+  const headers = { Origin: app.origin }
+  assert.equal(await guest.getByRole('button', { name: 'Файл с компьютера' }).count(), 0)
+  const asGuest = await guest.request.post(api + '/uploads', { headers, data: {} })
+  assert.equal(asGuest.status(), 403)
+
+  const mp4 = await readFile(new URL('../public/demo.mp4', import.meta.url))
+  // A valid MP4 padding box makes the fixture use more than one upload part.
+  const padding = Buffer.alloc(UPLOAD_PART_BYTES)
+  padding.writeUInt32BE(padding.length, 0)
+  padding.write('free', 4, 'ascii')
+  padding[padding.length - 1] = 41
+  const media = Buffer.concat([mp4, padding])
+  const parts = new Set()
+  host.on('response', (response) => {
+    if (response.request().method() === 'PUT' && response.ok() && response.url().startsWith(api + '/uploads/')) {
+      parts.add(response.url().split('/').at(-1))
+    }
+  })
+  const mp4Name = 'Видео с компьютера.mp4'
+  await chooseFile(host, { name: mp4Name, mimeType: 'video/mp4', buffer: media })
+  await waitForUploadedVideo(pages, mp4Name)
+  assert.deepEqual([...parts], ['1', '2'])
+  const file = await host.locator(VIDEO).evaluate((video) => video.currentSrc)
+  assert.ok(file.startsWith(api + '/file/'))
+  assert.equal(await guest.locator(VIDEO).evaluate((video) => video.currentSrc), file)
+  const withoutSession = await fetch(file, { method: 'HEAD' })
+  assert.equal(withoutSession.status, 404)
+
+  const start = UPLOAD_PART_BYTES - 6
+  const end = UPLOAD_PART_BYTES + 8
+  const range = await guest.request.get(file, { headers: { Range: `bytes=${start}-${end}` } })
+  assert.equal(range.status(), 206)
+  assert.equal(range.headers()['content-range'], `bytes ${start}-${end}/${media.length}`)
+  assert.match(range.headers()['cache-control'], /private/)
+  assert.deepEqual(await range.body(), media.subarray(start, end + 1))
+
+  await clearMediaEvents(pages)
+  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  const play = await eventGap(pages, 'playing')
+  const playing = await sampleGap(pages, { paused: false, samples: 8 })
+  await clearMediaEvents(pages)
+  await seekTo(host, 21)
+  const seek = await eventGap(pages, 'seeked', 20.9)
+  const moved = await sampleGap(pages, { paused: false, samples: 5 })
+  await clearMediaEvents(pages)
+  await host.getByRole('button', { name: 'Пауза' }).click()
+  const pause = await eventGap(pages, 'pause')
+  const paused = await sampleGap(pages, { paused: true })
+  await guest.reload()
+  await waitForUploadedVideo(pages, mp4Name)
+  const reloaded = await sampleGap(pages, { paused: true })
+
+  const webm = await readFile(new URL('../public/demo.webm', import.meta.url))
+  await chooseFile(host, { name: 'Следующее видео.webm', mimeType: 'video/webm', buffer: webm })
+  await waitForUploadedVideo(pages, 'Следующее видео.webm')
+  assert.equal((await host.request.head(file)).status(), 404)
+  const newFile = await host.locator(VIDEO).evaluate((video) => video.currentSrc)
+  await clearMediaEvents(pages)
+  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  const webmPlay = await eventGap(pages, 'playing')
+  const webmPositions = await sampleGap(pages, { paused: false, samples: 5 })
+  assert.equal((await host.request.post(api + '/close', { headers })).status(), 200)
+  assert.equal((await guest.request.head(newFile)).status(), 404)
+  const ms = (value) => Math.round(value * 1000)
+  t.diagnostic(`MP4. Запуск ${ms(play)} мс, пауза ${ms(pause)} мс, перемотка ${ms(seek)} мс. Запуск WebM ${ms(webmPlay)} мс.`)
+  t.diagnostic(`Расхождение позиций до ${ms(Math.max(playing, moved, paused, reloaded, webmPositions))} мс. После перезагрузки ${ms(reloaded)} мс.`)
+})
+
+async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
+  const host = await hostBrowser.newPage()
+  const guest = await guestBrowser.newPage()
+  closeTestRoom(t, host, guest, origin)
+  const pages = [host, guest]
+  await Promise.all(pages.map(trackMedia))
+  const wire = await delayRoomMessages(guest, 130, 170)
+  const oldInvite = await openRoom(host, guest, origin)
+  const gaps = []
+
+  const first = 'Привет <b>издалека</b>'
+  await sendChat(host, first)
+  await chatMessage(guest, first).waitFor()
+  assert.equal(await guest.locator('#chat-messages b').count(), 0)
+
+  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await eventGap(pages, 'playing')
+  await setHidden(guest, true)
+  await guest.waitForFunction(() => document.querySelector('#room-video')?.paused)
+  await seekTo(host, 16)
+  await waitForPosition(host, 16, false)
+  await setHidden(guest, false)
+  await waitForPosition(guest, 16, false)
+  const foregroundGap = await sampleGap(pages, { paused: false, samples: 8 })
+  gaps.push(foregroundGap)
+
+  await setHidden(guest, true)
+  await host.getByRole('button', { name: 'Пауза' }).click()
+  await waitForPosition(host, 16, true)
+  await seekTo(host, 25)
+  await waitForPosition(host, 25, true)
+  await setHidden(guest, false)
+  await waitForPosition(guest, 25, true)
+  const pausedGap = await sampleGap(pages, { paused: true, samples: 4 })
+  gaps.push(pausedGap)
+
+  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await Promise.all(pages.map((page) => waitForPosition(page, 25, false)))
+  const reply = 'Это сообщение уже дошло'
+  wire.dropNext('chat-entry')
+  await sendChat(guest, reply, true)
+  await chatMessage(host, reply).waitFor()
+  await wire.disconnect()
+  await guest.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'reconnecting')
+  await waitForPosition(guest, 25, false)
+  await chatMessage(guest, reply).waitFor()
+  assert.equal(await guest.getByRole('textbox', { name: 'Сообщение' }).inputValue(), '')
+  assert.equal(await chatMessage(host, reply).count(), 1)
+  const reconnectGap = await sampleGap(pages, { paused: false, samples: 8 })
+  gaps.push(reconnectGap)
+
+  const draft = 'Черновик во время обрыва'
+  await guest.getByRole('textbox', { name: 'Сообщение' }).fill(draft)
+  await setHidden(guest, true)
+  wire.blackout()
+  await seekTo(host, 34)
+  await waitForPosition(host, 34, false)
+  await setHidden(guest, false)
+  await guest.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'resuming')
+  assert.equal(await guest.getByRole('button', { name: 'Отправить', exact: true }).isEnabled(), false)
+  await waitForPosition(guest, 34, false)
+  assert.equal(await guest.getByRole('textbox', { name: 'Сообщение' }).inputValue(), draft)
+  await guest.getByRole('button', { name: 'Отправить', exact: true }).click()
+  await chatMessage(host, draft).waitFor()
+  const blackoutGap = await sampleGap(pages, { paused: false, samples: 8 })
+  gaps.push(blackoutGap)
+
+  const beforeSwap = (await positions([host]))[0].position
+  await host.locator('#room-menu summary').click()
+  host.once('dialog', (dialog) => dialog.accept())
+  await host.getByRole('button', { name: 'Сменить гостя' }).click()
+  const newInvite = host.getByLabel('Ссылка-приглашение')
+  await newInvite.waitFor({ state: 'visible' })
+  const newUrl = await newInvite.inputValue()
+  assert.notEqual(newUrl, oldInvite)
+  assert.equal(new URL(newUrl).pathname, new URL(oldInvite).pathname)
+  await guest.getByText('Ведущий передал место другому гостю.', { exact: true }).waitFor()
+  assert.equal(await guest.locator(VIDEO).count(), 0)
+  assert.equal(await guest.locator('#chat-messages li').count(), 0)
+  await host.getByRole('button', { name: 'Закрыть приглашение' }).click()
+
+  const newcomer = await guestBrowser.newPage()
+  t.after(() => newcomer.close())
+  await delayRoomMessages(newcomer, 130, 170)
+  await newcomer.goto(newUrl)
+  await waitForPosition(newcomer, beforeSwap, false)
+  assert.equal(await newcomer.locator('#chat-messages li').count(), 0)
+  assert.equal(await host.locator('#chat-messages li').count(), 0)
+  const newGuestGap = await sampleGap([host, newcomer], { paused: false, samples: 8 })
+  gaps.push(newGuestGap)
+  await sendChat(newcomer, 'Я в комнате')
+  await chatMessage(host, 'Я в комнате').waitFor()
+  await guest.goto(oldInvite)
+  assert.match(await guest.getByRole('alert').textContent(), /действующее приглашение/)
+
+  const milliseconds = (seconds) => Math.round(seconds * 1000)
+  t.diagnostic(`300 мс RTT. Возврат ${milliseconds(foregroundGap)} мс, на паузе ${milliseconds(pausedGap)} мс, обрыв ${milliseconds(reconnectGap)} мс, зависший сокет ${milliseconds(blackoutGap)} мс, новый гость ${milliseconds(newGuestGap)} мс.`)
+  t.diagnostic(`Максимум с момента восстановления ${milliseconds(Math.max(...gaps))} мс.`)
+}
+
+async function openSource(host, guest, source) {
+  let submit
+  if (source.link.endsWith('/trailer.mp4')) {
+    await guest.locator('#source-open').click()
+    await guest.getByLabel('Предложить видео').fill(source.link)
+    await guest.getByRole('button', { name: 'Отправить ведущему' }).click()
+    await guest.locator('#source-open').click()
+    await host.locator('#source-open').click()
+    submit = host.getByRole('button', { name: 'Открыть', exact: true })
+  } else {
+    await host.locator('#source-open').click()
+    await host.getByLabel('Ссылка на видео').fill(source.link)
+    submit = host.getByRole('button', { name: 'Открыть видео' })
+  }
+  const [response] = await Promise.all([
+    host.waitForResponse((response) => response.request().method() === 'POST'
+      && /\/api\/rooms\/[A-Za-z0-9_-]{16}\/source$/.test(new URL(response.url()).pathname)),
+    submit.click(),
+  ])
+  if (!response.ok()) {
+    const body = await response.json().catch(() => null)
+    throw new Error(body?.error ?? `Выбор видео завершился с HTTP ${response.status()}.`)
+  }
+}
+
+async function readyForSource(page, provider) {
+  const stage = page.locator(`#player-stage[data-provider="${provider}"]`)
+  await stage.waitFor({ state: 'visible', timeout: 15_000 }).catch(async (error) => {
+    const text = await page.locator('#media-feedback').textContent()
+    throw new Error(text || error.message)
+  })
+  if (provider === 'youtube') await page.getByRole('button', { name: 'Подключить YouTube' }).click()
+  await page.waitForFunction((provider) => {
+    const view = document.querySelector('#player-stage')
+    const guest = document.querySelector('#guest-status')
+    const host = document.querySelector('#host-status')
+    const ready = view?.dataset.provider === provider && host?.textContent === 'Готов к просмотру'
+      && guest?.textContent === 'Готов к просмотру'
+    return ready
+  }, provider, { timeout: 25_000 }).catch(async (error) => {
+    const text = await page.locator('#player-message-text').textContent()
+    throw new Error(text || error.message)
+  })
+  if (provider === 'file') return page
+  const iframe = await stage.locator('iframe').elementHandle()
+  return iframe.contentFrame()
+}
+
+async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) {
+  const host = await hostBrowser.newPage()
+  const guest = await guestBrowser.newPage()
+  closeTestRoom(t, host, guest, origin)
+  const pages = [host, guest]
+  await Promise.all(pages.map(trackMedia))
+  if (source.fixture) await Promise.all(pages.map((page) => useVkFixture(page, origin)))
+  await openRoom(host, guest, origin, false)
+  const ready = Promise.all(pages.map((page) => readyForSource(page, source.provider)))
+  const [contexts] = await Promise.all([ready, openSource(host, guest, source)])
+  const selector = source.provider === 'file' ? VIDEO : source.provider === 'youtube' ? 'video.html5-main-video' : 'video'
+  const playingSeek = source.provider === 'youtube' ? 120 : 8
+  const pausedSeek = source.provider === 'youtube' ? 180 : 12
+  const gaps = []
+
+  await clearMediaEvents(contexts)
+  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  const playGap = await eventGap(contexts, 'playing', 0, source.provider === 'youtube' ? 'pause' : undefined)
+  gaps.push(await sampleGap(contexts, { paused: false, samples: 12, selector }))
+
+  await clearMediaEvents(contexts)
+  await seekTo(host, playingSeek)
+  const playingSeekGap = await eventGap(contexts, 'seeked', playingSeek - MAX_GAP_SECONDS)
+  gaps.push(await sampleGap(contexts, { paused: false, samples: 8, selector }))
+
+  await clearMediaEvents(contexts)
+  await host.getByRole('button', { name: 'Пауза' }).click()
+  const pauseGap = await eventGap(contexts, 'pause')
+  gaps.push(await sampleGap(contexts, { paused: true, selector }))
+
+  await clearMediaEvents(contexts)
+  await seekTo(host, pausedSeek)
+  const pausedSeekGap = await eventGap(contexts, 'seeked', pausedSeek - MAX_GAP_SECONDS)
+  gaps.push(await sampleGap(contexts, { paused: true, samples: 4, selector }))
+  for (const { position } of await positions(contexts, selector)) {
+    assert.ok(Math.abs(position - pausedSeek) <= MAX_GAP_SECONDS, `Перемотка дошла до позиции ${position.toFixed(3)} с`)
+  }
+  const afterPause = pausedSeek + 0.2
+  const videoPlaying = (context) => context.waitForFunction(({ selector, afterPause }) => {
+    const video = document.querySelector(selector)
+    return video && !video.paused && !video.seeking && video.currentTime >= afterPause
+  }, { selector, afterPause }, { timeout: 8500 })
+  await setHidden(guest, true)
+  await host.waitForFunction(() => document.querySelector('#guest-status')?.textContent !== 'Готов к просмотру')
+  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await videoPlaying(contexts[0])
+  await setHidden(guest, false)
+  await videoPlaying(contexts[1])
+  const recoveredGap = await sampleGap(contexts, { paused: false, samples: 6, selector })
+  const ms = (seconds) => Math.round(seconds * 1000)
+  t.diagnostic(`Запуск ${ms(playGap)} мс, пауза ${ms(pauseGap)} мс, перемотка при просмотре ${ms(playingSeekGap)} мс и на паузе ${ms(pausedSeekGap)} мс.`)
+  t.diagnostic(`Расхождение позиций до ${ms(Math.max(...gaps))} мс, после возврата во вкладку до ${ms(recoveredGap)} мс.`)
+}
+
+async function useVkFixture(page, origin) {
+  const video = await readFile(new URL('../public/demo.webm', import.meta.url))
+  await page.route('https://vkvideo.ru/nrave-test.webm', (route) => {
+    const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/)
+    if (!range) return route.fulfill({ contentType: 'video/webm', body: video })
+    const first = Number(range[1])
+    const last = range[2] ? Math.min(video.length - 1, Number(range[2])) : video.length - 1
+    if (first > last) return route.fulfill({ status: 416, headers: { 'Content-Range': `bytes */${video.length}` } })
+    return route.fulfill({
+      status: 206, contentType: 'video/webm', body: video.subarray(first, last + 1),
+      headers: { 'Content-Range': `bytes ${first}-${last}/${video.length}`, 'Accept-Ranges': 'bytes' },
+    })
+  })
+  await page.route('https://vkvideo.ru/video_ext.php?*', (route) => route.fulfill({
+    contentType: 'text/html',
+    body: `<!doctype html><video src="/nrave-test.webm" muted preload="auto"></video>
+      <script>
+        const origin = ${JSON.stringify(origin)}
+        const video = document.querySelector('video')
+        const send = event => parent.postMessage({event, state: video.ended ? 'ended' : video.paused ? 'paused' : 'playing', time: video.currentTime, duration: video.duration}, origin)
+        addEventListener('message', ({source, origin: sender, data}) => {
+          if (source !== parent || sender !== origin) return
+          if (data.method === 'init') {
+            if (video.readyState > 0) send('inited')
+            else video.addEventListener('loadedmetadata', () => send('inited'), {once:true})
+          } else if (data.method === 'play') video.play()
+          else if (data.method === 'pause') video.pause()
+          else if (data.method === 'seek') video.currentTime = data.time
+          else if (data.method === 'mute') video.muted = true
+          else if (data.method === 'unmute') video.muted = false
+        })
+        for (const [event, message] of Object.entries({playing:'resumed',pause:'paused',seeked:'seeked',timeupdate:'timeupdate',ended:'ended'})) video.addEventListener(event, () => send(message))
+      </script>`,
+  }))
+}
+
+function sampleYoutubeMetadata(endpoint, options) {
+  assert.equal(endpoint.origin, 'https://www.googleapis.com')
+  assert.equal(endpoint.searchParams.get('id'), SAMPLE_YOUTUBE_ID)
+  assert.equal(options.headers['X-Goog-Api-Key'], 'test-only')
+  // Playback uses the real public IFrame API example. Only the credentialed Data API reply is a test fixture.
+  return Response.json({ items: [{
+    id: SAMPLE_YOUTUBE_ID, status: { embeddable: true, madeForKids: false },
+    contentDetails: { duration: 'PT22M24S' }, snippet: { title: 'YouTube IFrame API example', liveBroadcastContent: 'none' },
+  }] })
+}
+
+test('Приглашение и синхронизация в двух браузерах', { timeout: 135_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  if (app.close) t.after(app.close)
+  else {
+    t.diagnostic(`Адрес проверки ${app.origin}`)
+    for (const type of ['mp4', 'webm']) {
+      const response = await fetch(`${app.origin}/demo.${type}`, { headers: { Range: 'bytes=0-31' } })
+      assert.equal(response.status, 206, `Частичная загрузка ${type} для перемотки`)
+      assert.equal(response.headers.get('content-type')?.split(';')[0], `video/${type}`)
+      assert.equal((await response.arrayBuffer()).byteLength, 32)
+    }
+  }
+  const chrome = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(() => chrome.close())
+  const proxy = process.env.NRAVE_TEST_GUEST_PROXY
+  const gecko = await firefox.launch(proxy ? { proxy: { server: proxy } } : {})
+  t.after(() => gecko.close())
+  t.diagnostic(`Chromium ${chrome.version()}, Firefox ${gecko.version()}`)
+  if (proxy) {
+    const [first, second] = await Promise.all([networkTrace(chrome), networkTrace(gecko)])
+    assert.ok(first.ip !== second.ip, 'Браузеры выходят в интернет через разные публичные адреса')
+    t.diagnostic(`Два разных интернет-выхода. Узлы Cloudflare ${first.edge} и ${second.edge}.`)
+  }
+
+  await t.test(target ? 'Соединение через заданный адрес' : 'Локальная связь', (subtest) => runScenario(subtest, chrome, gecko, app.origin, {}))
+  await t.test('Дополнительные 150 мс RTT к гостю', (subtest) =>
+    runScenario(subtest, gecko, chrome, app.origin, { delayMs: 75 }))
+  await t.test('Возврат, обрывы, чат и смена гостя при 300 мс RTT', (subtest) => recoveryScenario(subtest, chrome, gecko, app.origin))
+})
+
+if (process.env.NRAVE_MOBILE_TESTS === '1') {
+  test('WebKit на телефонных размерах', { timeout: 60_000 }, async (t) => {
+    const app = await startServer({ port: 0 })
+    t.after(app.close)
+    const browser = await webkit.launch()
+    t.after(() => browser.close())
+    const host = await browser.newPage({ ...devices['iPhone 12'] })
+    const guest = await browser.newPage({ ...devices['iPhone 12'] })
+    await openRoom(host, guest, app.origin, false)
+
+    for (const [width, height] of [[375, 812], [390, 844], [393, 852], [402, 874], [430, 932], [440, 956], [844, 390]]) {
+      await guest.setViewportSize({ width, height })
+      await guest.waitForFunction(({ width, height }) => {
+        const viewport = window.visualViewport
+        const form = document.querySelector('#chat-form').getBoundingClientRect()
+        const video = document.querySelector('#player-stage').getBoundingClientRect()
+        const input = document.querySelector('#chat-input')
+        return Math.abs(viewport.width - width) < 2 && form.left >= 0 && form.right <= width + 1
+          && form.bottom <= Math.min(height, viewport.height + viewport.offsetTop) + 1 && form.height >= 44 && video.width > 190
+          && parseFloat(getComputedStyle(input).fontSize) >= 16 && document.documentElement.scrollWidth <= width + 1
+      }, { width, height }, { timeout: 5000 })
+    }
+
+    await guest.setViewportSize({ width: 390, height: 844 })
+    await sendChat(guest, 'Сообщение из WebKit')
+    await chatMessage(host, 'Сообщение из WebKit').waitFor()
+    await guest.getByRole('textbox', { name: 'Сообщение' }).focus()
+    await guest.evaluate(() => {
+      Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => 360 })
+      visualViewport.dispatchEvent(new Event('resize'))
+    })
+    await guest.waitForFunction(() => document.querySelector('#room-screen')?.dataset.keyboard === 'true'
+      && document.querySelector('#chat-form').getBoundingClientRect().bottom <= 361)
+
+    const chromiumBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+    t.after(() => chromiumBrowser.close())
+    const mobile = await chromiumBrowser.newPage({ ...devices['iPhone 12'] })
+    await mobile.addInitScript(() => {
+      const canPlay = HTMLMediaElement.prototype.canPlayType
+      HTMLMediaElement.prototype.canPlayType = function (type) {
+        return type.startsWith('video/webm') ? '' : canPlay.call(this, type)
+      }
+    })
+    await mobile.goto(app.origin)
+    await mobile.getByRole('button', { name: 'Создать комнату' }).tap()
+    await mobile.getByRole('button', { name: 'Воспроизвести' }).tap()
+    await waitForPosition(mobile, 0.1, false)
+    assert.match(await mobile.locator(VIDEO).evaluate((video) => video.currentSrc), /\/demo\.mp4$/)
+    t.diagnostic(`WebKit ${browser.version()}. 375–440 px, альбомная ориентация, чат и уменьшение высоты клавиатурой. Резервный MP4 воспроизведён в Chromium с мобильным размером.`)
+  })
+}
+
+const live = (process.env.NRAVE_LIVE_SOURCES ?? '').split(',').filter(Boolean)
+if (live.length) {
+  test('Play, Pause и перемотка у источников видео', { timeout: 210_000 }, async (t) => {
+    const target = process.env.NRAVE_TEST_ORIGIN
+    const youtubeApiKey = process.env.NRAVE_YOUTUBE_API_KEY
+    const app = target ? { origin: new URL(target).origin } : await startServer({
+      port: 0, youtubeApiKey: youtubeApiKey ?? 'test-only', youtubeRequest: youtubeApiKey ? undefined : sampleYoutubeMetadata,
+    })
+    if (app.close) t.after(app.close)
+    const host = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+    t.after(() => host.close())
+    const guest = await firefox.launch()
+    t.after(() => guest.close())
+    t.diagnostic(`Адрес проверки ${app.origin}. Chromium ${host.version()}, Firefox ${guest.version()}.`)
+    if (live.includes('youtube') && target) t.diagnostic('Метаданные запрашивает опубликованный NRAVE. Плеер и видео загружаются с YouTube.')
+    if (live.includes('youtube') && !target && !youtubeApiKey) t.diagnostic('Ответ YouTube Data API подставлен для локального теста. Плеер и видео загружаются с YouTube.')
+    if (live.includes('vk-sdk')) t.diagnostic('VK SDK. Официальный скрипт VK и iframe с тестовым роликом.')
+    for (const key of live) {
+      assert.ok(LIVE_SOURCES[key], `Неизвестный тестовый источник ${key}`)
+      const source = LIVE_SOURCES[key]
+      assert.ok(source.link, 'Для прогона vk задайте NRAVE_TEST_VK_URL с публичной ссылкой на встраиваемый ролик.')
+      await t.test(key, (subtest) => liveSourceScenario(subtest, host, guest, app.origin, source))
+    }
+  })
+}

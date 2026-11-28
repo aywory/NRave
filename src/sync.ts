@@ -1,0 +1,617 @@
+import { DEMO_MEDIA, MAX_DURATION, positionAt, type MediaSource, type PlaybackStart, type PlaybackTimeline } from '../shared/playback.js'
+import { CHAT_LIMIT, type ChatCursor, type ChatEntry, type ChatSnapshot } from '../shared/chat.js'
+import { mountPlayer, type Player, type PlayerEvent, type Reading } from './players.js'
+
+export type Role = 'host' | 'guest'
+export type Connection = 'connecting' | 'connected' | 'resuming' | 'reconnecting' | 'replaced' | 'closed' | 'removed'
+
+type Member = { online: boolean; ready: boolean }
+export type Presence = { type: 'presence'; host: Member; guest: Member; guestJoined: boolean; guestEpoch: number }
+export type Suggestion = { url: string; title: string }
+export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
+  | { type: 'chat-entry'; epoch: number; entry: ChatEntry }
+  | { type: 'chat-error'; id: string; error: string }
+type ServerMessage = (PlaybackTimeline & { type: 'timeline' }) | Presence | ChatUpdate
+  | { type: 'resumed'; id: number; clientTime: number; serverTime: number; timeline: PlaybackTimeline; presence: Presence; suggestion: Suggestion | null; pollInterval?: number }
+  | { type: 'pong'; clientTime: number; serverTime: number }
+  | { type: 'suggestion'; suggestion: Suggestion | null }
+
+export type PlayerView = {
+  connection: Connection
+  media: MediaSource
+  duration: number | null
+  position: number
+  playing: boolean
+  actualPlaying: boolean
+  ready: boolean
+  buffering: boolean
+  preparing: boolean
+  startError: string | null
+  advertising: boolean
+  needsActivation: boolean
+  consentNeeded: boolean
+  localMode: boolean
+  muted: boolean
+  error: string | null
+}
+
+type ClockSample = { rtt: number; offset: number; receivedAt: number }
+type Preparation = { id: number; phase: 'starting' | 'pausing' | 'ready'; attemptedAt: number }
+
+export class RoomPlayer {
+  private socket: WebSocket | null = null
+  private connection: Connection = 'connecting'
+  private timeline: PlaybackTimeline | null = null
+  private media: MediaSource = DEMO_MEDIA
+  private mediaVersion = -1
+  private player: Player | null = null
+  private playerEpoch = 0
+  private confirmedDuration: number | null = null
+  private reportedDuration = false
+  private youtubeConsent = false
+  private localMode = false
+  private muted = true
+  private nativeRequest: { revision: number; until: number } | null = null
+  private preparation: Preparation | null = null
+  private ignorePlayerEventsUntil = 0
+  private lastPlayAttempt = -Infinity
+  private clockSamples: ClockSample[] = []
+  private clockResetAt = 0
+  private appliedRevision = -1
+  private commandId = 0
+  private scheduleTimer = 0
+  private reconnectTimer = 0
+  private handshakeTimer = 0
+  private resumeTimer = 0
+  private pollTimer = 0
+  private resumeSequence = 0
+  private pendingResume: number | null = null
+  private lastResumeAt = -Infinity
+  private checkingMembership = false
+  private chatCursor: ChatCursor | null = null
+  private retries = 0
+  private lastCorrection = -Infinity
+  private lastMessage = 0
+  private lastReadySent: boolean | null = null
+  constructor(
+    private stage: HTMLElement,
+    private roomId: string,
+    private role: Role,
+    private onView: (view: PlayerView) => void,
+    private onPresence: (presence: Presence) => void,
+    private onSuggestion: (suggestion: Suggestion | null) => void,
+    private onChat: (update: ChatUpdate) => void,
+  ) {
+    try { this.youtubeConsent = localStorage.getItem('nrave-youtube-consent') === '1' } catch { /* Playable for this visit. */ }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.holdLocalPlayback()
+      else this.requestSync()
+    })
+    window.addEventListener('pageshow', (event) => { if (event.persisted) this.requestSync() })
+    window.addEventListener('focus', () => {
+      if (performance.now() - this.lastResumeAt > 700) this.requestSync()
+    })
+    window.addEventListener('online', () => this.requestSync())
+    window.addEventListener('offline', () => {
+      if (this.socket) this.disconnect()
+    })
+
+    window.setInterval(() => this.reconcile(), 200)
+    window.setInterval(() => {
+      if (this.socket?.readyState !== WebSocket.OPEN) return
+      if (document.hidden) return
+      if (performance.now() - this.lastMessage > 12_000) this.requestSync()
+      else this.probeClock()
+    }, 5000)
+    this.connect()
+  }
+
+  control(action: 'play' | 'pause' | 'seek', position?: number, observedRevision?: number) {
+    if (this.role !== 'host' || this.connection !== 'connected' || !this.timeline) return
+    this.localMode = false
+    this.send({ type: 'control', action, position, observedRevision, id: ++this.commandId, mediaVersion: this.mediaVersion })
+  }
+
+  activate() {
+    this.localMode = false
+    this.reconcile(true, true)
+  }
+
+  allowYouTube() {
+    this.youtubeConsent = true
+    try { localStorage.setItem('nrave-youtube-consent', '1') } catch { /* This visit is still allowed. */ }
+    this.openPlayer()
+    this.reconcile()
+  }
+
+  toggleSound() {
+    this.muted = !this.muted
+    if (!this.preparation) this.player?.setMuted(this.muted)
+    this.emitView()
+  }
+
+  retryMedia() {
+    this.openPlayer()
+    this.reconcile()
+  }
+
+  reconnect() {
+    if (this.connection === 'replaced') this.connection = 'reconnecting'
+    this.requestSync()
+  }
+
+  sendChat(text: string, retryId?: string) {
+    const content = text.trim()
+    if (this.connection !== 'connected' || !this.chatCursor || !content || content.length > CHAT_LIMIT) return null
+    const id = retryId ?? Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+    return this.send({ type: 'chat-send', epoch: this.chatCursor.epoch, text: content, id }) ? id : null
+  }
+
+  private connect() {
+    if (this.socket || this.connection === 'closed' || this.connection === 'removed' || this.connection === 'replaced') return
+    window.clearTimeout(this.reconnectTimer)
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const socket = new WebSocket(`${protocol}//${location.host}/api/rooms/${this.roomId}/socket`)
+    this.socket = socket
+    this.chatCursor = null
+    this.lastReadySent = null
+    this.appliedRevision = -1
+    this.commandId = 0
+    this.emitView()
+    this.handshakeTimer = window.setTimeout(() => {
+      if (this.socket === socket && socket.readyState === WebSocket.CONNECTING) this.disconnect()
+    }, 6500)
+
+    socket.addEventListener('open', () => {
+      if (this.socket !== socket) return
+      window.clearTimeout(this.handshakeTimer)
+      this.lastMessage = performance.now()
+      this.requestSync()
+    })
+    socket.addEventListener('message', (event: MessageEvent<string>) => {
+      if (this.socket !== socket) return
+      const message = JSON.parse(event.data) as ServerMessage
+      this.lastMessage = performance.now()
+      switch (message.type) {
+        case 'resumed':
+          if (message.id !== this.pendingResume) break
+          window.clearTimeout(this.resumeTimer)
+          this.pendingResume = null
+          this.updateClock(message.clientTime, message.serverTime)
+          this.connection = 'connected'
+          this.retries = 0
+          this.localMode = false
+          this.nativeRequest = null
+          this.appliedRevision = -1
+          this.lastCorrection = -Infinity
+          this.lastPlayAttempt = -Infinity
+          this.startPolling(message.pollInterval)
+          this.onPresence(message.presence)
+          this.onSuggestion(message.suggestion)
+          this.applyTimeline(message.timeline)
+          for (const delay of [30, 95, 180]) {
+            window.setTimeout(() => {
+              if (this.socket === socket && this.connection === 'connected') this.probeClock()
+            }, delay)
+          }
+          break
+        case 'pong':
+          this.updateClock(message.clientTime, message.serverTime)
+          this.reconcile()
+          break
+        case 'presence':
+          this.onPresence(message)
+          break
+        case 'suggestion':
+          this.onSuggestion(message.suggestion)
+          break
+        case 'chat-snapshot': {
+          if (this.connection !== 'connected') break
+          const { epoch, messages } = message.chat
+          const sequence = messages.at(-1)?.sequence ?? 0
+          const current = this.chatCursor
+          if (current && (epoch < current.epoch || (epoch === current.epoch && sequence < current.sequence))) break
+          this.onChat(message)
+          this.chatCursor = { epoch, sequence }
+          break
+        }
+        case 'chat-entry': {
+          const cursor = this.chatCursor
+          if (this.connection === 'connected' && cursor?.epoch === message.epoch && message.entry.sequence <= cursor.sequence + 1) {
+            this.onChat(message)
+            cursor.sequence = Math.max(cursor.sequence, message.entry.sequence)
+          }
+          break
+        }
+        case 'chat-error':
+          this.onChat(message)
+          break
+        case 'timeline':
+          if (this.connection === 'connected') this.applyTimeline(message)
+          break
+      }
+    })
+    socket.addEventListener('close', (event) => {
+      if (this.socket === socket) this.disconnect(event.code)
+    })
+  }
+
+  private applyTimeline(timeline: PlaybackTimeline) {
+    const newest = timeline.pending.at(-1) ?? timeline.active
+    if (timeline.mediaVersion < this.mediaVersion || newest.revision < this.appliedRevision) return
+    this.timeline = timeline
+    this.confirmedDuration = timeline.media.duration
+    if (timeline.mediaVersion !== this.mediaVersion) {
+      this.media = timeline.media
+      this.mediaVersion = timeline.mediaVersion
+      this.reportedDuration = false
+      this.lastReadySent = null
+      this.openPlayer()
+    }
+    this.reconcile()
+  }
+
+  private disconnect(code?: number) {
+    const oldSocket = this.socket
+    this.socket = null
+    this.timeline = null
+    this.chatCursor = null
+    this.pendingResume = null
+    window.clearTimeout(this.handshakeTimer)
+    window.clearTimeout(this.resumeTimer)
+    window.clearTimeout(this.pollTimer)
+    if (oldSocket && oldSocket.readyState < WebSocket.CLOSING) oldSocket.close()
+    this.connection = code === 4001 ? 'replaced' : code === 4004 ? 'closed' : code === 4003 ? 'removed' : 'reconnecting'
+    this.holdLocalPlayback()
+    if (this.connection === 'closed' || this.connection === 'removed') {
+      this.playerEpoch += 1
+      this.player?.destroy()
+      this.player = null
+      this.stage.replaceChildren()
+      this.onChat({ type: 'chat-snapshot', chat: { epoch: -1, messages: [] } })
+    }
+    this.scheduleReconnect()
+    this.emitView()
+  }
+
+  private holdLocalPlayback() {
+    window.clearTimeout(this.scheduleTimer)
+    this.expectPlayerEvents()
+    this.player?.pause()
+    this.player?.setRate?.(1)
+    this.finishPreparation()
+    this.emitView()
+  }
+
+  private scheduleReconnect() {
+    window.clearTimeout(this.reconnectTimer)
+    if (this.connection !== 'reconnecting' || !navigator.onLine || document.hidden) return
+    const backoff = Math.min(3800, 240 * 2 ** Math.min(this.retries++, 4))
+    this.reconnectTimer = window.setTimeout(() => void this.confirmAndReconnect(), backoff + Math.random() * 120)
+  }
+
+  private async confirmAndReconnect() {
+    if (this.checkingMembership || this.socket || this.connection !== 'reconnecting') return
+    window.clearTimeout(this.reconnectTimer)
+    this.checkingMembership = true
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 4000)
+    try {
+      const response = await fetch(`/api/rooms/${this.roomId}/join`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: controller.signal,
+      })
+      if (response.status === 404) this.disconnect(4004)
+      else if (response.status === 401 || response.status === 403) this.disconnect(this.role === 'guest' ? 4003 : 4004)
+      else if (response.ok) this.connect()
+      else this.scheduleReconnect()
+    } catch {
+      this.scheduleReconnect()
+    } finally {
+      window.clearTimeout(timeout)
+      this.checkingMembership = false
+    }
+  }
+
+  private requestSync() {
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      if (this.pendingResume !== null) return
+      const socket = this.socket
+      const id = ++this.resumeSequence
+      const now = performance.now()
+      this.clockSamples = []
+      this.clockResetAt = now
+      this.pendingResume = id
+      this.lastResumeAt = now
+      if (this.connection === 'connected') this.connection = 'resuming'
+      this.holdLocalPlayback()
+      this.send({ type: 'resume', id, clientTime: now })
+      this.probeClock()
+      this.resumeTimer = window.setTimeout(() => {
+        if (this.socket === socket && this.pendingResume === id) this.disconnect()
+      }, 2400)
+    } else if (this.connection === 'reconnecting' && navigator.onLine && !document.hidden) {
+      void this.confirmAndReconnect()
+    }
+  }
+
+  private send(data: object) {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false
+    this.socket.send(JSON.stringify(data))
+    return true
+  }
+
+  private probeClock() {
+    this.send({ type: 'ping', clientTime: performance.now() })
+  }
+
+  private startPolling(interval?: number) {
+    window.clearTimeout(this.pollTimer)
+    const delay = () => document.hidden ? 1000 : Math.max(200, interval ?? 1000)
+    const poll = () => {
+      if (this.connection === 'connected') {
+        if (interval) this.send({ type: 'pull', rtt: this.roundTripTime(), chat: this.chatCursor })
+        else this.send({ type: 'chat-sync', chat: this.chatCursor })
+      }
+      this.pollTimer = window.setTimeout(poll, delay())
+    }
+    this.pollTimer = window.setTimeout(poll, delay())
+  }
+
+  private roundTripTime() {
+    const rtt = Math.min(...this.clockSamples.map((sample) => sample.rtt))
+    return Number.isFinite(rtt) ? rtt : undefined
+  }
+
+  private updateClock(clientTime: number, serverTime: number) {
+    if (clientTime < this.clockResetAt) return
+    const receivedAt = performance.now()
+    this.clockSamples = this.clockSamples.filter((sample) => receivedAt - sample.receivedAt < 30_000)
+    this.clockSamples.push({ rtt: receivedAt - clientTime, offset: serverTime - (clientTime + receivedAt) / 2, receivedAt })
+  }
+
+  private serverTime() {
+    let best: ClockSample | undefined
+    for (const sample of this.clockSamples) {
+      if (!best || sample.rtt < best.rtt) best = sample
+    }
+    return performance.now() + (best?.offset ?? 0)
+  }
+
+  private openPlayer() {
+    const epoch = ++this.playerEpoch
+    this.player?.destroy()
+    this.player = null
+    this.appliedRevision = -1
+    this.localMode = false
+    this.nativeRequest = null
+    this.preparation = null
+    this.lastCorrection = -Infinity
+    this.lastPlayAttempt = -Infinity
+    this.ignorePlayerEventsUntil = performance.now() + 900
+    this.stage.dataset.provider = this.media.provider
+    const placeholder = document.createElement('span')
+    placeholder.className = 'player-placeholder'
+    placeholder.textContent = this.media.provider === 'youtube' && !this.youtubeConsent ? 'YouTube' : 'Загружаем видео…'
+    this.stage.replaceChildren(placeholder)
+    if (this.media.provider === 'youtube' && !this.youtubeConsent) return
+    this.player = mountPlayer(this.stage, this.media, this.media.provider === 'demo' || this.muted, (event) => {
+      if (epoch === this.playerEpoch) this.handlePlayerEvent(event)
+    })
+  }
+
+  private handlePlayerEvent(event?: PlayerEvent) {
+    const now = performance.now()
+    const state = this.timeline?.pending.at(-1) ?? this.timeline?.active
+    if (this.connection === 'connected' && !document.hidden && state && !this.timeline?.start && this.player && event && event !== 'update' && now > this.ignorePlayerEventsUntil && !this.localMode) {
+      const reading = this.player.read()
+      const duration = this.confirmedDuration ?? reading.duration
+      const position = positionAt(state, this.serverTime(), duration)
+      const expectedPlaying = state.playing && (duration === null || position < duration)
+      const actualPause = event === 'pause' && expectedPlaying && reading.mode === 'paused'
+      const actualPlay = event === 'play' && !expectedPlaying && reading.mode === 'playing'
+      const actualSeek = event === 'seek' && Math.abs(reading.position - position) > 0.65
+      const finished = event === 'ended' && expectedPlaying && duration !== null && position > duration - 2
+      if (reading.mode !== 'ad' && !reading.error && (actualPause || actualPlay || actualSeek || finished)) {
+        if (this.role === 'host') {
+          const action = actualSeek ? 'seek' : actualPlay ? 'play' : 'pause'
+          this.nativeRequest = { revision: state.revision, until: now + 1200 }
+          this.control(action, finished ? duration : reading.position, state.revision)
+        } else if (!finished) {
+          this.localMode = true
+        }
+      }
+    }
+    this.reconcile()
+  }
+
+  private expectPlayerEvents() {
+    this.ignorePlayerEventsUntil = performance.now() + 1050
+  }
+
+  private prepareStart(start: PlaybackStart, player: Player, reading: Reading, gesture: boolean) {
+    if (this.preparation?.id !== start.id) {
+      this.preparation = { id: start.id, phase: 'starting', attemptedAt: -Infinity }
+      this.localMode = false
+      this.nativeRequest = null
+      if (!player.setRate) player.setMuted(true)
+    }
+    const preparation = this.preparation
+    const now = performance.now()
+    if (player.setRate) {
+      if (preparation.phase === 'ready' || reading.error) return
+      if (reading.mode === 'playing') {
+        this.expectPlayerEvents()
+        player.pause()
+        return
+      }
+      const atStart = Math.abs(reading.position - start.position) <= 0.06
+      if (!atStart && reading.seekable && reading.mode !== 'buffering' && now - preparation.attemptedAt > 500) {
+        preparation.attemptedAt = now
+        this.expectPlayerEvents()
+        player.seek(start.position, false)
+        return
+      }
+      const ahead = Math.min(0.75, Math.max(0, (reading.duration ?? Infinity) - start.position - 0.04))
+      if (atStart && reading.ready && reading.mode === 'paused' && (reading.bufferedAhead ?? 0) >= ahead) {
+        preparation.phase = 'ready'
+        this.send({ type: 'prepared', mediaVersion: this.mediaVersion, startId: start.id })
+      }
+      return
+    }
+    if (!reading.ready || reading.error || reading.mode === 'ad' || preparation.phase === 'ready') return
+
+    if (preparation.phase === 'starting') {
+      if (reading.mode === 'playing') {
+        preparation.phase = 'pausing'
+        preparation.attemptedAt = now
+        this.expectPlayerEvents()
+        player.pause()
+      } else if (reading.mode !== 'buffering' && (gesture || !reading.needsActivation)
+        && (gesture || (document.visibilityState === 'visible' && this.stageInView() && now - preparation.attemptedAt > 650))) {
+        if (preparation.attemptedAt === -Infinity && reading.seekable && Math.abs(reading.position - start.position) > 0.18) {
+          player.seek(start.position, false)
+        }
+        preparation.attemptedAt = now
+        this.expectPlayerEvents()
+        player.play()
+      }
+      return
+    }
+
+    if (reading.mode === 'paused' && Math.abs(reading.position - start.position) <= 0.28) {
+      preparation.phase = 'ready'
+      this.send({ type: 'prepared', mediaVersion: this.mediaVersion, startId: start.id })
+    } else if (reading.mode !== 'buffering' && now - preparation.attemptedAt > 600) {
+      preparation.attemptedAt = now
+      this.expectPlayerEvents()
+      if (reading.mode === 'playing') player.pause()
+      else if (reading.seekable) player.seek(start.position, false)
+    }
+  }
+
+  private finishPreparation() {
+    if (!this.preparation) return
+    this.preparation = null
+    this.appliedRevision = -1
+    this.lastPlayAttempt = -Infinity
+    this.player?.setMuted(this.muted)
+  }
+
+  private reconcile(force = false, gesture = false) {
+    window.clearTimeout(this.scheduleTimer)
+    if (!this.timeline || this.connection !== 'connected' || document.hidden) {
+      this.emitView()
+      return
+    }
+
+    const now = this.serverTime()
+    let state = this.timeline.active
+    for (const pending of this.timeline.pending) {
+      if (pending.effectiveAt > now) {
+        this.scheduleTimer = window.setTimeout(() => this.reconcile(), Math.ceil(pending.effectiveAt - now))
+        break
+      }
+      state = pending
+    }
+
+    const player = this.player
+    const reading = player?.read()
+    if (this.timeline.start) {
+      if (player && reading) this.prepareStart(this.timeline.start, player, reading, gesture)
+      this.emitView()
+      return
+    }
+    this.finishPreparation()
+    if (reading?.duration && this.role === 'host' && this.confirmedDuration === null && !this.reportedDuration && reading.duration <= MAX_DURATION) {
+      this.reportedDuration = true
+      this.send({ type: 'duration', mediaVersion: this.mediaVersion, duration: reading.duration })
+    }
+    if (this.nativeRequest && (state.revision > this.nativeRequest.revision || performance.now() >= this.nativeRequest.until)) {
+      this.nativeRequest = null
+    }
+    if (player && reading && (reading.ready || reading.seekable) && !reading.error && reading.mode !== 'ad' && !this.localMode && !this.nativeRequest) {
+      const duration = reading.duration ?? this.confirmedDuration
+      const position = positionAt(state, now, duration)
+      const playing = state.playing && (duration === null || position < duration)
+      const drift = position - reading.position
+      const difference = Math.abs(drift)
+      const nativeVideo = Boolean(player.setRate)
+      if (state.revision !== this.appliedRevision || force) {
+        const seekTolerance = nativeVideo ? (playing && state.action === 'play' && !force ? 0.035 : 0.015)
+          : state.action === 'seek' || force ? 0.05 : 0.18
+        const needsSeek = difference > seekTolerance
+        if (!needsSeek || reading.seekable) this.appliedRevision = state.revision
+        if (!playing && (reading.mode === 'playing' || reading.mode === 'buffering')) {
+          this.expectPlayerEvents()
+          player.pause()
+        }
+        if (needsSeek && reading.seekable) {
+          this.expectPlayerEvents()
+          player.seek(position, playing)
+          this.lastCorrection = now
+        }
+        player.setRate?.(1)
+      } else if (playing && reading.mode === 'playing') {
+        if (reading.seekable && difference > (nativeVideo ? 0.24 : 0.52) && now - this.lastCorrection > (nativeVideo ? 650 : 1350)) {
+          this.expectPlayerEvents()
+          player.seek(position, true)
+          player.setRate?.(1)
+          this.lastCorrection = now
+        } else if (player.setRate) {
+          player.setRate(difference < 0.035 ? 1 : Math.max(0.92, Math.min(1.08, 1 + drift * 0.5)))
+        }
+      }
+      const playAllowed = nativeVideo || (document.visibilityState === 'visible' && this.stageInView())
+      if (playing && (gesture || playAllowed) && (gesture || !reading.needsActivation) && reading.mode !== 'playing'
+        && reading.mode !== 'buffering' && (gesture || now - this.lastPlayAttempt > 650)) {
+        this.expectPlayerEvents()
+        this.lastPlayAttempt = now
+        player.play()
+      } else if (!playing && reading.mode === 'playing') {
+        this.expectPlayerEvents()
+        player.pause()
+      }
+    }
+    this.emitView()
+  }
+
+  private stageInView() {
+    const box = this.stage.getBoundingClientRect()
+    const area = box.width * box.height
+    const width = Math.max(0, Math.min(box.right, innerWidth) - Math.max(box.left, 0))
+    const height = Math.max(0, Math.min(box.bottom, innerHeight) - Math.max(box.top, 0))
+    return area > 0 && width * height > area / 2
+  }
+
+  private emitView() {
+    const latest = this.timeline?.pending.at(-1) ?? this.timeline?.active
+    const reading = this.player?.read()
+    const duration = this.confirmedDuration ?? reading?.duration ?? this.media.duration
+    const preparing = Boolean(this.timeline?.start)
+    const playing = preparing || Boolean(latest?.playing && (duration === null || positionAt(latest, Math.max(latest.effectiveAt, this.serverTime()), duration) < duration))
+    const ready = Boolean(reading?.ready && !reading.error)
+    const available = ready && !document.hidden && !reading?.needsActivation && reading?.mode !== 'ad' && reading?.mode !== 'buffering'
+    if (this.connection === 'connected' && this.lastReadySent !== available) {
+      this.send({ type: 'ready', ready: available, mediaVersion: this.mediaVersion, rtt: this.roundTripTime() })
+      this.lastReadySent = available
+    }
+    this.onView({
+      connection: this.connection,
+      media: this.media,
+      duration,
+      position: reading?.position ?? latest?.position ?? 0,
+      playing,
+      actualPlaying: reading?.mode === 'playing',
+      ready,
+      buffering: reading?.mode === 'buffering',
+      preparing,
+      startError: this.timeline?.startError ?? null,
+      advertising: reading?.mode === 'ad',
+      needsActivation: reading?.needsActivation ?? false,
+      consentNeeded: this.media.provider === 'youtube' && !this.youtubeConsent,
+      localMode: this.localMode,
+      muted: this.muted,
+      error: reading?.error ?? null,
+    })
+  }
+}

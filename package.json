@@ -1,17 +1,24 @@
 {
   "name": "nrave",
-  "version": "1.0.0",
-  "description": "NRave — Watch Together",
-  "main": "server.js",
-  "scripts": {
-    "start": "node server.js"
-  },
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "node server/index.js --dev",
+    "build": "tsc --noEmit && vite build",
+    "build:site": "tsc --noEmit && vite build --outDir dist/client && node scripts/build-sites.mjs",
+    "start": "node server.js",
+    "test": "npm run build && node --test tests/watch-together.test.js"
   },
   "dependencies": {
-    "cors": "^2.8.5",
-    "express": "^4.19.2",
-    "socket.io": "^4.7.5"
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.0"
   }
 }

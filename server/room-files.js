@@ -1,0 +1,259 @@
+import { MAX_UPLOAD_BYTES, UPLOAD_LIMIT_MIB, UPLOAD_PART_BYTES, videoFileType } from '../shared/uploads.js'
+import { byteRange } from './byte-range.js'
+import { changeSource, roleOf } from './room-state.js'
+
+const UPLOAD_ID = /^[a-f0-9]{32}$/
+const FILE_PREFIX = 'room-video/'
+const FILE_MISSING = { error: 'Файл недоступен в этой комнате.' }
+const UPLOAD_MISSING = { error: 'Эта загрузка уже завершена или отменена. Выберите файл ещё раз.' }
+const REQUEST_LIMIT = 16 * 1024
+const STORAGE_BUSY = { error: 'Временное хранилище NRAVE заполнено. Попробуйте позже.' }
+
+export const ROOM_FILE_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(?:uploads(?:\/([a-f0-9]{32})(?:\/([1-9]\d{0,2}))?)?|file\/([a-f0-9]{32}))$/
+
+function json(status, body) {
+  return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
+}
+
+function newStorageKey(room) {
+  return FILE_PREFIX + room.expiresAt + '/' + room.id + '/' + crypto.randomUUID()
+}
+
+export function detachRoomFiles(room) {
+  if (!room.upload && !room.file) return null
+  const files = { upload: room.upload, file: room.file }
+  room.upload = null
+  room.file = null
+  return files
+}
+
+async function discard(bucket, action) {
+  try { await action(bucket) } catch (error) {
+    console.error('NRAVE file cleanup failed', error.message)
+  }
+}
+
+export async function discardRoomFiles(bucket, room) {
+  if (!bucket || !room) return
+  const { upload, file } = room
+  const keys = []
+  if (upload) {
+    await discard(bucket, (store) => store.resumeMultipartUpload(upload.key, upload.storageId).abort())
+    keys.push(upload.key)
+  }
+  if (file) keys.push(file.key)
+  if (keys.length) await discard(bucket, (store) => store.delete(keys))
+}
+
+export async function sweepExpiredFiles(bucket, now, removedRooms) {
+  if (!bucket) return
+  // Complete files can be found even when the room record or the original cleanup request is gone.
+  await discard(bucket, async (store) => {
+    const page = await store.list({ prefix: FILE_PREFIX, limit: 100 })
+    const keys = page.objects.map(({ key }) => key).filter((key) => Number(key.split('/')[1]) <= now)
+    if (keys.length) await store.delete(keys)
+  })
+  // R2 also automatically aborts abandoned multipart uploads.
+  const pending = removedRooms.filter((room) => room.upload).slice(0, 20)
+  await Promise.all(pending.map((room) => discardRoomFiles(bucket, { ...room, file: null })))
+}
+
+async function readBytes(request, limit) {
+  if (Number(request.headers.get('Content-Length')) > limit) return null
+  const reader = request.body?.getReader()
+  if (!reader) return null
+  const bytes = new Uint8Array(limit)
+  let written = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) return bytes.subarray(0, written)
+      if (written + value.byteLength > limit) {
+        await reader.cancel()
+        return null
+      }
+      bytes.set(value, written)
+      written += value.byteLength
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+async function readFileJson(request) {
+  try {
+    const bytes = await readBytes(request, REQUEST_LIMIT)
+    return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null
+  } catch {
+    return null
+  }
+}
+
+function hasContainerHeader(bytes, type) {
+  const header = bytes.subarray(0, 4096)
+  if (header.length < 8) return false
+  if (type === 'video/webm') {
+    return header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3
+      && new TextDecoder().decode(header).includes('webm')
+  }
+  const boxes = new DataView(header.buffer, header.byteOffset, header.byteLength)
+  for (let offset = 0; offset + 8 <= header.length;) {
+    const size = boxes.getUint32(offset)
+    if (boxes.getUint32(offset + 4) === 0x66747970) return size >= 12 && size <= bytes.length - offset
+    if (size < 8) break
+    offset += size
+  }
+  return false
+}
+
+async function readVideo(request, bucket, file) {
+  const header = request.headers.get('Range')
+  const range = header ? byteRange(header, file.size) : null
+  const headers = {
+    'Content-Type': file.type,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  }
+  if (header && !range) {
+    return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': 'bytes */' + file.size } })
+  }
+  const length = range ? range.end - range.start + 1 : file.size
+  if (range) headers['Content-Range'] = 'bytes ' + range.start + '-' + range.end + '/' + file.size
+  headers['Content-Length'] = String(length)
+  const head = request.method === 'HEAD'
+  const object = head ? await bucket.head(file.key) : await bucket.get(file.key, range ? { range: { offset: range.start, length } } : undefined)
+  if (!object) return json(404, FILE_MISSING)
+  return new Response(head ? null : object.body, { status: range ? 206 : 200, headers })
+}
+
+async function beginUpload(request, bucket, initial, apply) {
+  const input = await readFileJson(request)
+  const type = typeof input?.name === 'string' && videoFileType(input.name)
+  if (!type) return json(415, { error: 'Выберите видео в формате MP4 или WebM.' })
+  if (!Number.isSafeInteger(input.size) || input.size < 1 || input.size > MAX_UPLOAD_BYTES) {
+    return json(413, { error: 'Выберите непустой файл до ' + UPLOAD_LIMIT_MIB + ' МиБ.' })
+  }
+  if (typeof input.id !== 'string' || !UPLOAD_ID.test(input.id)) return json(400, { error: 'Некорректная загрузка.' })
+  if (initial.upload?.id === input.id && initial.upload.size === input.size && initial.upload.type === type) {
+    return json(200, { id: input.id })
+  }
+  if (initial.file?.id === input.id || initial.upload?.id === input.id) return json(409, UPLOAD_MISSING)
+  const title = input.name.replace(/[\\/\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 150) || 'Видео из файла'
+  const key = newStorageKey(initial)
+  const created = await bucket.createMultipartUpload(key, { httpMetadata: { contentType: type } })
+  const upload = { id: input.id, key, storageId: created.uploadId, title, type, size: input.size }
+  let accepted
+  try {
+    const result = await apply((room) => {
+      if (room.file?.id === upload.id) return { conflict: true }
+      if (room.upload?.id === upload.id) {
+        const same = room.upload.size === upload.size && room.upload.type === upload.type
+        return same ? { existing: true } : { conflict: true }
+      }
+      const previous = room.upload && { upload: room.upload }
+      room.upload = upload
+      return { changed: true, stored: true, previous }
+    }, upload.size)
+    accepted = result?.stored
+    if (!result) return json(404, FILE_MISSING)
+    if (result.full) return json(507, STORAGE_BUSY)
+    if (result.conflict) return json(409, UPLOAD_MISSING)
+    await discardRoomFiles(bucket, result.previous)
+    return json(result.existing ? 200 : 201, { id: input.id })
+  } finally {
+    if (!accepted) await discard(bucket, () => created.abort())
+  }
+}
+
+async function storePart(request, bucket, upload, partNumber) {
+  const length = Math.min(UPLOAD_PART_BYTES, upload.size - (partNumber - 1) * UPLOAD_PART_BYTES)
+  if (length <= 0) return json(400, { error: 'Некорректная часть видео.' })
+  const bytes = await readBytes(request, length)
+  if (bytes?.byteLength !== length) return json(400, { error: 'Часть видео получена не полностью. Повторите загрузку.' })
+  if (partNumber === 1 && !hasContainerHeader(bytes, upload.type)) {
+    return json(415, { error: 'Содержимое файла не соответствует формату MP4 или WebM.' })
+  }
+  const part = await bucket.resumeMultipartUpload(upload.key, upload.storageId).uploadPart(partNumber, bytes)
+  return json(200, { partNumber, etag: part.etag })
+}
+
+async function completeUpload(request, bucket, upload, apply) {
+  const body = await readFileJson(request)
+  const parts = body?.parts
+  if (!Array.isArray(parts) || parts.length !== Math.ceil(upload.size / UPLOAD_PART_BYTES)
+    || parts.some((part, index) => part?.partNumber !== index + 1 || typeof part.etag !== 'string'
+      || !part.etag.length || part.etag.length > 180)) {
+    return json(400, { error: 'Получены не все части видео.' })
+  }
+
+  const { key } = upload
+  let object
+  try {
+    object = await bucket.resumeMultipartUpload(key, upload.storageId).complete(parts.map(({ partNumber, etag }) => ({ partNumber, etag })))
+  } catch (error) {
+    // A retry can follow a successful storage write whose HTTP response was lost.
+    object = await bucket.head(key)
+    if (!object) throw error
+  }
+  if (object.size !== upload.size) {
+    await discard(bucket, (store) => store.delete(key))
+    return json(422, { error: 'Размер собранного файла не совпал. Загрузите видео ещё раз.' })
+  }
+
+  const result = await apply((room, now) => {
+    if (room.file?.key === key) return { stored: true }
+    if (room.upload?.id !== upload.id || room.upload.storageId !== upload.storageId) return
+    const previous = room.file && { file: room.file }
+    const { id, title, type, size } = upload
+    room.file = { id, key, title, type, size }
+    room.upload = null
+    room.sourceRequest += 1
+    changeSource(room, { media: { provider: 'file', url: '/api/rooms/' + room.id + '/file/' + id, title, duration: null }, position: 0 }, now)
+    return { changed: true, stored: true, sourceChanged: true, previous }
+  })
+  if (!result?.stored) {
+    await discard(bucket, (store) => store.delete(key))
+    return json(409, UPLOAD_MISSING)
+  }
+  await discardRoomFiles(bucket, result.previous)
+  return json(200, { ok: true })
+}
+
+export async function handleRoomFiles(request, route, { bucket, room, session, apply }) {
+  const [, , uploadId, part, fileId] = route
+  const role = room && roleOf(room, session)
+  if (!role) return json(404, FILE_MISSING)
+  if (fileId) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } })
+    if (room.file?.id !== fileId || !bucket) return json(404, FILE_MISSING)
+    return readVideo(request, bucket, room.file)
+  }
+  if (role !== 'host') return json(403, { error: 'Видео с компьютера загружает ведущий.' })
+  if (!bucket) return json(503, { error: 'Хранилище видео временно недоступно.' })
+
+  try {
+    if (!uploadId && request.method === 'POST') return await beginUpload(request, bucket, room, apply)
+    if (!uploadId) return new Response(null, { status: 405, headers: { Allow: 'POST' } })
+    if (part && request.method !== 'PUT') return new Response(null, { status: 405, headers: { Allow: 'PUT' } })
+    if (!part && request.method === 'DELETE') {
+      const result = await apply((current) => {
+        if (current.upload?.id !== uploadId) return
+        const previous = { upload: current.upload }
+        current.upload = null
+        return { changed: true, previous }
+      })
+      await discardRoomFiles(bucket, result?.previous)
+      return json(200, { ok: true })
+    }
+    if (!part && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST, DELETE' } })
+    if (!part && room.file?.id === uploadId) return json(200, { ok: true })
+    if (room.upload?.id !== uploadId) return json(409, UPLOAD_MISSING)
+    return part ? await storePart(request, bucket, room.upload, Number(part))
+      : await completeUpload(request, bucket, room.upload, apply)
+  } catch (error) {
+    console.error('NRAVE upload failed', error.message)
+    return json(503, { error: 'Не удалось передать файл. Проверьте соединение и повторите загрузку.' })
+  }
+}
