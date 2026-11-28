@@ -13,6 +13,7 @@ export type Reading = {
   error: string | null
   needsActivation: boolean
   bufferedAhead?: number
+  rate?: number
 }
 
 export type Player = {
@@ -155,7 +156,7 @@ function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         ? 'Файл недоступен или его кодек не поддерживается этим браузером.' : null
       const mode = video.ended ? 'ended' : video.seeking || (!video.paused && !ready) ? 'buffering'
         : !ready ? 'loading' : video.paused ? 'paused' : 'playing'
-      return { ready, seekable, position, duration, mode, error, needsActivation: activation, bufferedAhead }
+      return { ready, seekable, position, duration, mode, error, needsActivation: activation, bufferedAhead, rate: video.playbackRate }
     },
     play() {
       if (!video.paused || playing) return

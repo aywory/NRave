@@ -724,6 +724,87 @@ test('Приглашение и синхронизация в двух брау�
   await t.test('Возврат, обрывы, чат и смена гостя при 300 мс RTT', (subtest) => recoveryScenario(subtest, chrome, gecko, app.origin))
 })
 
+test('Мобильный плеер сохраняет плавность при сверке позиции и буферизации', { timeout: 75_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  if (app.close) t.after(app.close)
+  const hostBrowser = await firefox.launch()
+  t.after(() => hostBrowser.close())
+  const guestBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(() => guestBrowser.close())
+  const host = await hostBrowser.newPage()
+  const guest = await guestBrowser.newPage({ ...devices['iPhone 12'] })
+  const pages = [host, guest]
+  closeTestRoom(t, host, guest, app.origin)
+  await Promise.all(pages.map(trackMedia))
+  await openRoom(host, guest, app.origin)
+  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await eventGap(pages, 'playing')
+  await sampleGap(pages, { paused: false, samples: 3 })
+
+  await guest.locator(VIDEO).evaluate((video) => {
+    const prototype = HTMLMediaElement.prototype
+    const time = Object.getOwnPropertyDescriptor(prototype, 'currentTime')
+    const ready = Object.getOwnPropertyDescriptor(prototype, 'readyState').get
+    const buffer = Object.getOwnPropertyDescriptor(prototype, 'buffered').get
+    const seeks = []
+    let stalledAt = null
+    let shortBuffer = false
+    Object.defineProperties(video, {
+      currentTime: {
+        get: () => stalledAt ?? time.get.call(video),
+        set(position) {
+          seeks.push({ from: video.currentTime, to: position })
+          time.set.call(video, position)
+        },
+      },
+      readyState: { get: () => stalledAt === null ? ready.call(video) : HTMLMediaElement.HAVE_CURRENT_DATA },
+      buffered: { get: () => shortBuffer ? { length: 1, start: () => video.currentTime, end: () => video.currentTime + 0.3 } : buffer.call(video) },
+    })
+    window.mobilePlayback = {
+      seeks,
+      stall() {
+        stalledAt = video.currentTime
+        video.dispatchEvent(new Event('waiting'))
+      },
+      recover() {
+        time.set.call(video, stalledAt)
+        stalledAt = null
+        shortBuffer = true
+      },
+      allowFullBuffer() { shortBuffer = false },
+    }
+    time.set.call(video, video.currentTime + 0.45)
+  })
+
+  const smallGap = await sampleGap(pages, { paused: false, samples: 15 })
+  const guestSeeks = () => guest.evaluate(() => window.mobilePlayback.seeks)
+  assert.deepEqual(await guestSeeks(), [], 'Небольшое опережение не вызывает обратную перемотку')
+  await clearMediaEvents(pages)
+  await guest.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await sampleGap(pages, { paused: false, samples: 9 })
+  assert.deepEqual(await guestSeeks(), [], 'Сверка в видимой вкладке не перематывает видео')
+  assert.equal(await guest.evaluate(() => window.mediaEvents.some(({ name }) => name === 'pause')), false, 'Сверка в видимой вкладке не прерывает видео')
+
+  await guest.evaluate(() => window.mobilePlayback.stall())
+  await wait(1700)
+  assert.deepEqual(await guestSeeks(), [], 'Буферизация не прерывается новым переходом')
+  await guest.evaluate(() => window.mobilePlayback.recover())
+  await wait(1000)
+  assert.deepEqual(await guestSeeks(), [], 'Плеер не перематывает в ещё не загруженный участок')
+  await guest.evaluate(() => window.mobilePlayback.allowFullBuffer())
+  await guest.waitForFunction(() => window.mobilePlayback.seeks.length > 0, undefined, { timeout: 8000 })
+  await guest.waitForFunction(() => {
+    const video = document.querySelector('#room-video')
+    return !video.seeking && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+  }, undefined, { timeout: 8000 })
+  const recoveredGap = await sampleGap(pages, { paused: false, samples: 15 })
+  const seeks = await guestSeeks()
+  assert.equal(seeks.length, 1, 'После восстановления буфера достаточно одного перехода')
+  assert.ok(seeks[0].to > seeks[0].from, 'Плеер догоняет общую позицию без отката')
+  t.diagnostic(`В мобильном профиле. Расхождение ${Math.round(smallGap * 1000)} мс без перемотки, после восстановления ${Math.round(recoveredGap * 1000)} мс.`)
+})
+
 if (process.env.NRAVE_MOBILE_TESTS === '1') {
   test('WebKit на телефонных размерах', { timeout: 60_000 }, async (t) => {
     const app = await startServer({ port: 0 })

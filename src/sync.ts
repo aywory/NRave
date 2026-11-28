@@ -38,6 +38,12 @@ export type PlayerView = {
 type ClockSample = { rtt: number; offset: number; receivedAt: number }
 type Preparation = { id: number; phase: 'starting' | 'pausing' | 'ready'; attemptedAt: number }
 
+const RATE_ADJUST_DRIFT = 0.20
+const RATE_SETTLED_DRIFT = 0.08
+const CATCH_UP_DRIFT = 0.84
+const CATCH_UP_DELAY_MS = 400
+const SEEK_COOLDOWN_MS = 2800
+
 export class RoomPlayer {
   private socket: WebSocket | null = null
   private connection: Connection = 'connecting'
@@ -70,7 +76,8 @@ export class RoomPlayer {
   private checkingMembership = false
   private chatCursor: ChatCursor | null = null
   private retries = 0
-  private lastCorrection = -Infinity
+  private driftStartedAt: number | null = null
+  private lastSeekAt = -Infinity
   private lastMessage = 0
   private lastReadySent: boolean | null = null
   constructor(
@@ -85,11 +92,11 @@ export class RoomPlayer {
     try { this.youtubeConsent = localStorage.getItem('nrave-youtube-consent') === '1' } catch { /* Playable for this visit. */ }
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.holdLocalPlayback()
-      else this.requestSync()
+      else this.requestSync(true)
     })
-    window.addEventListener('pageshow', (event) => { if (event.persisted) this.requestSync() })
+    window.addEventListener('pageshow', (event) => { if (event.persisted) this.requestSync(true) })
     window.addEventListener('focus', () => {
-      if (performance.now() - this.lastResumeAt > 700) this.requestSync()
+      if (!document.hidden && performance.now() - this.lastResumeAt > 700) this.requestSync()
     })
     window.addEventListener('online', () => this.requestSync())
     window.addEventListener('offline', () => {
@@ -173,28 +180,35 @@ export class RoomPlayer {
       const message = JSON.parse(event.data) as ServerMessage
       this.lastMessage = performance.now()
       switch (message.type) {
-        case 'resumed':
+        case 'resumed': {
           if (message.id !== this.pendingResume) break
           window.clearTimeout(this.resumeTimer)
           this.pendingResume = null
           this.updateClock(message.clientTime, message.serverTime)
+          const restoring = this.connection !== 'connected'
           this.connection = 'connected'
-          this.retries = 0
-          this.localMode = false
-          this.nativeRequest = null
-          this.appliedRevision = -1
-          this.lastCorrection = -Infinity
-          this.lastPlayAttempt = -Infinity
-          this.startPolling(message.pollInterval)
+          if (restoring) {
+            this.retries = 0
+            this.localMode = false
+            this.nativeRequest = null
+            this.appliedRevision = -1
+            this.driftStartedAt = null
+            this.lastSeekAt = -Infinity
+            this.lastPlayAttempt = -Infinity
+            this.startPolling(message.pollInterval)
+          }
           this.onPresence(message.presence)
           this.onSuggestion(message.suggestion)
           this.applyTimeline(message.timeline)
-          for (const delay of [30, 95, 180]) {
-            window.setTimeout(() => {
-              if (this.socket === socket && this.connection === 'connected') this.probeClock()
-            }, delay)
+          if (restoring) {
+            for (const delay of [30, 95, 180]) {
+              window.setTimeout(() => {
+                if (this.socket === socket && this.connection === 'connected') this.probeClock()
+              }, delay)
+            }
           }
           break
+        }
         case 'pong':
           this.updateClock(message.clientTime, message.serverTime)
           this.reconcile()
@@ -276,6 +290,7 @@ export class RoomPlayer {
 
   private holdLocalPlayback() {
     window.clearTimeout(this.scheduleTimer)
+    this.driftStartedAt = null
     this.expectPlayerEvents()
     this.player?.pause()
     this.player?.setRate?.(1)
@@ -312,20 +327,24 @@ export class RoomPlayer {
     }
   }
 
-  private requestSync() {
+  private requestSync(restore = false) {
     if (this.socket?.readyState === WebSocket.OPEN) {
+      if (restore && this.connection === 'connected') {
+        this.connection = 'resuming'
+        this.holdLocalPlayback()
+      }
       if (this.pendingResume !== null) return
       const socket = this.socket
       const id = ++this.resumeSequence
       const now = performance.now()
-      this.clockSamples = []
-      this.clockResetAt = now
+      if (this.connection !== 'connected') {
+        this.clockSamples = []
+        this.clockResetAt = now
+      }
       this.pendingResume = id
       this.lastResumeAt = now
-      if (this.connection === 'connected') this.connection = 'resuming'
-      this.holdLocalPlayback()
       this.send({ type: 'resume', id, clientTime: now })
-      this.probeClock()
+      if (this.connection !== 'connected') this.probeClock()
       this.resumeTimer = window.setTimeout(() => {
         if (this.socket === socket && this.pendingResume === id) this.disconnect()
       }, 2400)
@@ -385,7 +404,8 @@ export class RoomPlayer {
     this.localMode = false
     this.nativeRequest = null
     this.preparation = null
-    this.lastCorrection = -Infinity
+    this.driftStartedAt = null
+    this.lastSeekAt = -Infinity
     this.lastPlayAttempt = -Infinity
     this.ignorePlayerEventsUntil = performance.now() + 900
     this.stage.dataset.provider = this.media.provider
@@ -497,6 +517,33 @@ export class RoomPlayer {
     this.player?.setMuted(this.muted)
   }
 
+  private seekPlayer(player: Player, position: number, playing: boolean, now: number) {
+    this.expectPlayerEvents()
+    this.driftStartedAt = null
+    this.lastSeekAt = now
+    player.setRate?.(1)
+    player.seek(position, playing)
+  }
+
+  private correctDrift(player: Player, reading: Reading, position: number, now: number) {
+    const drift = position - reading.position
+    const needsSeek = drift >= CATCH_UP_DRIFT || (!player.setRate && drift < -1)
+    this.driftStartedAt = needsSeek ? this.driftStartedAt ?? now : null
+    const bufferedAhead = reading.bufferedAhead
+    // Let the decoder keep playing until the destination has data to continue from.
+    const canSeekWithinBuffer = bufferedAhead === undefined || bufferedAhead >= drift + 0.25
+    if (this.driftStartedAt !== null && now - this.driftStartedAt >= CATCH_UP_DELAY_MS && canSeekWithinBuffer
+      && reading.seekable && now - this.lastSeekAt >= SEEK_COOLDOWN_MS) {
+      this.seekPlayer(player, position, true, now)
+      return
+    }
+    if (!player.setRate) return
+    const rate = reading.rate ?? 1
+    const slowDown = drift < -(rate < 1 ? RATE_SETTLED_DRIFT : RATE_ADJUST_DRIFT)
+    const speedUp = drift > (rate > 1 ? RATE_SETTLED_DRIFT : RATE_ADJUST_DRIFT) && (bufferedAhead ?? 0) >= 0.5
+    player.setRate(slowDown ? 0.95 : speedUp ? 1.05 : 1)
+  }
+
   private reconcile(force = false, gesture = false) {
     window.clearTimeout(this.scheduleTimer)
     if (!this.timeline || this.connection !== 'connected' || document.hidden) {
@@ -507,7 +554,7 @@ export class RoomPlayer {
     const now = this.serverTime()
     let state = this.timeline.active
     for (const pending of this.timeline.pending) {
-      if (pending.effectiveAt > now) {
+      if (pending.effectiveAt > now && pending.revision > this.appliedRevision) {
         this.scheduleTimer = window.setTimeout(() => this.reconcile(), Math.ceil(pending.effectiveAt - now))
         break
       }
@@ -530,42 +577,37 @@ export class RoomPlayer {
       this.nativeRequest = null
     }
     if (player && reading && (reading.ready || reading.seekable) && !reading.error && reading.mode !== 'ad' && !this.localMode && !this.nativeRequest) {
+      const observedAt = performance.now()
       const duration = reading.duration ?? this.confirmedDuration
       const position = positionAt(state, now, duration)
       const playing = state.playing && (duration === null || position < duration)
-      const drift = position - reading.position
-      const difference = Math.abs(drift)
       const nativeVideo = Boolean(player.setRate)
       if (state.revision !== this.appliedRevision || force) {
-        const seekTolerance = nativeVideo ? (playing && state.action === 'play' && !force ? 0.035 : 0.015)
+        this.driftStartedAt = null
+        const starting = playing && (state.action === 'play' || this.appliedRevision < 0) && !force
+        const seekTolerance = nativeVideo ? (starting ? 0.12 : 0.025)
           : state.action === 'seek' || force ? 0.05 : 0.18
-        const needsSeek = difference > seekTolerance
-        if (!needsSeek || reading.seekable) this.appliedRevision = state.revision
+        const needsSeek = Math.abs(position - reading.position) > seekTolerance
+        const newCommand = this.appliedRevision >= 0 && state.revision > this.appliedRevision
+        const canSeek = reading.seekable && (newCommand || reading.mode !== 'buffering')
+        if (!needsSeek || canSeek) this.appliedRevision = state.revision
         if (!playing && (reading.mode === 'playing' || reading.mode === 'buffering')) {
           this.expectPlayerEvents()
           player.pause()
         }
-        if (needsSeek && reading.seekable) {
-          this.expectPlayerEvents()
-          player.seek(position, playing)
-          this.lastCorrection = now
-        }
-        player.setRate?.(1)
+        if (needsSeek && canSeek) this.seekPlayer(player, position, playing, observedAt)
+        else player.setRate?.(1)
       } else if (playing && reading.mode === 'playing') {
-        if (reading.seekable && difference > (nativeVideo ? 0.24 : 0.52) && now - this.lastCorrection > (nativeVideo ? 650 : 1350)) {
-          this.expectPlayerEvents()
-          player.seek(position, true)
-          player.setRate?.(1)
-          this.lastCorrection = now
-        } else if (player.setRate) {
-          player.setRate(difference < 0.035 ? 1 : Math.max(0.92, Math.min(1.08, 1 + drift * 0.5)))
-        }
+        this.correctDrift(player, reading, position, observedAt)
+      } else {
+        this.driftStartedAt = null
+        player.setRate?.(1)
       }
       const playAllowed = nativeVideo || (document.visibilityState === 'visible' && this.stageInView())
       if (playing && (gesture || playAllowed) && (gesture || !reading.needsActivation) && reading.mode !== 'playing'
-        && reading.mode !== 'buffering' && (gesture || now - this.lastPlayAttempt > 650)) {
+        && reading.mode !== 'buffering' && (gesture || observedAt - this.lastPlayAttempt > 650)) {
         this.expectPlayerEvents()
-        this.lastPlayAttempt = now
+        this.lastPlayAttempt = observedAt
         player.play()
       } else if (!playing && reading.mode === 'playing') {
         this.expectPlayerEvents()
