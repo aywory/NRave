@@ -1,6 +1,6 @@
 import type { MediaSource } from '../shared/playback.js'
 
-export type PlayerEvent = 'update' | 'play' | 'pause' | 'seek' | 'ended'
+export type PlayerEvent = 'update' | 'play' | 'pause' | 'seek' | 'ended' | 'activated'
 type Report = (event?: PlayerEvent) => void
 type PlaybackMode = 'loading' | 'paused' | 'playing' | 'buffering' | 'ended' | 'ad'
 
@@ -113,6 +113,7 @@ function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
   video.id = 'room-video'
   video.preload = 'auto'
   video.playsInline = true
+  video.defaultMuted = muted
   video.muted = muted
   video.disablePictureInPicture = true
   const demo = media.provider === 'demo'
@@ -246,9 +247,10 @@ function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, r
               return
             }
           }
+          const startedAfterBlock = activation
           activation = false
           cue = null
-          report('play')
+          report(startedAfterBlock ? 'activated' : 'play')
         } else if (event.data === 2) {
           cue = null
           report('pause')
@@ -341,8 +343,9 @@ function vkPlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report
         player.on('timeupdate', () => report())
         for (const name of ['started', 'resumed']) {
           player.on(name, () => {
+            const startedAfterBlock = activation
             activation = false
-            report('play')
+            report(startedAfterBlock ? 'activated' : 'play')
           })
         }
         player.on('paused', () => report('pause'))

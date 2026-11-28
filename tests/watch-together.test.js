@@ -281,6 +281,10 @@ function chatMessage(page, text) {
   return page.locator('#chat-messages').getByText(text, { exact: true })
 }
 
+function chatAuthor(page, text) {
+  return page.locator('#chat-messages li').filter({ has: page.getByText(text, { exact: true }) }).locator('.message-author')
+}
+
 async function sendChat(page, text, shortcut = false) {
   const input = page.getByRole('textbox', { name: 'Сообщение' })
   await input.fill(text)
@@ -315,6 +319,9 @@ test('Чат догоняет сообщения без перезагрузки
   await chatMessage(host, missed).waitFor({ timeout: 6500 })
   await chatMessage(guest, missed).waitFor({ timeout: 6500 })
   assert.equal(await chatMessage(guest, missed).count(), 1)
+  const hostName = await chatAuthor(guest, missed).textContent()
+  assert.match(hostName, /^\S+ \S+$/u)
+  assert.equal(await chatAuthor(host, missed).textContent(), `${hostName} · ты`)
 
   const background = 'Сообщение в свёрнутую вкладку'
   await setHidden(guest, true)
@@ -330,7 +337,15 @@ test('Чат догоняет сообщения без перезагрузки
   await chatMessage(guest, reply).waitFor({ timeout: 6500 })
   assert.equal(await chatMessage(host, reply).count(), 1)
   assert.equal(await guest.getByRole('textbox', { name: 'Сообщение' }).inputValue(), '')
+  const guestName = await chatAuthor(host, reply).textContent()
+  assert.match(guestName, /^\S+ \S+$/u)
+  assert.notEqual(guestName, hostName)
+  assert.equal(await chatAuthor(guest, reply).textContent(), `${guestName} · ты`)
   assert.equal(navigations, 0, 'Сообщения восстанавливаются в открытой странице')
+
+  await guest.reload()
+  assert.equal(await chatAuthor(guest, missed).textContent(), hostName)
+  assert.equal(await chatAuthor(guest, reply).textContent(), `${guestName} · ты`)
 })
 
 async function chooseFile(page, payload) {
@@ -554,6 +569,7 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
   })
   await newcomer.goto(newUrl)
   await waitForPosition(newcomer, beforeSwap, false)
+  assert.equal(await newcomer.getByRole('button', { name: 'Смотреть вместе' }).count(), 0)
   assert.equal(await newcomer.locator('#chat-messages li').count(), 0)
   assert.equal(await host.locator('#chat-messages li').count(), 0)
   const newGuestGap = await sampleGap([host, newcomer], { paused: false, samples: 8 })
@@ -635,6 +651,11 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
   await host.getByRole('button', { name: 'Воспроизвести' }).click()
   const playGap = await eventGap(contexts, 'playing', 0, source.provider === 'youtube' ? 'pause' : undefined)
   gaps.push(await sampleGap(contexts, { paused: false, samples: 12, selector }))
+  if (source.fixture) {
+    await contexts[1].locator(selector).first().evaluate((video) => video.pause())
+    await contexts[1].waitForFunction((selector) => document.querySelector(selector)?.paused === false, selector, { timeout: 5000 })
+    gaps.push(await sampleGap(contexts, { paused: false, samples: 4, selector }))
+  }
 
   await clearMediaEvents(contexts)
   await seekTo(host, playingSeek)
@@ -746,6 +767,49 @@ test('Приглашение и синхронизация в двух брау�
   await t.test('Дополнительные 150 мс RTT к гостю', (subtest) =>
     runScenario(subtest, gecko, chrome, app.origin, { delayMs: 75 }))
   await t.test('Возврат, обрывы, чат и смена гостя при 300 мс RTT', (subtest) => recoveryScenario(subtest, chrome, gecko, app.origin))
+})
+
+test('При блокировке автозапуска гость продолжает с позиции ведущего по касанию видео', { timeout: 75_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  const hostBrowser = await firefox.launch()
+  const guestBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const host = await hostBrowser.newPage()
+  const guest = await guestBrowser.newPage({ ...devices['iPhone 12'] })
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([hostBrowser.close(), guestBrowser.close(), app.close?.()]))
+  await guest.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play
+    let tappedVideo = false
+    document.addEventListener('click', (event) => {
+      if (event.isTrusted && event.target instanceof Element && event.target.closest('#player-stage')) tappedVideo = true
+    }, { capture: true })
+    HTMLMediaElement.prototype.play = function () {
+      if (this.id === 'room-video' && !tappedVideo) return Promise.reject(new DOMException('Autoplay is blocked in this test', 'NotAllowedError'))
+      return play.call(this)
+    }
+  })
+  await host.goto(app.origin)
+  await host.getByRole('button', { name: 'Создать комнату' }).click()
+  await host.getByRole('button', { name: 'Пригласить друга' }).click()
+  const invitation = host.getByLabel('Ссылка-приглашение')
+  await invitation.waitFor({ state: 'visible' })
+  const link = await invitation.inputValue()
+  await host.getByRole('button', { name: 'Закрыть приглашение' }).click()
+  await host.waitForFunction(() => !document.querySelector('#seek').disabled)
+  await seekTo(host, 16)
+  await waitForPosition(host, 16, true)
+  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await waitForPosition(host, 16.2, false)
+
+  await guest.goto(link)
+  await guest.locator('#player-stage[data-tap-to-play]').waitFor({ timeout: 20_000 })
+  await waitForPosition(guest, 16, true)
+  assert.equal(await guest.getByRole('button', { name: 'Смотреть вместе' }).count(), 0)
+  await guest.locator(VIDEO).tap()
+  await waitForPosition(guest, 16.2, false)
+  await sampleGap([host, guest], { paused: false, samples: 6 })
+  assert.equal(await guest.locator('#player-stage[data-tap-to-play]').count(), 0)
 })
 
 test('Мобильный плеер сохраняет плавность при сверке позиции и буферизации', { timeout: 75_000 }, async (t) => {

@@ -1,7 +1,21 @@
 import { CHAT_HISTORY, type ChatEntry } from '../shared/chat.js'
 import type { ChatUpdate, Connection, Role } from './sync.js'
 
-export function bindChat(panel: HTMLElement, role: Role, sendMessage: (text: string, retryId?: string) => string | null) {
+const adjectives = ['Лунный', 'Северный', 'Рыжий', 'Тихий', 'Синий', 'Зимний', 'Солнечный', 'Янтарный', 'Лесной', 'Мятный', 'Серебряный', 'Пушистый']
+const animals = ['Енот', 'Лис', 'Филин', 'Кит', 'Кот', 'Барс', 'Сокол', 'Волк', 'Дельфин', 'Тигр', 'Ёж', 'Кролик']
+
+function roomNicknames(roomId: string, epoch: number) {
+  // The random room ID keeps both names consistent across browsers and reconnects.
+  let hash = 2166136261
+  for (const character of roomId) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619)
+  const count = adjectives.length * animals.length
+  const host = (hash >>> 0) % count
+  const guest = ((hash >>> 16) + Math.max(0, epoch)) % (count - 1)
+  const name = (index: number) => `${adjectives[Math.floor(index / animals.length)]} ${animals[index % animals.length]}`
+  return { host: name(host), guest: name(guest < host ? guest : guest + 1) }
+}
+
+export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMessage: (text: string, retryId?: string) => string | null) {
   const log = panel.querySelector<HTMLDivElement>('#chat-log')!
   const list = panel.querySelector<HTMLUListElement>('#chat-messages')!
   const form = panel.querySelector<HTMLFormElement>('#chat-form')!
@@ -11,6 +25,7 @@ export function bindChat(panel: HTMLElement, role: Role, sendMessage: (text: str
   const newest = panel.querySelector<HTMLButtonElement>('#chat-new')!
   let connection: Connection = 'connecting'
   let epoch: number | null = null
+  let names = roomNicknames(roomId, 0)
   let lastSequence = 0
   let followTail = true
   let pending: { id: string; text: string; retries: number; waiting: boolean } | null = null
@@ -40,10 +55,11 @@ export function bindChat(panel: HTMLElement, role: Role, sendMessage: (text: str
 
   function bubble(entry: ChatEntry) {
     const row = document.createElement('li')
-    row.className = entry.role === role ? 'message-own' : 'message-peer'
+    const own = entry.role === role
+    row.className = own ? 'message-own' : 'message-peer'
     const speaker = document.createElement('span')
-    speaker.className = 'sr-only'
-    speaker.textContent = entry.role === role ? 'Вы. ' : 'Собеседник. '
+    speaker.className = 'message-author'
+    speaker.textContent = own ? `${names[entry.role]} · ты` : names[entry.role]
     const text = document.createElement('span')
     text.className = 'message-text'
     text.textContent = entry.text
@@ -130,6 +146,7 @@ export function bindChat(panel: HTMLElement, role: Role, sendMessage: (text: str
         const atBottom = reset || followTail || isAtBottom()
         const scrollTop = log.scrollTop
         epoch = update.chat.epoch
+        if (reset) names = roomNicknames(roomId, epoch)
         const sequence = update.chat.messages.at(-1)?.sequence ?? 0
         const hasNewMessages = sequence > lastSequence
         lastSequence = sequence

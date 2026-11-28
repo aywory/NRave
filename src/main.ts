@@ -197,7 +197,7 @@ function renderRoom(roomId: string, role: Role) {
   const playerMessage = element('player-message')
   const playerMessageText = element('player-message-text')
   const playerAction = element<HTMLButtonElement>('player-action')
-  const chat = bindChat(element('chat-panel'), role, (text, retryId) => player.sendChat(text, retryId))
+  const chat = bindChat(element('chat-panel'), roomId, role, (text, retryId) => player.sendChat(text, retryId))
   const connectionLabels = {
     connecting: 'Подключаемся', connected: 'Подключено', resuming: 'Сверяем позицию', reconnecting: 'Переподключение',
     replaced: 'Комната в другой вкладке', closed: 'Комната закрыта', removed: 'Доступ завершён',
@@ -243,6 +243,19 @@ function renderRoom(roomId: string, role: Role) {
     if (mediaTitle.textContent !== view.media.title) mediaTitle.textContent = view.media.title
     const demo = view.media.provider === 'demo'
     const terminal = view.connection === 'closed' || view.connection === 'removed'
+    const tapToPlay = view.needsActivation && (demo || view.media.provider === 'file') && !view.error
+    if (stage.hasAttribute('data-tap-to-play') !== tapToPlay) {
+      stage.toggleAttribute('data-tap-to-play', tapToPlay)
+      if (tapToPlay) {
+        stage.tabIndex = 0
+        stage.setAttribute('role', 'button')
+        stage.setAttribute('aria-label', 'Запустить видео')
+      } else {
+        stage.removeAttribute('tabindex')
+        stage.removeAttribute('role')
+        stage.removeAttribute('aria-label')
+      }
+    }
     if (mediaUrl !== view.media.url) {
       mediaUrl = view.media.url
       if (!demo) original.href = mediaUrl
@@ -285,13 +298,7 @@ function renderRoom(roomId: string, role: Role) {
       buttonLabel = 'Повторить загрузку'
       actionForMessage = () => player.retryMedia()
     } else if (view.needsActivation) {
-      notice = 'Браузеру нужно ваше нажатие для запуска.'
-      buttonLabel = 'Смотреть вместе'
-      actionForMessage = () => player.activate()
-    } else if (view.localMode) {
-      notice = 'Локальное управление плеером. Можно вернуться к общей позиции.'
-      buttonLabel = 'Смотреть вместе'
-      actionForMessage = () => player.activate()
+      notice = tapToPlay ? 'Нажмите на видео для запуска.' : 'Нажмите Play в плеере.'
     } else if (view.advertising) {
       notice = 'Идёт реклама. После неё плеер вернётся к общей позиции.'
     } else if (view.preparing) {
@@ -309,7 +316,16 @@ function renderRoom(roomId: string, role: Role) {
 
   const updateSuggestion = bindMediaPicker(roomId, role)
   const player = new RoomPlayer(stage, roomId, role, renderView, (presence) => renderPresence(presence, role), updateSuggestion, chat.receive)
-  fitMobileRoom(element('room-screen'))
+  const screen = element('room-screen')
+  fitMobileRoom(screen)
+  screen.addEventListener('click', (event) => {
+    if (event.isTrusted && view.needsActivation && stage.hasAttribute('data-tap-to-play')) player.resumeFromGesture()
+  }, { capture: true })
+  stage.addEventListener('keydown', (event) => {
+    if (!event.isTrusted || !stage.hasAttribute('data-tap-to-play') || (event.key !== 'Enter' && event.key !== ' ')) return
+    event.preventDefault()
+    player.resumeFromGesture()
+  })
   playerAction.addEventListener('click', () => actionForMessage?.())
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
   sound.addEventListener('click', () => player.toggleSound())

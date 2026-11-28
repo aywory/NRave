@@ -30,7 +30,6 @@ export type PlayerView = {
   advertising: boolean
   needsActivation: boolean
   consentNeeded: boolean
-  localMode: boolean
   muted: boolean
   error: string | null
 }
@@ -57,7 +56,6 @@ export class RoomPlayer {
   private confirmedDuration: number | null = null
   private reportedDuration = false
   private youtubeConsent = false
-  private localMode = false
   private muted = true
   private nativeRequest: { revision: number; until: number } | null = null
   private preparation: Preparation | null = null
@@ -118,13 +116,11 @@ export class RoomPlayer {
 
   control(action: 'play' | 'pause' | 'seek', position?: number, observedRevision?: number) {
     if (this.role !== 'host' || this.connection !== 'connected' || !this.timeline) return
-    this.localMode = false
     this.send({ type: 'control', action, position, observedRevision, id: ++this.commandId, mediaVersion: this.mediaVersion })
   }
 
-  activate() {
-    this.localMode = false
-    this.reconcile(true, true)
+  resumeFromGesture() {
+    if (this.player?.read().needsActivation) this.reconcile(true, true)
   }
 
   allowYouTube() {
@@ -192,7 +188,6 @@ export class RoomPlayer {
           this.connection = 'connected'
           if (restoring) {
             this.retries = 0
-            this.localMode = false
             this.nativeRequest = null
             this.appliedRevision = -1
             this.driftStartedAt = null
@@ -405,7 +400,6 @@ export class RoomPlayer {
     this.player?.destroy()
     this.player = null
     this.appliedRevision = -1
-    this.localMode = false
     this.nativeRequest = null
     this.preparation = null
     this.resumeSeekRevision = null
@@ -427,13 +421,19 @@ export class RoomPlayer {
   private handlePlayerEvent(event?: PlayerEvent) {
     const now = performance.now()
     const state = this.timeline?.pending.at(-1) ?? this.timeline?.active
-    if (this.connection === 'connected' && !document.hidden && state && !this.timeline?.start && this.player && event && event !== 'update' && now > this.ignorePlayerEventsUntil && !this.localMode) {
+    const afterAutoplayBlock = event === 'activated'
+    if (this.connection === 'connected' && !document.hidden && state && !this.timeline?.start && this.player && event && event !== 'update'
+      && (afterAutoplayBlock || now > this.ignorePlayerEventsUntil)) {
       const reading = this.player.read()
       const duration = this.confirmedDuration ?? reading.duration
       const position = positionAt(state, this.serverTime(), duration)
       const expectedPlaying = state.playing && (duration === null || position < duration)
+      if (afterAutoplayBlock && expectedPlaying && reading.mode === 'playing') {
+        this.reconcile(true)
+        return
+      }
       const actualPause = event === 'pause' && expectedPlaying && reading.mode === 'paused'
-      const actualPlay = event === 'play' && !expectedPlaying && reading.mode === 'playing'
+      const actualPlay = (event === 'play' || afterAutoplayBlock) && !expectedPlaying && reading.mode === 'playing'
       const actualSeek = event === 'seek' && Math.abs(reading.position - position) > 0.65
       const finished = event === 'ended' && expectedPlaying && duration !== null && position > duration - 2
       if (reading.mode !== 'ad' && !reading.error && (actualPause || actualPlay || actualSeek || finished)) {
@@ -441,8 +441,9 @@ export class RoomPlayer {
           const action = actualSeek ? 'seek' : actualPlay ? 'play' : 'pause'
           this.nativeRequest = { revision: state.revision, until: now + 1200 }
           this.control(action, finished ? duration : reading.position, state.revision)
-        } else if (!finished) {
-          this.localMode = true
+        } else if (actualSeek && !expectedPlaying) {
+          this.reconcile(true)
+          return
         }
       }
     }
@@ -456,7 +457,6 @@ export class RoomPlayer {
   private prepareStart(start: PlaybackStart, player: Player, reading: Reading, gesture: boolean) {
     if (this.preparation?.id !== start.id) {
       this.preparation = { id: start.id, phase: 'starting', attemptedAt: -Infinity }
-      this.localMode = false
       this.nativeRequest = null
       if (!player.setRate) player.setMuted(true)
     }
@@ -597,7 +597,7 @@ export class RoomPlayer {
     if (this.nativeRequest && (state.revision > this.nativeRequest.revision || performance.now() >= this.nativeRequest.until)) {
       this.nativeRequest = null
     }
-    if (player && reading && (reading.ready || reading.seekable) && !reading.error && reading.mode !== 'ad' && !this.localMode && !this.nativeRequest) {
+    if (player && reading && (reading.ready || reading.seekable) && !reading.error && reading.mode !== 'ad' && !this.nativeRequest) {
       const observedAt = performance.now()
       const duration = reading.duration ?? this.confirmedDuration
       const position = positionAt(state, now, duration)
@@ -639,8 +639,14 @@ export class RoomPlayer {
         player.setRate?.(1)
       }
       const playAllowed = nativeVideo || (document.visibilityState === 'visible' && this.stageInView())
-      if (playing && (gesture || playAllowed) && (gesture || !reading.needsActivation) && reading.mode !== 'playing'
-        && reading.mode !== 'buffering' && (gesture || observedAt - this.lastPlayAttempt > 650)) {
+      const canStart = reading.mode !== 'buffering' || (gesture && nativeVideo && reading.needsActivation)
+      const retryMuted = reading.needsActivation && !this.muted && !gesture
+      if (playing && (gesture || playAllowed) && (gesture || !reading.needsActivation || retryMuted) && reading.mode !== 'playing'
+        && canStart && (gesture || observedAt - this.lastPlayAttempt > 650)) {
+        if (retryMuted) {
+          this.muted = true
+          player.setMuted(true)
+        }
         this.expectPlayerEvents()
         this.lastPlayAttempt = observedAt
         player.play()
@@ -685,9 +691,8 @@ export class RoomPlayer {
       preparing,
       startError: this.timeline?.startError ?? null,
       advertising: reading?.mode === 'ad',
-      needsActivation: reading?.needsActivation ?? false,
+      needsActivation: this.connection === 'connected' && playing && Boolean(reading?.needsActivation),
       consentNeeded: this.media.provider === 'youtube' && !this.youtubeConsent,
-      localMode: this.localMode,
       muted: this.muted,
       error: reading?.error ?? null,
     })
