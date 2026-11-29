@@ -16,7 +16,7 @@ function roomNicknames(roomId: string, epoch: number) {
   return { host: name(host), guest: name(guest < host ? guest : guest + 1) }
 }
 
-function bindScrollbar(log: HTMLElement, track: HTMLElement) {
+function bindScrollbar(log: HTMLElement, track: HTMLElement, takeScrollControl: () => void) {
   const thumb = track.querySelector<HTMLElement>('.chat-scroll-thumb')!
   let dragOffset = 0
 
@@ -29,6 +29,7 @@ function bindScrollbar(log: HTMLElement, track: HTMLElement) {
   track.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || !event.isPrimary) return
     event.preventDefault()
+    takeScrollControl()
     const thumbBox = thumb.getBoundingClientRect()
     dragOffset = event.target === thumb ? event.clientY - thumbBox.top : thumbBox.height / 2
     track.setPointerCapture(event.pointerId)
@@ -72,7 +73,8 @@ export function bindChat(
   const replyAuthor = panel.querySelector<HTMLElement>('#chat-reply-author')!
   const replyText = panel.querySelector<HTMLElement>('#chat-reply-text')!
   const cancelReply = panel.querySelector<HTMLButtonElement>('#cancel-reply')!
-  const updateScrollbar = bindScrollbar(log, panel.querySelector<HTMLElement>('#chat-scrollbar')!)
+  const updateScrollbar = bindScrollbar(log, panel.querySelector<HTMLElement>('#chat-scrollbar')!, stopTailScroll)
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   const peerRole = role === 'host' ? 'guest' : 'host'
   const messages = new Map<number, { entry: ChatEntry; chips: HTMLElement; trigger: HTMLButtonElement }>()
   let connection: Connection = 'connecting'
@@ -80,6 +82,7 @@ export function bindChat(
   let names = roomNicknames(roomId, 0)
   let lastSequence = 0
   let followTail = true
+  let tailFrame = 0
   let replying: ChatEntry | null = null
   let openActions: { entry: ChatEntry; trigger: HTMLButtonElement } | null = null
   let pending: { id: string; text: string; replyTo?: number; retries: number; waiting: boolean } | null = null
@@ -92,10 +95,30 @@ export function bindChat(
     return log.scrollHeight - log.scrollTop - log.clientHeight < 40
   }
 
-  function scrollToBottom() {
-    log.scrollTop = log.scrollHeight
+  function stopTailScroll() {
+    if (!tailFrame) return
+    cancelAnimationFrame(tailFrame)
+    tailFrame = 0
+    followTail = isAtBottom()
+  }
+
+  function scrollToBottom(smooth = false) {
+    cancelAnimationFrame(tailFrame)
+    tailFrame = 0
     followTail = true
     newest.hidden = true
+    const from = log.scrollTop
+    const bottom = log.scrollHeight - log.clientHeight
+    if (smooth && !reducedMotion.matches && bottom - from > 1) {
+      const start = performance.now()
+      function step(now: number) {
+        const progress = Math.min(1, Math.max(0, (now - start) / 190))
+        const target = log.scrollHeight - log.clientHeight
+        log.scrollTop = from + (target - from) * (1 - (1 - progress) ** 3)
+        tailFrame = progress < 1 ? requestAnimationFrame(step) : 0
+      }
+      tailFrame = requestAnimationFrame(step)
+    } else log.scrollTop = bottom
     updateScrollbar()
   }
 
@@ -371,19 +394,25 @@ export function bindChat(
     trigger.focus({ preventScroll: true })
   })
   log.addEventListener('scroll', () => {
-    followTail = isAtBottom()
+    if (!tailFrame) followTail = isAtBottom()
     if (followTail) newest.hidden = true
     updateScrollbar()
     placeActions()
   })
+  log.addEventListener('wheel', stopTailScroll, { passive: true })
+  log.addEventListener('touchmove', stopTailScroll, { passive: true })
+  log.addEventListener('keydown', (event) => {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)
+      || event.key === ' ' && event.target === log) stopTailScroll()
+  })
   const observer = new ResizeObserver(() => {
-    if (followTail) scrollToBottom()
+    if (followTail && !tailFrame) scrollToBottom()
     else updateScrollbar()
     placeActions()
   })
   observer.observe(log)
   observer.observe(list)
-  newest.addEventListener('click', scrollToBottom)
+  newest.addEventListener('click', () => scrollToBottom(true))
 
   return {
     setConnection(state: Connection) {
@@ -449,8 +478,9 @@ export function bindChat(
           const delivered = update.chat.messages.find((entry) => entry.id === pending?.id && entry.role === role)
           if (delivered) confirmDelivery(delivered)
         }
-        if (atBottom) scrollToBottom()
-        else {
+        if (atBottom) {
+          if (!sameMessages || !tailFrame) scrollToBottom()
+        } else {
           log.scrollTop = scrollTop
           if (hasNewMessages) newest.hidden = false
         }
@@ -460,14 +490,16 @@ export function bindChat(
         if (entry.sequence > lastSequence) {
           const atBottom = followTail || isAtBottom() || entry.role === role
           lastSequence = entry.sequence
-          list.append(bubble(entry))
+          const row = bubble(entry)
+          if (!reducedMotion.matches) row.classList.add('message-arriving')
+          list.append(row)
           const oldest = list.firstElementChild as HTMLElement | null
           if (list.childElementCount > CHAT_HISTORY && oldest) {
             messages.delete(Number(oldest.dataset.sequence))
             oldest.remove()
           }
           if (openActions && !list.contains(openActions.trigger)) closeActions()
-          if (atBottom) scrollToBottom()
+          if (atBottom) scrollToBottom(true)
           else newest.hidden = false
         }
       }

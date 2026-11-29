@@ -191,6 +191,27 @@ async function openRoom(host, guest, origin, waitForVideo = true) {
   return inviteUrl
 }
 
+async function openRoomMenuInPlace(page) {
+  const toggle = page.getByRole('button', { name: 'Действия комнаты' })
+  const measureLayout = () => page.evaluate(() => ['.room-header', '#player-stage', '#chat-panel'].map((selector) =>
+    document.querySelector(selector).getBoundingClientRect().toJSON()))
+  const before = await measureLayout()
+  await toggle.click()
+  await page.waitForFunction(() => {
+    const panel = document.querySelector('#room-menu-panel')
+    const list = document.querySelector('.room-menu-list')
+    const brand = document.querySelector('.room-header .brand').getBoundingClientRect()
+    const toggle = document.querySelector('#room-menu-toggle').getBoundingClientRect()
+    const listBox = list.getBoundingClientRect()
+    const items = Array.from(list.children).filter((item) => !item.hidden).map((item) => item.getBoundingClientRect())
+    return !panel.inert && panel.clientWidth >= list.offsetWidth && listBox.left >= brand.right
+      && listBox.right <= toggle.left && Math.abs(listBox.top - toggle.top) < 1
+      && items.length >= 2 && items.every((item) => Math.abs(item.top - items[0].top) < 1 && item.width >= 40)
+  }, undefined, { timeout: 5000 })
+  assert.deepEqual(await measureLayout(), before, 'Шапка, видео и чат остаются на месте')
+  return toggle
+}
+
 function closeTestRoom(t, host, guest, origin) {
   t.after(async () => {
     const match = host.url().match(/\/r\/([A-Za-z0-9_-]{16})\/?$/)
@@ -481,6 +502,7 @@ test('Чат догоняет сообщения без перезагрузки
   assert.equal(await chatRow(guest, reply).locator('.message-quote span').textContent(), missed)
   assert.equal(await chip(guest, 'heart').getAttribute('aria-pressed'), 'false')
   assert.equal(await chip(guest, 'poop').getAttribute('aria-pressed'), 'true')
+  assert.equal(await guest.locator('.message-arriving').count(), 0, 'История появляется сразу после открытия комнаты')
 
   for (const index of [1, 2, 3]) {
     const message = `Сообщение ${index}. ${'Строка для проверки прокрутки чата. '.repeat(13).trim()}`
@@ -505,12 +527,24 @@ test('Чат догоняет сообщения без перезагрузки
   await guest.locator('#chat-log').hover()
   await guest.mouse.wheel(0, 90)
   await guest.waitForFunction(() => document.querySelector('#chat-log').scrollTop > 20)
-  await sendChat(host, 'Новое сообщение ниже')
+  const log = guest.locator('#chat-log')
+  await log.evaluate((element) => { element.scrollTop = 0 })
+  const newMessage = 'Новое сообщение ниже'
+  await sendChat(host, newMessage)
+  await chatMessage(guest, newMessage).waitFor()
+  assert.equal(await log.evaluate((element) => element.scrollTop), 0, 'Новое сообщение не сбивает чтение истории')
+  assert.equal(await chatRow(guest, newMessage).locator('.message-bubble').evaluate((bubble) => getComputedStyle(bubble).animationName), 'message-enter')
   await guest.getByRole('button', { name: 'Новые сообщения' }).click()
   await guest.waitForFunction(() => {
     const log = document.querySelector('#chat-log')
     return log.scrollHeight - log.scrollTop - log.clientHeight < 4
   })
+
+  await guest.emulateMedia({ reducedMotion: 'reduce' })
+  const stationary = 'Сообщение без анимации'
+  await sendChat(host, stationary)
+  await chatMessage(guest, stationary).waitFor()
+  assert.equal(await chatRow(guest, stationary).locator('.message-bubble').evaluate((bubble) => getComputedStyle(bubble).animationName), 'none')
 })
 
 test('Новая сборка подхватывается после паузы и завершения работы с черновиком', { timeout: 60_000 }, async (t) => {
@@ -747,7 +781,7 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
   gaps.push(blackoutGap)
 
   const beforeSwap = (await positions([host]))[0].position
-  await host.locator('#room-menu summary').click()
+  await host.getByRole('button', { name: 'Действия комнаты' }).click()
   host.once('dialog', (dialog) => dialog.accept())
   await host.getByRole('button', { name: 'Сменить гостя' }).click()
   const newInvite = host.getByLabel('Ссылка-приглашение')
@@ -1166,6 +1200,16 @@ test('На широком экране видео и чат используют
   }
 
   await host.setViewportSize({ width: 1366, height: 768 })
+  const toggle = await openRoomMenuInPlace(host)
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  await toggle.focus()
+  await host.keyboard.press('Tab')
+  assert.ok(await host.getByRole('button', { name: 'Сменить гостя' }).evaluate((action) => action === document.activeElement))
+  await host.keyboard.press('Escape')
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.ok(await toggle.evaluate((button) => button === document.activeElement))
+  await host.waitForFunction(() => document.querySelector('#room-menu-panel').clientWidth === 0)
+
   await host.getByRole('button', { name: 'Видео', exact: true }).click()
   await host.waitForFunction(() => {
     const picker = document.querySelector('#media-picker')
@@ -1215,6 +1259,13 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     closeTestRoom(t, host, guest, app.origin)
     t.after(() => browser.close())
     await openRoom(host, guest, app.origin, false)
+
+    const hostToggle = await openRoomMenuInPlace(host)
+    await hostToggle.tap()
+    const guestToggle = await openRoomMenuInPlace(guest)
+    assert.ok(await guest.getByRole('link', { name: 'Выйти из комнаты' }).isVisible())
+    await guest.locator('.chat-heading').tap()
+    assert.equal(await guestToggle.getAttribute('aria-expanded'), 'false')
 
     for (const [width, height] of [[375, 812], [390, 844], [393, 852], [402, 874], [430, 932], [440, 956], [844, 390]]) {
       await guest.setViewportSize({ width, height })

@@ -128,14 +128,19 @@ function renderRoom(roomId: string, role: Role) {
     <header class="site-header room-header">
       <div class="shell header-inner">${brand}
         <div class="room-tools">
-          ${host ? '<button class="button secondary invite-button" id="invite-room" type="button">Пригласить друга</button>' : ''}
-          <details id="room-menu" class="room-menu">
-            <summary aria-label="Действия комнаты" title="Действия комнаты">···</summary>
-            <div class="room-menu-list">
-              ${host ? '<button id="replace-guest" type="button" hidden>Сменить гостя</button><button id="close-room" type="button">Закрыть комнату</button>' : '<a href="/">Выйти из комнаты</a>'}
-              <a href="/privacy" target="_blank" rel="noopener">Конфиденциальность</a>
+          ${host ? '<button class="button secondary invite-button" id="invite-room" type="button" aria-label="Пригласить друга" title="Пригласить друга"><span class="invite-icon" aria-hidden="true">+</span><span class="invite-label">Пригласить<span class="invite-recipient"> друга</span></span></button>' : ''}
+          <div id="room-menu" class="room-menu" data-open="false">
+            <button id="room-menu-toggle" class="room-menu-toggle" type="button" aria-label="Действия комнаты" title="Действия комнаты" aria-expanded="false" aria-controls="room-menu-panel"><span aria-hidden="true"></span></button>
+            <div id="room-menu-panel" class="room-menu-panel" inert>
+              <div class="room-menu-clip">
+                <div class="room-menu-list" role="group" aria-label="Действия комнаты">
+                  ${host ? `<button id="replace-guest" type="button" aria-label="Сменить гостя" title="Сменить гостя" hidden><span class="room-menu-icon" aria-hidden="true">⇄</span><span class="room-menu-label">Сменить гостя</span></button>
+                  <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
+                  <a href="/privacy" target="_blank" rel="noopener" aria-label="Конфиденциальность" title="Конфиденциальность"><span class="room-menu-icon" aria-hidden="true">ⓘ</span><span class="room-menu-label">Конфиденциальность</span></a>
+                </div>
+              </div>
             </div>
-          </details>
+          </div>
         </div>
       </div>
       ${host ? `<section id="invite-dialog" class="shell invite-panel" aria-labelledby="invite-title" hidden>
@@ -349,9 +354,10 @@ function renderRoom(roomId: string, role: Role) {
   const screen = element('room-screen')
   fitMobileRoom(screen)
   const chatInput = element<HTMLTextAreaElement>('chat-input')
-  const roomMenu = element<HTMLDetailsElement>('room-menu')
+  const roomMenu = element('room-menu')
+  const dismissRoomMenu = bindRoomMenu(roomMenu)
   watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
-    && !roomMenu.open && !chatInput.value && !screen.querySelector(
+    && roomMenu.dataset.open !== 'true' && !chatInput.value && !screen.querySelector(
       '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #media-picker:not([hidden]), #invite-dialog:not([hidden]), #cancel-upload:not([hidden])',
     ))
   screen.addEventListener('click', (event) => {
@@ -373,8 +379,35 @@ function renderRoom(roomId: string, role: Role) {
     }
     seek.addEventListener('input', () => { position.textContent = formatTime(seek.valueAsNumber) })
     seek.addEventListener('change', () => player.control('seek', seek.valueAsNumber))
-    bindInvite(roomId)
+    bindInvite(roomId, dismissRoomMenu)
   }
+}
+
+function bindRoomMenu(menu: HTMLElement) {
+  const toggle = element<HTMLButtonElement>('room-menu-toggle')
+  const panel = element('room-menu-panel')
+
+  function setOpen(open: boolean) {
+    if (!open && panel.contains(document.activeElement)) toggle.focus({ preventScroll: true })
+    panel.inert = !open
+    menu.dataset.open = String(open)
+    toggle.setAttribute('aria-expanded', String(open))
+  }
+
+  toggle.addEventListener('click', () => setOpen(menu.dataset.open !== 'true'))
+  document.addEventListener('click', (event) => {
+    if (menu.dataset.open === 'true' && event.target instanceof Node && !menu.contains(event.target)) setOpen(false)
+  })
+  menu.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || menu.dataset.open !== 'true') return
+    event.preventDefault()
+    setOpen(false)
+  })
+  panel.addEventListener('click', (event) => {
+    if (event.target instanceof Element && event.target.closest('a')) setOpen(false)
+  })
+
+  return () => setOpen(false)
 }
 
 function fitMobileRoom(screen: HTMLElement) {
@@ -538,14 +571,13 @@ function bindMediaPicker(roomId: string, role: Role) {
   }
 }
 
-function bindInvite(roomId: string) {
+function bindInvite(roomId: string, dismissRoomMenu: () => void) {
   const invite = element<HTMLButtonElement>('invite-room')
   const dialog = element('invite-dialog')
   const url = element<HTMLInputElement>('invite-url')
   const feedback = element('copy-feedback')
   const error = element('invite-error')
   const replace = element<HTMLButtonElement>('replace-guest')
-  const menu = element<HTMLDetailsElement>('room-menu')
   async function showInvite(operation: 'invite' | 'replace-guest') {
     const button = operation === 'invite' ? invite : replace
     button.disabled = true
@@ -554,7 +586,7 @@ function bindInvite(roomId: string) {
       const { token } = await post<{ token: string }>(`/api/rooms/${roomId}/${operation}`, operation === 'replace-guest' ? { epoch: Number(replace.dataset.epoch) } : undefined)
       url.value = `${location.origin}/r/${roomId}#invite=${token}`
       feedback.textContent = 'Ссылка действует 30 минут.'
-      menu.open = false
+      dismissRoomMenu()
       dialog.hidden = false
       url.focus()
       url.select()
