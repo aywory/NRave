@@ -5,7 +5,7 @@ import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles, sw
 import {
   COOKIE_NAME, HOST_GRACE, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
   addChatMessage, changeSource, chatUpdatesSince, clearStart, emptyChat, newRoom,
-  playbackSnapshot, prepareStart, presence, roleOf, sessionCookie, stagePlayback, startWaitingFor, updateChatTyping,
+  playbackSnapshot, prepareStart, presence, roleOf, sessionCookie, stagePlayback, startWaitingFor, updateChatReaction, updateChatTyping,
 } from './room-state.js'
 
 const POLL_INTERVAL = 240
@@ -258,7 +258,7 @@ async function openSocket(db, id, session) {
   let queue = Promise.resolve()
   let expiresAt = connected.expiresAt
   let revision = -1
-  let sentChat = { epoch: -1, sequence: 0 }
+  let sentChat = { epoch: -1, sequence: 0, reactionRevision: 0 }
   let lastTimeline = ''
   let lastPresence = ''
   let lastSuggestion = ''
@@ -293,7 +293,7 @@ async function openSocket(db, id, session) {
       if (suggestionText !== lastSuggestion) send(suggestion)
     }
     for (const update of chatUpdatesSince(room, resume ? null : cursor)) send(update)
-    sentChat = { epoch: room.chat.epoch, sequence: room.chat.sequence }
+    sentChat = { epoch: room.chat.epoch, sequence: room.chat.sequence, reactionRevision: room.chat.reactionRevision ?? 0 }
     lastTimeline = timelineText
     lastPresence = presenceText
     lastSuggestion = suggestionText
@@ -306,6 +306,7 @@ async function openSocket(db, id, session) {
     const cursor = pull && Object.hasOwn(message, 'chat') ? message.chat : sentChat
     // A delivered WebSocket frame does not tell us whether the browser applied the message.
     const chatBehind = cursor?.epoch !== sentChat.epoch || cursor?.sequence !== sentChat.sequence
+      || (cursor?.reactionRevision ?? sentChat.reactionRevision) !== sentChat.reactionRevision
     const touch = expiresAt - now <= PEER_LEASE - LEASE_REFRESH
     const current = await findRoom(db, id, now, pull && !touch && !chatBehind ? revision : -1)
     if (!current) return close(4004, 'room-closed')
@@ -322,6 +323,10 @@ async function openSocket(db, id, session) {
       if (message.type === 'chat-typing') {
         const typingChanged = updateChatTyping(room, role, message, time)
         return { changed: touch || typingChanged }
+      }
+      if (message.type === 'chat-react') {
+        const reactionChanged = updateChatReaction(room, role, message)
+        return { changed: touch || Boolean(reactionChanged) }
       }
       if (message.type === 'chat-send') {
         const chat = addChatMessage(room, role, message, time)

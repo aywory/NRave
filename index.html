@@ -7,14 +7,15 @@
     <meta name="description" content="Приватная комната для совместного просмотра видео вдвоём" />
     <title>NRAVE — совместный просмотр</title>
     <script>
-      if (location.origin === 'https://aywory.github.io') {
-        location.replace('https://nrave.epic-mouse-9960.chatgpt.site/')
+      if (location.origin === 'https://aywory.github.io' ||
+          (location.origin === 'https://nrave.epic-mouse-9960.chatgpt.site' && location.pathname === '/')) {
+        location.replace('https://nrave.onrender.com/')
       }
     </script>
   </head>
   <body>
     <div id="app"></div>
-    <noscript><a href="https://nrave.epic-mouse-9960.chatgpt.site/">Открыть NRAVE</a></noscript>
+    <noscript><a href="https://nrave.onrender.com/">Открыть NRAVE</a></noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -5,7 +5,8 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { chromium, firefox, devices, webkit } from 'playwright'
 import { startServer } from '../server/index.js'
 import { parseMediaLink, youtubeMetadataLookup } from '../server/media.js'
-import { addChatMessage, emptyChat, newRoom, presence, updateChatTyping } from '../server/room-state.js'
+import { addChatMessage, chatUpdatesSince, emptyChat, newRoom, presence, updateChatReaction, updateChatTyping } from '../server/room-state.js'
+import siteWorker from '../server/worker.js'
 import { UPLOAD_PART_BYTES } from '../shared/uploads.js'
 
 const MAX_GAP_SECONDS = 1
@@ -327,6 +328,35 @@ test('Чат принимает ответы только на сообщени�
   assert.equal(addChatMessage(room, 'guest', draft, now + 1000).response.type, 'chat-error')
 })
 
+test('Реакции доходят до обеих сторон и восстанавливаются сохранённым снимком', () => {
+  const now = Date.now()
+  const room = newRoom('test-room', 'test-host', now)
+  const message = addChatMessage(room, 'host', { id: 'a'.repeat(24), epoch: 0, text: 'Начало чата' }, now).update.entry
+  const change = { epoch: 0, sequence: message.sequence, reaction: 'heart' }
+  const cursor = { epoch: 0, sequence: message.sequence, reactionRevision: 0 }
+  assert.deepEqual(updateChatReaction(room, 'guest', change).reactions, { guest: 'heart' })
+  assert.equal(updateChatReaction(room, 'guest', change), null, 'Повтор кадра сохраняет выбранную реакцию')
+  assert.equal(updateChatReaction(room, 'host', { ...change, reaction: 'unlisted' }), null)
+  assert.deepEqual(updateChatReaction(room, 'host', { ...change, reaction: 'like' }).reactions, { guest: 'heart', host: 'like' })
+  assert.deepEqual(updateChatReaction(room, 'guest', { ...change, reaction: null }).reactions, { host: 'like' })
+  const [update] = chatUpdatesSince(room, cursor)
+  assert.equal(update.type, 'chat-snapshot')
+  assert.equal(update.chat.reactionRevision, 3)
+  assert.deepEqual(update.chat.messages[0].reactions, { host: 'like' })
+  room.chat = emptyChat(1)
+  assert.equal(updateChatReaction(room, 'guest', change), null)
+})
+
+test('Старая главная открывает NRAVE на Render', async () => {
+  const origin = 'https://nrave.epic-mouse-9960.chatgpt.site'
+  const page = await siteWorker.fetch(new Request(origin))
+  assert.equal(page.status, 307)
+  assert.equal(page.headers.get('Location'), 'https://nrave.onrender.com/')
+  assert.equal(page.headers.get('Cache-Control'), 'no-store')
+  const create = await siteWorker.fetch(new Request(`${origin}/api/rooms`, { method: 'POST' }))
+  assert.equal(create.status, 409)
+})
+
 test('Чат догоняет сообщения без перезагрузки комнаты', { timeout: 95_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
@@ -378,11 +408,40 @@ test('Чат догоняет сообщения без перезагрузки
   await peerTyping.waitFor({ state: 'visible', timeout: 2500 })
   assert.match(await peerTyping.textContent(), / печатает…$/)
   assert.equal(await guest.locator('#chat-typing').isHidden(), true)
+  assert.ok(await peerTyping.evaluate((indicator) => {
+    const position = indicator.getBoundingClientRect()
+    const log = document.querySelector('#chat-log').getBoundingClientRect()
+    const composer = document.querySelector('#chat-form').getBoundingClientRect()
+    return position.top >= log.bottom - 1 && position.bottom <= composer.top + 1
+  }), 'Индикатор виден под сообщениями и над вводом')
+  assert.equal(await host.locator('.chat-presence').isVisible(), true)
   await input.fill('')
   await peerTyping.waitFor({ state: 'hidden', timeout: 2500 })
   await input.fill('О')
   await peerTyping.waitFor({ state: 'visible', timeout: 2500 })
   await peerTyping.waitFor({ state: 'hidden', timeout: 6500 })
+
+  const guestMenu = guest.locator('#chat-actions')
+  const hostMenu = host.locator('#chat-actions')
+  const chip = (page, id) => chatRow(page, missed).locator(`.message-reactions [data-reaction="${id}"]`)
+  await chatMessage(guest, missed).click()
+  await guestMenu.waitFor({ state: 'visible' })
+  assert.equal(await guestMenu.getByRole('button').count(), 7)
+  wire.dropNext('chat-reaction')
+  await guestMenu.getByRole('button', { name: 'Сердце', exact: true }).click()
+  await chip(host, 'heart').waitFor({ timeout: 6500 })
+  await chip(guest, 'heart').waitFor({ timeout: 6500 })
+  assert.equal(await chip(guest, 'heart').getAttribute('aria-pressed'), 'true')
+  await chatMessage(host, missed).click({ button: 'right' })
+  await hostMenu.waitFor({ state: 'visible' })
+  assert.equal(await hostMenu.getByRole('button').count(), 6)
+  await hostMenu.getByRole('button', { name: 'Сердце', exact: true }).click()
+  await guest.waitForFunction(() => Array.from(document.querySelectorAll('[data-reaction="heart"]')).some((el) => el.textContent.includes('2')))
+  await chip(guest, 'heart').click()
+  await guest.waitForFunction(() => document.querySelector('[data-reaction="heart"]')?.getAttribute('aria-pressed') === 'false')
+  await chatMessage(guest, missed).click()
+  await guestMenu.getByRole('button', { name: 'Какашка', exact: true }).click()
+  await chip(host, 'poop').waitFor({ timeout: 6500 })
 
   await chatMessage(guest, missed).click()
   await guest.getByRole('button', { name: 'Ответить', exact: true }).click()
@@ -420,6 +479,8 @@ test('Чат догоняет сообщения без перезагрузки
   assert.equal(await chatAuthor(guest, missed).textContent(), hostName)
   assert.equal(await chatAuthor(guest, reply).textContent(), `${guestName} · ты`)
   assert.equal(await chatRow(guest, reply).locator('.message-quote span').textContent(), missed)
+  assert.equal(await chip(guest, 'heart').getAttribute('aria-pressed'), 'false')
+  assert.equal(await chip(guest, 'poop').getAttribute('aria-pressed'), 'true')
 
   for (const index of [1, 2, 3]) {
     const message = `Сообщение ${index}. ${'Строка для проверки прокрутки чата. '.repeat(13).trim()}`
@@ -437,7 +498,10 @@ test('Чат догоняет сообщения без перезагрузки
   await guest.mouse.down()
   await guest.mouse.move(track.x + track.width / 2, track.y + 1, { steps: 5 })
   await guest.mouse.up()
-  await guest.waitForFunction(() => document.querySelector('#chat-log').scrollTop < 4)
+  await guest.waitForFunction(() => document.querySelector('#chat-log').scrollTop < 4, undefined, { timeout: 5000 }).catch(async (error) => {
+    const state = await guest.locator('#chat-log').evaluate((log) => ({ top: log.scrollTop, height: log.clientHeight, content: log.scrollHeight }))
+    throw new Error(`Ползунок. ${JSON.stringify({ state, track, thumb })}`, { cause: error })
+  })
   await guest.locator('#chat-log').hover()
   await guest.mouse.wheel(0, 90)
   await guest.waitForFunction(() => document.querySelector('#chat-log').scrollTop > 20)
@@ -447,6 +511,61 @@ test('Чат догоняет сообщения без перезагрузки
     const log = document.querySelector('#chat-log')
     return log.scrollHeight - log.scrollTop - log.clientHeight < 4
   })
+})
+
+test('Новая сборка подхватывается после паузы и завершения работы с черновиком', { timeout: 60_000 }, async (t) => {
+  const app = await startServer({ port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const host = await browser.newPage()
+  const guest = await browser.newPage()
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([browser.close(), app.close()]))
+  await openRoom(host, guest, app.origin)
+  const roomUrl = guest.url()
+  const current = await guest.request.get(roomUrl)
+  assert.equal(current.headers()['cache-control'], 'no-store')
+  const html = await current.text()
+  const newer = html.replace(/(src="\/assets\/[^"?]+\.js)"/, '$1?test-release=next"')
+  assert.notEqual(newer, html)
+  await guest.route(roomUrl, (route) => {
+    if (route.request().isNavigationRequest()) return route.continue()
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: newer })
+  })
+  const checkBuild = () => guest.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+  let navigations = 0
+  const socketErrors = []
+  guest.on('framenavigated', (frame) => { if (frame === guest.mainFrame()) navigations += 1 })
+  guest.on('websocket', (socket) => socket.on('socketerror', (error) => socketErrors.push(error)))
+
+  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await waitForPosition(guest, 0.2, false)
+  const fetchBuild = guest.waitForResponse((response) => response.url() === roomUrl && response.request().resourceType() === 'fetch')
+  await checkBuild()
+  await fetchBuild
+  await wait(200)
+  assert.equal(navigations, 0, 'Вкладка продолжает показ видео')
+
+  const draft = guest.getByRole('textbox', { name: 'Сообщение' })
+  await draft.fill('Черновик для проверки')
+  await host.getByRole('button', { name: 'Пауза' }).click()
+  await waitForPosition(guest, 0.2, true)
+  await checkBuild()
+  await wait(200)
+  assert.equal(await draft.inputValue(), 'Черновик для проверки')
+  assert.equal(navigations, 0)
+
+  await draft.clear()
+  const refreshed = guest.waitForEvent('framenavigated', { predicate: (frame) => frame === guest.mainFrame() })
+  await checkBuild()
+  await refreshed
+  await guest.unroute(roomUrl)
+  await guest.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected', undefined, { timeout: 9000 }).catch(async (error) => {
+    const state = await guest.evaluate(() => ({ title: document.title, room: document.querySelector('#room-error')?.textContent,
+      connection: document.querySelector('#connection')?.dataset.state, ready: document.readyState, script: document.querySelector('script[type="module"]')?.getAttribute('src') }))
+    throw new Error(`Комната после обновления. ${JSON.stringify({ state, socketErrors })}`, { cause: error })
+  })
+  assert.equal(guest.url(), roomUrl)
+  assert.equal(navigations, 1)
 })
 
 async function chooseFile(page, payload) {
@@ -1118,6 +1237,15 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await sendChat(host, question)
     const normal = await guest.locator('#player-stage').boundingBox()
     const input = guest.getByRole('textbox', { name: 'Сообщение' })
+    await chatMessage(guest, question).tap()
+    const menu = guest.locator('#chat-actions')
+    assert.ok(await menu.evaluate((actions) => {
+      const box = actions.getBoundingClientRect()
+      const panel = document.querySelector('#chat-panel').getBoundingClientRect()
+      return box.left >= panel.left && box.right <= panel.right && box.top >= panel.top && box.bottom <= panel.bottom
+    }), 'Меню реакций помещается в чат на телефоне')
+    await menu.getByRole('button', { name: 'Смех', exact: true }).tap()
+    await chatRow(host, question).locator('[data-reaction="laugh"]').waitFor()
     await chatMessage(guest, question).tap()
     await guest.getByRole('button', { name: 'Ответить', exact: true }).tap()
     await setKeyboardViewport(guest, 324, 24)

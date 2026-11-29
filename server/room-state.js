@@ -1,4 +1,4 @@
-import { CHAT_HISTORY, CHAT_LIMIT, CHAT_TYPING_LIFETIME, chatExcerpt } from '../shared/chat.js'
+import { CHAT_HISTORY, CHAT_LIMIT, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt } from '../shared/chat.js'
 import { clampPosition, DEMO_MEDIA, positionAt } from '../shared/playback.js'
 
 export const ROOM_LIFETIME = 24 * 60 * 60 * 1000
@@ -119,22 +119,38 @@ export function changeSource(room, { media, position }, now) {
 }
 
 export function emptyChat(epoch) {
-  return { epoch, messages: [], sequence: 0, recent: { host: [], guest: [] } }
+  return { epoch, messages: [], sequence: 0, reactionRevision: 0, recent: { host: [], guest: [] } }
 }
 
 export function chatSnapshot(room) {
-  return { epoch: room.chat.epoch, messages: room.chat.messages }
+  return { epoch: room.chat.epoch, messages: room.chat.messages, reactionRevision: room.chat.reactionRevision ?? 0 }
 }
 
 export function chatUpdatesSince(room, cursor) {
   const { chat } = room
   const firstSequence = chat.messages[0]?.sequence ?? chat.sequence + 1
+  const reactionsChanged = cursor?.reactionRevision !== undefined && cursor.reactionRevision !== (chat.reactionRevision ?? 0)
   if (cursor?.epoch !== chat.epoch || !Number.isSafeInteger(cursor.sequence)
-    || cursor.sequence < firstSequence - 1 || cursor.sequence > chat.sequence) {
+    || cursor.sequence < firstSequence - 1 || cursor.sequence > chat.sequence || reactionsChanged) {
     return [{ type: 'chat-snapshot', chat: chatSnapshot(room) }]
   }
   return chat.messages.filter((entry) => entry.sequence > cursor.sequence)
     .map((entry) => ({ type: 'chat-entry', epoch: chat.epoch, entry }))
+}
+
+export function updateChatReaction(room, role, { epoch, sequence, reaction }) {
+  const { chat } = room
+  if (epoch !== chat.epoch || !Number.isSafeInteger(sequence)
+    || (reaction !== null && !CHAT_REACTIONS.some(({ id }) => id === reaction))) return null
+
+  const entry = chat.messages.find((message) => message.sequence === sequence)
+  if (!entry || (entry.reactions?.[role] ?? null) === reaction) return null
+  const reactions = { ...entry.reactions }
+  if (reaction === null) delete reactions[role]
+  else reactions[role] = reaction
+  entry.reactions = reactions
+  chat.reactionRevision = (chat.reactionRevision ?? 0) + 1
+  return { type: 'chat-reaction', epoch, sequence, reactions, reactionRevision: chat.reactionRevision }
 }
 
 export function updateChatTyping(room, role, { epoch, typing }, now) {

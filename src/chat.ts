@@ -1,4 +1,4 @@
-import { CHAT_HISTORY, CHAT_TYPING_LIFETIME, chatExcerpt, type ChatEntry } from '../shared/chat.js'
+import { CHAT_HISTORY, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, type ChatEntry, type ChatReaction } from '../shared/chat.js'
 import type { ChatUpdate, Connection, Role } from './sync.js'
 
 const adjectives = ['Лунный', 'Северный', 'Рыжий', 'Тихий', 'Синий', 'Зимний', 'Солнечный', 'Янтарный', 'Лесной', 'Мятный', 'Серебряный', 'Пушистый']
@@ -55,6 +55,7 @@ export function bindChat(
   panel: HTMLElement, roomId: string, role: Role,
   sendMessage: (text: string, replyTo?: number, retryId?: string) => string | null,
   sendTyping: (typing: boolean) => boolean,
+  sendReaction: (sequence: number, reaction: ChatReaction | null) => boolean,
 ) {
   const log = panel.querySelector<HTMLDivElement>('#chat-log')!
   const list = panel.querySelector<HTMLUListElement>('#chat-messages')!
@@ -63,21 +64,24 @@ export function bindChat(
   const send = panel.querySelector<HTMLButtonElement>('#chat-send')!
   const feedback = panel.querySelector<HTMLParagraphElement>('#chat-feedback')!
   const newest = panel.querySelector<HTMLButtonElement>('#chat-new')!
-  const presence = panel.querySelector<HTMLElement>('.chat-presence')!
   const typing = panel.querySelector<HTMLElement>('#chat-typing')!
+  const actions = panel.querySelector<HTMLElement>('#chat-actions')!
+  const replyAction = panel.querySelector<HTMLButtonElement>('#chat-reply-action')!
+  const reactionOptions = panel.querySelector<HTMLElement>('#chat-reaction-options')!
   const reply = panel.querySelector<HTMLElement>('#chat-reply')!
   const replyAuthor = panel.querySelector<HTMLElement>('#chat-reply-author')!
   const replyText = panel.querySelector<HTMLElement>('#chat-reply-text')!
   const cancelReply = panel.querySelector<HTMLButtonElement>('#cancel-reply')!
   const updateScrollbar = bindScrollbar(log, panel.querySelector<HTMLElement>('#chat-scrollbar')!)
   const peerRole = role === 'host' ? 'guest' : 'host'
+  const messages = new Map<number, { entry: ChatEntry; chips: HTMLElement; trigger: HTMLButtonElement }>()
   let connection: Connection = 'connecting'
   let epoch: number | null = null
   let names = roomNicknames(roomId, 0)
   let lastSequence = 0
   let followTail = true
   let replying: ChatEntry | null = null
-  let openActions: { trigger: HTMLButtonElement; action: HTMLButtonElement } | null = null
+  let openActions: { entry: ChatEntry; trigger: HTMLButtonElement } | null = null
   let pending: { id: string; text: string; replyTo?: number; retries: number; waiting: boolean } | null = null
   let retryTimer = 0
   let typingSentAt: number | null = null
@@ -114,7 +118,6 @@ export function bindChat(
       if (typing.textContent !== label) typing.textContent = label
     }
     typing.hidden = !active
-    presence.hidden = active
   }
 
   function stopTyping() {
@@ -133,42 +136,112 @@ export function bindChat(
   function closeActions() {
     if (!openActions) return
     openActions.trigger.setAttribute('aria-expanded', 'false')
-    openActions.action.hidden = true
+    actions.hidden = true
     openActions = null
   }
 
-  function addReplyAction(row: HTMLLIElement, trigger: HTMLButtonElement, entry: ChatEntry) {
-    const action = document.createElement('button')
-    trigger.type = 'button'
-    action.type = 'button'
-    action.id = `reply-to-${entry.sequence}`
-    action.className = 'message-reply-action'
-    action.textContent = 'Ответить'
-    action.hidden = true
-    trigger.setAttribute('aria-controls', action.id)
-    trigger.setAttribute('aria-expanded', 'false')
-    trigger.addEventListener('click', () => {
-      const show = openActions?.trigger !== trigger
+  function placeActions() {
+    if (!openActions) return
+    const anchor = openActions.trigger.getBoundingClientRect()
+    const history = log.getBoundingClientRect()
+    if (!openActions.trigger.isConnected || anchor.bottom <= history.top || anchor.top >= history.bottom) {
       closeActions()
-      if (!show) return
-      openActions = { trigger, action }
-      trigger.setAttribute('aria-expanded', 'true')
-      action.hidden = false
-    })
-    action.addEventListener('click', () => {
-      setReply(entry)
+      return
+    }
+    const bounds = panel.getBoundingClientRect()
+    const width = actions.offsetWidth
+    const height = actions.offsetHeight
+    const left = (openActions.entry.role === role ? anchor.right - width : anchor.left) - bounds.left
+    const above = anchor.top - bounds.top - height - 7
+    const top = above >= 7 ? above : anchor.bottom - bounds.top + 7
+    actions.style.left = `${Math.max(7, Math.min(left, panel.clientWidth - width - 7))}px`
+    actions.style.top = `${Math.max(7, Math.min(top, panel.clientHeight - height - 7))}px`
+  }
+
+  function react(entry: ChatEntry, id: ChatReaction) {
+    sendReaction(entry.sequence, entry.reactions?.[role] === id ? null : id)
+  }
+
+  const reactionButtons = CHAT_REACTIONS.map(({ id, emoji, label }) => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = emoji
+    button.title = label
+    button.setAttribute('aria-label', label)
+    button.addEventListener('click', () => {
+      if (!openActions) return
+      const { entry, trigger } = openActions
+      react(entry, id)
       closeActions()
-      input.focus({ preventScroll: true })
+      trigger.focus({ preventScroll: true })
     })
-    row.append(action)
+    reactionOptions.append(button)
+    return { id, button }
+  })
+
+  function updateActionReactions() {
+    const selected = openActions?.entry.reactions?.[role]
+    for (const { id, button } of reactionButtons) button.setAttribute('aria-pressed', String(id === selected))
+  }
+
+  function showActions(trigger: HTMLButtonElement, entry: ChatEntry, focusMenu: boolean) {
+    closeActions()
+    if (connection !== 'connected') return
+    openActions = { entry, trigger }
+    trigger.setAttribute('aria-expanded', 'true')
+    replyAction.hidden = entry.role === role
+    actions.hidden = false
+    updateActionReactions()
+    placeActions()
+    if (focusMenu && openActions) reactionButtons[0].button.focus({ preventScroll: true })
+  }
+
+  function renderReactions(message: { entry: ChatEntry; chips: HTMLElement; trigger: HTMLButtonElement }) {
+    const { entry, chips, trigger } = message
+    const focused = chips.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.reaction : undefined
+    chips.replaceChildren()
+    for (const { id, emoji, label } of CHAT_REACTIONS) {
+      const count = Number(entry.reactions?.host === id) + Number(entry.reactions?.guest === id)
+      if (!count) continue
+      const chip = document.createElement('button')
+      chip.type = 'button'
+      chip.dataset.reaction = id
+      chip.textContent = count === 1 ? emoji : `${emoji} ${count}`
+      chip.setAttribute('aria-label', `${label} · ${count}`)
+      chip.setAttribute('aria-pressed', String(entry.reactions?.[role] === id))
+      chip.addEventListener('click', () => react(entry, id))
+      chips.append(chip)
+    }
+    chips.hidden = !chips.childElementCount
+    if (focused) (chips.querySelector<HTMLElement>(`[data-reaction='${focused}']`) ?? trigger).focus({ preventScroll: true })
+  }
+
+  function applyReactions(sequence: number, reactions: ChatEntry['reactions']) {
+    const message = messages.get(sequence)
+    if (!message || (message.entry.reactions?.host === reactions?.host && message.entry.reactions?.guest === reactions?.guest)) return
+    message.entry.reactions = reactions
+    renderReactions(message)
+    if (openActions?.entry === message.entry) updateActionReactions()
   }
 
   function bubble(entry: ChatEntry) {
     const row = document.createElement('li')
     const own = entry.role === role
     row.className = own ? 'message-own' : 'message-peer'
-    const body = document.createElement(own ? 'div' : 'button')
+    row.dataset.sequence = String(entry.sequence)
+    const body = document.createElement('button')
+    body.type = 'button'
     body.className = 'message-bubble'
+    body.setAttribute('aria-controls', actions.id)
+    body.setAttribute('aria-expanded', 'false')
+    body.addEventListener('click', (event) => {
+      if (openActions?.trigger === body) closeActions()
+      else showActions(body, entry, event.detail === 0)
+    })
+    body.addEventListener('contextmenu', (event) => {
+      event.preventDefault()
+      showActions(body, entry, false)
+    })
     const meta = document.createElement('span')
     meta.className = 'message-meta'
     const speaker = document.createElement('span')
@@ -200,8 +273,12 @@ export function bindChat(
     text.className = 'message-text'
     text.textContent = entry.text
     body.append(text)
-    row.append(body)
-    if (body instanceof HTMLButtonElement) addReplyAction(row, body, entry)
+    const chips = document.createElement('div')
+    chips.className = 'message-reactions'
+    row.append(body, chips)
+    const message = { entry, chips, trigger: body }
+    messages.set(entry.sequence, message)
+    renderReactions(message)
     return row
   }
 
@@ -277,9 +354,15 @@ export function bindChat(
     setReply(null)
     input.focus({ preventScroll: true })
   })
+  replyAction.addEventListener('click', () => {
+    if (!openActions || openActions.entry.role === role) return
+    setReply(openActions.entry)
+    closeActions()
+    input.focus({ preventScroll: true })
+  })
   document.addEventListener('click', (event) => {
     if (openActions && event.target instanceof Node && !openActions.trigger.contains(event.target)
-      && !openActions.action.contains(event.target)) closeActions()
+      && !actions.contains(event.target)) closeActions()
   })
   panel.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || !openActions) return
@@ -291,10 +374,12 @@ export function bindChat(
     followTail = isAtBottom()
     if (followTail) newest.hidden = true
     updateScrollbar()
+    placeActions()
   })
   const observer = new ResizeObserver(() => {
     if (followTail) scrollToBottom()
     else updateScrollbar()
+    placeActions()
   })
   observer.observe(log)
   observer.observe(list)
@@ -305,6 +390,7 @@ export function bindChat(
       if (connection === state) return
       connection = state
       if (state !== 'connected') {
+        closeActions()
         typingSentAt = null
         peerTypingEpoch = null
         window.clearTimeout(peerTypingTimer)
@@ -323,6 +409,10 @@ export function bindChat(
       renderTyping()
     },
     receive(update: ChatUpdate) {
+      if (update.type === 'chat-reaction') {
+        if (update.epoch === epoch) applyReactions(update.sequence, update.reactions)
+        return
+      }
       if (update.type === 'chat-error') {
         if (pending?.id === update.id) {
           clearPending()
@@ -338,11 +428,17 @@ export function bindChat(
         renderTyping()
         const sequence = update.chat.messages.at(-1)?.sequence ?? 0
         const hasNewMessages = sequence > lastSequence
+        const sameMessages = !reset && sequence === lastSequence && update.chat.messages.length === messages.size
         lastSequence = sequence
-        log.setAttribute('aria-busy', 'true')
-        closeActions()
-        list.replaceChildren(...update.chat.messages.map(bubble))
-        log.removeAttribute('aria-busy')
+        if (sameMessages) {
+          for (const entry of update.chat.messages) applyReactions(entry.sequence, entry.reactions)
+        } else {
+          log.setAttribute('aria-busy', 'true')
+          closeActions()
+          messages.clear()
+          list.replaceChildren(...update.chat.messages.map(bubble))
+          log.removeAttribute('aria-busy')
+        }
         if (reset && previousEpoch !== null) {
           clearPending()
           typingSentAt = null
@@ -365,7 +461,11 @@ export function bindChat(
           const atBottom = followTail || isAtBottom() || entry.role === role
           lastSequence = entry.sequence
           list.append(bubble(entry))
-          if (list.childElementCount > CHAT_HISTORY) list.firstElementChild?.remove()
+          const oldest = list.firstElementChild as HTMLElement | null
+          if (list.childElementCount > CHAT_HISTORY && oldest) {
+            messages.delete(Number(oldest.dataset.sequence))
+            oldest.remove()
+          }
           if (openActions && !list.contains(openActions.trigger)) closeActions()
           if (atBottom) scrollToBottom()
           else newest.hidden = false

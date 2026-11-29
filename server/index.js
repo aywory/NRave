@@ -49,10 +49,11 @@ function sendMedia(request, response, bytes, contentType) {
 }
 
 function sendFile(request, response, path, bytes) {
+  const cacheControl = path === '/index.html' ? 'no-store' : 'no-cache'
   response.writeHead(200, {
     'Content-Type': mimeTypes[extname(path)],
     'Content-Length': bytes.length,
-    'Cache-Control': assetPath.test(path) ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'Cache-Control': assetPath.test(path) ? 'public, max-age=31536000, immutable' : cacheControl,
   })
   response.end(request.method === 'HEAD' ? undefined : bytes)
 }

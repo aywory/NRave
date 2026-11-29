@@ -11,7 +11,7 @@ import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles } f
 import {
   COOKIE_NAME, HOST_GRACE, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
   addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, emptyChat, newRoom,
-  playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, sessionCookie, stagePlayback, startWaitingFor, updateChatTyping,
+  playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, sessionCookie, stagePlayback, startWaitingFor, updateChatReaction, updateChatTyping,
 } from './room-state.js'
 
 function playbackTime() {
@@ -348,6 +348,9 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
         for (const update of chatUpdatesSince(room, message.chat)) send(peer, update)
       } else if (message.type === 'chat-typing') {
         if (updateChatTyping(room, role, message, Date.now())) broadcast(room, presence(room))
+      } else if (message.type === 'chat-react') {
+        const update = updateChatReaction(room, role, message)
+        if (update) broadcast(room, update)
       } else if (message.type === 'chat-send') {
         const result = addChatMessage(room, role, message, Date.now())
         if (result?.response) send(peer, result.response)

@@ -1,5 +1,5 @@
 import { DEMO_MEDIA, MAX_DURATION, positionAt, type MediaSource, type PlaybackStart, type PlaybackTimeline } from '../shared/playback.js'
-import { CHAT_LIMIT, type ChatCursor, type ChatEntry, type ChatSnapshot } from '../shared/chat.js'
+import { CHAT_LIMIT, type ChatCursor, type ChatEntry, type ChatReaction, type ChatReactions, type ChatSnapshot } from '../shared/chat.js'
 import { mountPlayer, type Player, type PlayerEvent, type Reading } from './players.js'
 
 export type Role = 'host' | 'guest'
@@ -10,6 +10,7 @@ export type Presence = { type: 'presence'; host: Member; guest: Member; guestJoi
 export type Suggestion = { url: string; title: string }
 export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
   | { type: 'chat-entry'; epoch: number; entry: ChatEntry }
+  | { type: 'chat-reaction'; epoch: number; sequence: number; reactions: ChatReactions; reactionRevision: number }
   | { type: 'chat-error'; id: string; error: string }
 type ServerMessage = (PlaybackTimeline & { type: 'timeline' }) | Presence | ChatUpdate
   | { type: 'resumed'; id: number; clientTime: number; serverTime: number; timeline: PlaybackTimeline; presence: Presence; suggestion: Suggestion | null; pollInterval?: number }
@@ -158,6 +159,11 @@ export class RoomPlayer {
     return this.send({ type: 'chat-typing', epoch: this.chatCursor.epoch, typing })
   }
 
+  sendReaction(sequence: number, reaction: ChatReaction | null) {
+    if (this.connection !== 'connected' || !this.chatCursor) return false
+    return this.send({ type: 'chat-react', epoch: this.chatCursor.epoch, sequence, reaction })
+  }
+
   private connect() {
     if (this.socket || this.connection === 'closed' || this.connection === 'removed' || this.connection === 'replaced') return
     window.clearTimeout(this.reconnectTimer)
@@ -224,12 +230,13 @@ export class RoomPlayer {
           break
         case 'chat-snapshot': {
           if (this.connection !== 'connected') break
-          const { epoch, messages } = message.chat
+          const { epoch, messages, reactionRevision = 0 } = message.chat
           const sequence = messages.at(-1)?.sequence ?? 0
           const current = this.chatCursor
-          if (current && (epoch < current.epoch || (epoch === current.epoch && sequence < current.sequence))) break
+          if (current && (epoch < current.epoch || (epoch === current.epoch
+            && (sequence < current.sequence || reactionRevision < current.reactionRevision)))) break
           this.onChat(message)
-          this.chatCursor = { epoch, sequence }
+          this.chatCursor = { epoch, sequence, reactionRevision }
           break
         }
         case 'chat-entry': {
@@ -237,6 +244,15 @@ export class RoomPlayer {
           if (this.connection === 'connected' && cursor?.epoch === message.epoch && message.entry.sequence <= cursor.sequence + 1) {
             this.onChat(message)
             cursor.sequence = Math.max(cursor.sequence, message.entry.sequence)
+          }
+          break
+        }
+        case 'chat-reaction': {
+          const cursor = this.chatCursor
+          if (this.connection === 'connected' && cursor?.epoch === message.epoch && message.sequence <= cursor.sequence
+            && message.reactionRevision === cursor.reactionRevision + 1) {
+            this.onChat(message)
+            cursor.reactionRevision = message.reactionRevision
           }
           break
         }

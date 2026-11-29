@@ -2,6 +2,8 @@ import { handleRoomRequest } from './worker-rooms.js'
 import { byteRange } from './byte-range.js'
 
 const ROOM_PAGE = /^\/r\/[A-Za-z0-9_-]{16}\/?$/
+const LEGACY_ORIGIN = 'https://nrave.epic-mouse-9960.chatgpt.site'
+const PUBLIC_HOME = 'https://nrave.onrender.com/'
 
 async function mediaResponse(request, assets, url, type) {
   const range = request.headers.get('Range')
@@ -36,6 +38,15 @@ async function mediaResponse(request, assets, url, type) {
 export default {
   async fetch(request, env, context) {
     const url = new URL(request.url)
+    if (url.origin === LEGACY_ORIGIN) {
+      if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
+        return new Response(null, { status: 307, headers: { Location: PUBLIC_HOME, 'Cache-Control': 'no-store' } })
+      }
+      if (url.pathname === '/api/rooms' && request.method === 'POST') {
+        return Response.json({ error: 'Новые комнаты открываются на nrave.onrender.com. Перейдите на главную страницу.' },
+          { status: 409, headers: { 'Cache-Control': 'no-store' } })
+      }
+    }
     if (url.pathname.startsWith('/api/')) return handleRoomRequest(request, env, url, context)
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } })
@@ -50,7 +61,7 @@ export default {
     response.headers.set('X-Content-Type-Options', 'nosniff')
     response.headers.set('X-Robots-Tag', 'noindex, nofollow')
     response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin')
-    if (isPage) response.headers.set('Cache-Control', 'no-cache')
+    if (isPage) response.headers.set('Cache-Control', 'no-store')
     if (url.pathname.startsWith('/assets/')) response.headers.set('Cache-Control', 'public, max-age=31536000, immutable')
     return response
   },

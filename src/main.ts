@@ -1,6 +1,7 @@
 import { DEMO_DURATION } from '../shared/playback.js'
 import { CHAT_LIMIT } from '../shared/chat.js'
 import { UPLOAD_LIMIT_MIB } from '../shared/uploads.js'
+import { watchAppUpdates } from './app-updates.js'
 import { bindChat } from './chat.js'
 import { RoomPlayer, type PlayerView, type Presence, type Role, type Suggestion } from './sync.js'
 import './style.css'
@@ -45,6 +46,7 @@ function showPrivacy() {
     <p>При просмотре браузер обращается к выбранному источнику видео. Плееры YouTube, VK Видео и RUTUBE могут использовать собственные cookie, получать данные подключения и показывать рекламу. NRAVE использует YouTube API Services для проверки возможности встраивания и управления плеером.</p>
     <p>При подключении YouTube вы соглашаетесь с условиями сервиса YouTube и политикой конфиденциальности NRAVE. Согласие хранится в вашем браузере и удаляется вместе с данными сайта. ${youtubeTerms}, ${googlePrivacy}.</p>
   </main>`
+  watchAppUpdates(() => true)
 }
 
 function showHome() {
@@ -64,6 +66,7 @@ function showHome() {
 
   const create = element<HTMLButtonElement>('create-room')
   const error = element('create-error')
+  watchAppUpdates(() => !create.disabled)
   create.addEventListener('click', async () => {
     create.disabled = true
     error.hidden = true
@@ -82,6 +85,7 @@ function showHome() {
 function showRoomError(detail: string) {
   app.innerHTML = `${header()}<main class="shell message-page"><h1>Вход в комнату</h1><p id="room-error" role="alert"></p><a class="button secondary" href="/">На главную</a></main>`
   element('room-error').textContent = detail
+  watchAppUpdates(() => true)
 }
 
 function formatTime(seconds: number) {
@@ -178,12 +182,14 @@ function renderRoom(roomId: string, role: Role) {
           <div class="chat-heading">
             <h2 id="chat-title">Чат</h2>
             <div class="chat-presence" role="status"><span class="status-dot" aria-hidden="true"></span><span id="host-status" ${host ? 'class="sr-only"' : ''}>Подключаемся</span><span id="guest-status" ${host ? '' : 'class="sr-only"'}>Ожидаем вход</span><span id="member-count" class="sr-only">0 / 2</span></div>
-            <span id="chat-typing" class="chat-typing" role="status" hidden></span>
           </div>
-          <div class="chat-thread">
-            <div id="chat-log" class="chat-log" role="log" tabindex="0" aria-label="Сообщения комнаты" aria-live="polite" aria-relevant="additions"><ul id="chat-messages"></ul></div>
-            <div id="chat-scrollbar" class="chat-scrollbar" aria-hidden="true" hidden><span class="chat-scroll-thumb"></span></div>
-            <button id="chat-new" class="button secondary chat-new" type="button" hidden>Новые сообщения</button>
+          <div class="chat-history">
+            <div class="chat-thread">
+              <div id="chat-log" class="chat-log" role="log" tabindex="0" aria-label="Сообщения комнаты" aria-live="polite" aria-relevant="additions"><ul id="chat-messages"></ul></div>
+              <div id="chat-scrollbar" class="chat-scrollbar" aria-hidden="true" hidden><span class="chat-scroll-thumb"></span></div>
+              <button id="chat-new" class="button secondary chat-new" type="button" hidden>Новые сообщения</button>
+            </div>
+            <span id="chat-typing" class="chat-typing" role="status" hidden></span>
           </div>
           <p id="chat-feedback" class="chat-feedback" role="status" hidden></p>
           <form id="chat-form" class="chat-form">
@@ -194,6 +200,10 @@ function renderRoom(roomId: string, role: Role) {
             <label for="chat-input" class="sr-only">Сообщение</label><textarea id="chat-input" rows="1" maxlength="${CHAT_LIMIT}" enterkeyhint="send" placeholder="Сообщение"></textarea>
             <button id="chat-send" class="button primary chat-send" type="submit" aria-label="Отправить" title="Отправить" disabled><span class="chat-send-icon" aria-hidden="true"></span></button>
           </form>
+          <div id="chat-actions" class="chat-actions" role="group" aria-label="Действия с сообщением" hidden>
+            <div id="chat-reaction-options" class="chat-reaction-options" role="group" aria-label="Реакции"></div>
+            <button id="chat-reply-action" class="chat-reply-action" type="button"><span aria-hidden="true">↩</span> Ответить</button>
+          </div>
         </section>
     </main>
     </div>`
@@ -213,7 +223,8 @@ function renderRoom(roomId: string, role: Role) {
   const playerMessageText = element('player-message-text')
   const playerAction = element<HTMLButtonElement>('player-action')
   const chat = bindChat(element('chat-panel'), roomId, role,
-    (text, replyTo, retryId) => player.sendChat(text, replyTo, retryId), (typing) => player.sendTyping(typing))
+    (text, replyTo, retryId) => player.sendChat(text, replyTo, retryId), (typing) => player.sendTyping(typing),
+    (sequence, reaction) => player.sendReaction(sequence, reaction))
   const connectionLabels = {
     connecting: 'Подключаемся', connected: 'Подключено', resuming: 'Сверяем позицию', reconnecting: 'Переподключение',
     replaced: 'Комната в другой вкладке', closed: 'Комната закрыта', removed: 'Доступ завершён',
@@ -337,6 +348,12 @@ function renderRoom(roomId: string, role: Role) {
   }, updateSuggestion, chat.receive)
   const screen = element('room-screen')
   fitMobileRoom(screen)
+  const chatInput = element<HTMLTextAreaElement>('chat-input')
+  const roomMenu = element<HTMLDetailsElement>('room-menu')
+  watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
+    && !roomMenu.open && !chatInput.value && !screen.querySelector(
+      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #media-picker:not([hidden]), #invite-dialog:not([hidden]), #cancel-upload:not([hidden])',
+    ))
   screen.addEventListener('click', (event) => {
     if (event.isTrusted && view.needsActivation && stage.hasAttribute('data-tap-to-play')) player.resumeFromGesture()
   }, { capture: true })
