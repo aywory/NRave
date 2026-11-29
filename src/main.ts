@@ -97,9 +97,15 @@ function memberStatus(online: boolean, ready: boolean, fallback: string) {
 }
 
 function renderPresence(presence: Presence, role: Role) {
-  element('member-count').textContent = `${Number(presence.host.online) + Number(presence.guest.online)} / 2`
-  element('host-status').textContent = memberStatus(presence.host.online, presence.host.ready, 'Переподключается')
-  element('guest-status').textContent = memberStatus(presence.guest.online, presence.guest.ready, presence.guestJoined ? 'Переподключается' : 'Ожидаем вход')
+  const labels = {
+    'member-count': `${Number(presence.host.online) + Number(presence.guest.online)} / 2`,
+    'host-status': memberStatus(presence.host.online, presence.host.ready, 'Переподключается'),
+    'guest-status': memberStatus(presence.guest.online, presence.guest.ready, presence.guestJoined ? 'Переподключается' : 'Ожидаем вход'),
+  }
+  for (const [id, label] of Object.entries(labels)) {
+    const status = element(id)
+    if (status.textContent !== label) status.textContent = label
+  }
   const other = role === 'host' ? presence.guest : presence.host
   element('chat-panel').dataset.peerOnline = String(other.online)
   if (role === 'host') {
@@ -172,12 +178,21 @@ function renderRoom(roomId: string, role: Role) {
           <div class="chat-heading">
             <h2 id="chat-title">Чат</h2>
             <div class="chat-presence" role="status"><span class="status-dot" aria-hidden="true"></span><span id="host-status" ${host ? 'class="sr-only"' : ''}>Подключаемся</span><span id="guest-status" ${host ? '' : 'class="sr-only"'}>Ожидаем вход</span><span id="member-count" class="sr-only">0 / 2</span></div>
+            <span id="chat-typing" class="chat-typing" role="status" hidden></span>
           </div>
-          <div class="chat-thread"><div id="chat-log" class="chat-log" role="log" aria-label="Сообщения комнаты" aria-live="polite" aria-relevant="additions"><ul id="chat-messages"></ul></div><button id="chat-new" class="button secondary chat-new" type="button" hidden>Новые сообщения</button></div>
+          <div class="chat-thread">
+            <div id="chat-log" class="chat-log" role="log" tabindex="0" aria-label="Сообщения комнаты" aria-live="polite" aria-relevant="additions"><ul id="chat-messages"></ul></div>
+            <div id="chat-scrollbar" class="chat-scrollbar" aria-hidden="true" hidden><span class="chat-scroll-thumb"></span></div>
+            <button id="chat-new" class="button secondary chat-new" type="button" hidden>Новые сообщения</button>
+          </div>
           <p id="chat-feedback" class="chat-feedback" role="status" hidden></p>
           <form id="chat-form" class="chat-form">
+            <div id="chat-reply" class="chat-reply" hidden>
+              <div class="chat-reply-copy"><strong id="chat-reply-author"></strong><span id="chat-reply-text"></span></div>
+              <button id="cancel-reply" class="cancel-reply" type="button" aria-label="Отменить ответ" title="Отменить ответ"><span aria-hidden="true">×</span></button>
+            </div>
             <label for="chat-input" class="sr-only">Сообщение</label><textarea id="chat-input" rows="1" maxlength="${CHAT_LIMIT}" enterkeyhint="send" placeholder="Сообщение"></textarea>
-            <button id="chat-send" class="button primary" type="submit" disabled>Отправить</button>
+            <button id="chat-send" class="button primary chat-send" type="submit" aria-label="Отправить" title="Отправить" disabled><span class="chat-send-icon" aria-hidden="true"></span></button>
           </form>
         </section>
     </main>
@@ -197,7 +212,8 @@ function renderRoom(roomId: string, role: Role) {
   const playerMessage = element('player-message')
   const playerMessageText = element('player-message-text')
   const playerAction = element<HTMLButtonElement>('player-action')
-  const chat = bindChat(element('chat-panel'), roomId, role, (text, retryId) => player.sendChat(text, retryId))
+  const chat = bindChat(element('chat-panel'), roomId, role,
+    (text, replyTo, retryId) => player.sendChat(text, replyTo, retryId), (typing) => player.sendTyping(typing))
   const connectionLabels = {
     connecting: 'Подключаемся', connected: 'Подключено', resuming: 'Сверяем позицию', reconnecting: 'Переподключение',
     replaced: 'Комната в другой вкладке', closed: 'Комната закрыта', removed: 'Доступ завершён',
@@ -315,7 +331,10 @@ function renderRoom(roomId: string, role: Role) {
   }
 
   const updateSuggestion = bindMediaPicker(roomId, role)
-  const player = new RoomPlayer(stage, roomId, role, renderView, (presence) => renderPresence(presence, role), updateSuggestion, chat.receive)
+  const player = new RoomPlayer(stage, roomId, role, renderView, (presence) => {
+    renderPresence(presence, role)
+    chat.setPeerTyping((host ? presence.guest : presence.host).typingFor ?? 0, presence.guestEpoch)
+  }, updateSuggestion, chat.receive)
   const screen = element('room-screen')
   fitMobileRoom(screen)
   screen.addEventListener('click', (event) => {

@@ -1,8 +1,9 @@
-import { CHAT_HISTORY, type ChatEntry } from '../shared/chat.js'
+import { CHAT_HISTORY, CHAT_TYPING_LIFETIME, chatExcerpt, type ChatEntry } from '../shared/chat.js'
 import type { ChatUpdate, Connection, Role } from './sync.js'
 
 const adjectives = ['Лунный', 'Северный', 'Рыжий', 'Тихий', 'Синий', 'Зимний', 'Солнечный', 'Янтарный', 'Лесной', 'Мятный', 'Серебряный', 'Пушистый']
 const animals = ['Енот', 'Лис', 'Филин', 'Кит', 'Кот', 'Барс', 'Сокол', 'Волк', 'Дельфин', 'Тигр', 'Ёж', 'Кролик']
+const messageClock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
 function roomNicknames(roomId: string, epoch: number) {
   // The random room ID keeps both names consistent across browsers and reconnects.
@@ -15,7 +16,46 @@ function roomNicknames(roomId: string, epoch: number) {
   return { host: name(host), guest: name(guest < host ? guest : guest + 1) }
 }
 
-export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMessage: (text: string, retryId?: string) => string | null) {
+function bindScrollbar(log: HTMLElement, track: HTMLElement) {
+  const thumb = track.querySelector<HTMLElement>('.chat-scroll-thumb')!
+  let dragOffset = 0
+
+  function moveThumb(clientY: number) {
+    const trackBox = track.getBoundingClientRect()
+    const travel = trackBox.height - thumb.offsetHeight
+    if (travel > 0) log.scrollTop = (clientY - trackBox.top - dragOffset) / travel * (log.scrollHeight - log.clientHeight)
+  }
+
+  track.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || !event.isPrimary) return
+    event.preventDefault()
+    const thumbBox = thumb.getBoundingClientRect()
+    dragOffset = event.target === thumb ? event.clientY - thumbBox.top : thumbBox.height / 2
+    track.setPointerCapture(event.pointerId)
+    moveThumb(event.clientY)
+  })
+  track.addEventListener('pointermove', (event) => {
+    if (track.hasPointerCapture(event.pointerId)) moveThumb(event.clientY)
+  })
+
+  return function updateScrollbar() {
+    const visibleHeight = log.clientHeight
+    const overflow = log.scrollHeight - visibleHeight
+    track.hidden = !visibleHeight || overflow <= 1
+    if (track.hidden) return
+    const height = track.clientHeight
+    const thumbHeight = Math.min(height, Math.max(18, height * visibleHeight / log.scrollHeight))
+    const progress = Math.max(0, Math.min(1, log.scrollTop / overflow))
+    thumb.style.height = `${thumbHeight}px`
+    thumb.style.transform = `translateY(${(height - thumbHeight) * progress}px)`
+  }
+}
+
+export function bindChat(
+  panel: HTMLElement, roomId: string, role: Role,
+  sendMessage: (text: string, replyTo?: number, retryId?: string) => string | null,
+  sendTyping: (typing: boolean) => boolean,
+) {
   const log = panel.querySelector<HTMLDivElement>('#chat-log')!
   const list = panel.querySelector<HTMLUListElement>('#chat-messages')!
   const form = panel.querySelector<HTMLFormElement>('#chat-form')!
@@ -23,13 +63,26 @@ export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMes
   const send = panel.querySelector<HTMLButtonElement>('#chat-send')!
   const feedback = panel.querySelector<HTMLParagraphElement>('#chat-feedback')!
   const newest = panel.querySelector<HTMLButtonElement>('#chat-new')!
+  const presence = panel.querySelector<HTMLElement>('.chat-presence')!
+  const typing = panel.querySelector<HTMLElement>('#chat-typing')!
+  const reply = panel.querySelector<HTMLElement>('#chat-reply')!
+  const replyAuthor = panel.querySelector<HTMLElement>('#chat-reply-author')!
+  const replyText = panel.querySelector<HTMLElement>('#chat-reply-text')!
+  const cancelReply = panel.querySelector<HTMLButtonElement>('#cancel-reply')!
+  const updateScrollbar = bindScrollbar(log, panel.querySelector<HTMLElement>('#chat-scrollbar')!)
+  const peerRole = role === 'host' ? 'guest' : 'host'
   let connection: Connection = 'connecting'
   let epoch: number | null = null
   let names = roomNicknames(roomId, 0)
   let lastSequence = 0
   let followTail = true
-  let pending: { id: string; text: string; retries: number; waiting: boolean } | null = null
+  let replying: ChatEntry | null = null
+  let openActions: { trigger: HTMLButtonElement; action: HTMLButtonElement } | null = null
+  let pending: { id: string; text: string; replyTo?: number; retries: number; waiting: boolean } | null = null
   let retryTimer = 0
+  let typingSentAt: number | null = null
+  let peerTypingEpoch: number | null = null
+  let peerTypingTimer = 0
 
   function isAtBottom() {
     return log.scrollHeight - log.scrollTop - log.clientHeight < 40
@@ -39,6 +92,7 @@ export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMes
     log.scrollTop = log.scrollHeight
     followTail = true
     newest.hidden = true
+    updateScrollbar()
   }
 
   function showFeedback(text: string) {
@@ -53,26 +107,113 @@ export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMes
     input.style.height = `${Math.min(input.scrollHeight, 106)}px`
   }
 
+  function renderTyping() {
+    const active = connection === 'connected' && epoch !== null && peerTypingEpoch === epoch
+    if (active) {
+      const label = `${names[peerRole]} печатает…`
+      if (typing.textContent !== label) typing.textContent = label
+    }
+    typing.hidden = !active
+    presence.hidden = active
+  }
+
+  function stopTyping() {
+    if (typingSentAt === null) return
+    sendTyping(false)
+    typingSentAt = null
+  }
+
+  function setReply(entry: ChatEntry | null) {
+    replying = entry
+    reply.hidden = !entry
+    replyAuthor.textContent = entry ? `Ответ · ${names[entry.role]}` : ''
+    replyText.textContent = entry ? chatExcerpt(entry.text) : ''
+  }
+
+  function closeActions() {
+    if (!openActions) return
+    openActions.trigger.setAttribute('aria-expanded', 'false')
+    openActions.action.hidden = true
+    openActions = null
+  }
+
+  function addReplyAction(row: HTMLLIElement, trigger: HTMLButtonElement, entry: ChatEntry) {
+    const action = document.createElement('button')
+    trigger.type = 'button'
+    action.type = 'button'
+    action.id = `reply-to-${entry.sequence}`
+    action.className = 'message-reply-action'
+    action.textContent = 'Ответить'
+    action.hidden = true
+    trigger.setAttribute('aria-controls', action.id)
+    trigger.setAttribute('aria-expanded', 'false')
+    trigger.addEventListener('click', () => {
+      const show = openActions?.trigger !== trigger
+      closeActions()
+      if (!show) return
+      openActions = { trigger, action }
+      trigger.setAttribute('aria-expanded', 'true')
+      action.hidden = false
+    })
+    action.addEventListener('click', () => {
+      setReply(entry)
+      closeActions()
+      input.focus({ preventScroll: true })
+    })
+    row.append(action)
+  }
+
   function bubble(entry: ChatEntry) {
     const row = document.createElement('li')
     const own = entry.role === role
     row.className = own ? 'message-own' : 'message-peer'
+    const body = document.createElement(own ? 'div' : 'button')
+    body.className = 'message-bubble'
+    const meta = document.createElement('span')
+    meta.className = 'message-meta'
     const speaker = document.createElement('span')
     speaker.className = 'message-author'
     speaker.textContent = own ? `${names[entry.role]} · ты` : names[entry.role]
+    meta.append(speaker)
+    if (entry.sentAt !== undefined) {
+      const date = new Date(entry.sentAt)
+      if (Number.isFinite(date.getTime())) {
+        const stamp = document.createElement('time')
+        stamp.className = 'message-time'
+        stamp.dateTime = date.toISOString()
+        stamp.textContent = messageClock.format(date)
+        meta.append(stamp)
+      }
+    }
+    body.append(meta)
+    if (entry.reply) {
+      const quote = document.createElement('span')
+      quote.className = 'message-quote'
+      const author = document.createElement('strong')
+      author.textContent = names[entry.reply.role]
+      const excerpt = document.createElement('span')
+      excerpt.textContent = entry.reply.text
+      quote.append(author, excerpt)
+      body.append(quote)
+    }
     const text = document.createElement('span')
     text.className = 'message-text'
     text.textContent = entry.text
-    row.append(speaker, text)
+    body.append(text)
+    row.append(body)
+    if (body instanceof HTMLButtonElement) addReplyAction(row, body, entry)
     return row
   }
 
   function submit() {
     if (send.disabled) return
     const text = input.value
-    const id = sendMessage(text, pending?.text === text ? pending.id : undefined)
+    const replyTo = replying?.sequence
+    const retryId = pending?.text === text && pending.replyTo === replyTo ? pending.id : undefined
+    const id = sendMessage(text, replyTo, retryId)
     if (!id) return
-    pending = { id, text, retries: 0, waiting: true }
+    stopTyping()
+    pending = { id, text, replyTo, retries: 0, waiting: true }
     showFeedback('Отправляем…')
     scheduleRetry()
     updateComposer()
@@ -90,7 +231,7 @@ export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMes
         return
       }
       pending.retries += 1
-      sendMessage(pending.text, pending.id)
+      sendMessage(pending.text, pending.replyTo, pending.id)
       scheduleRetry()
     }, 1600)
   }
@@ -102,7 +243,11 @@ export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMes
 
   function confirmDelivery(entry: ChatEntry) {
     if (entry.role !== role || pending?.id !== entry.id) return
-    if (input.value === pending.text) input.value = ''
+    if (input.value === pending.text && pending.replyTo === replying?.sequence) {
+      input.value = ''
+      stopTyping()
+      setReply(null)
+    }
     clearPending()
     showFeedback('')
   }
@@ -111,7 +256,15 @@ export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMes
     event.preventDefault()
     submit()
   })
-  input.addEventListener('input', updateComposer)
+  input.addEventListener('input', () => {
+    updateComposer()
+    if (!input.value) stopTyping()
+    else {
+      const now = performance.now()
+      if ((typingSentAt === null || now - typingSentAt >= 1000) && sendTyping(true)) typingSentAt = now
+    }
+  })
+  input.addEventListener('blur', stopTyping)
   input.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
     event.preventDefault()
@@ -120,19 +273,54 @@ export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMes
   send.addEventListener('pointerdown', (event) => {
     if (document.activeElement === input) event.preventDefault()
   })
+  cancelReply.addEventListener('click', () => {
+    setReply(null)
+    input.focus({ preventScroll: true })
+  })
+  document.addEventListener('click', (event) => {
+    if (openActions && event.target instanceof Node && !openActions.trigger.contains(event.target)
+      && !openActions.action.contains(event.target)) closeActions()
+  })
+  panel.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !openActions) return
+    const trigger = openActions.trigger
+    closeActions()
+    trigger.focus({ preventScroll: true })
+  })
   log.addEventListener('scroll', () => {
     followTail = isAtBottom()
     if (followTail) newest.hidden = true
+    updateScrollbar()
   })
-  new ResizeObserver(() => { if (followTail) scrollToBottom() }).observe(log)
+  const observer = new ResizeObserver(() => {
+    if (followTail) scrollToBottom()
+    else updateScrollbar()
+  })
+  observer.observe(log)
+  observer.observe(list)
   newest.addEventListener('click', scrollToBottom)
 
   return {
     setConnection(state: Connection) {
       if (connection === state) return
       connection = state
+      if (state !== 'connected') {
+        typingSentAt = null
+        peerTypingEpoch = null
+        window.clearTimeout(peerTypingTimer)
+      }
+      renderTyping()
       scheduleRetry()
       updateComposer()
+    },
+    setPeerTyping(remaining: number, currentEpoch: number) {
+      window.clearTimeout(peerTypingTimer)
+      peerTypingEpoch = remaining > 0 ? currentEpoch : null
+      if (peerTypingEpoch !== null) peerTypingTimer = window.setTimeout(() => {
+        peerTypingEpoch = null
+        renderTyping()
+      }, Math.min(remaining, CHAT_TYPING_LIFETIME))
+      renderTyping()
     },
     receive(update: ChatUpdate) {
       if (update.type === 'chat-error') {
@@ -147,15 +335,19 @@ export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMes
         const scrollTop = log.scrollTop
         epoch = update.chat.epoch
         if (reset) names = roomNicknames(roomId, epoch)
+        renderTyping()
         const sequence = update.chat.messages.at(-1)?.sequence ?? 0
         const hasNewMessages = sequence > lastSequence
         lastSequence = sequence
         log.setAttribute('aria-busy', 'true')
+        closeActions()
         list.replaceChildren(...update.chat.messages.map(bubble))
         log.removeAttribute('aria-busy')
         if (reset && previousEpoch !== null) {
           clearPending()
+          typingSentAt = null
           input.value = ''
+          setReply(null)
           showFeedback('')
         } else if (pending) {
           const delivered = update.chat.messages.find((entry) => entry.id === pending?.id && entry.role === role)
@@ -174,6 +366,7 @@ export function bindChat(panel: HTMLElement, roomId: string, role: Role, sendMes
           lastSequence = entry.sequence
           list.append(bubble(entry))
           if (list.childElementCount > CHAT_HISTORY) list.firstElementChild?.remove()
+          if (openActions && !list.contains(openActions.trigger)) closeActions()
           if (atBottom) scrollToBottom()
           else newest.hidden = false
         }

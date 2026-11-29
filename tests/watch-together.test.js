@@ -5,6 +5,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { chromium, firefox, devices, webkit } from 'playwright'
 import { startServer } from '../server/index.js'
 import { parseMediaLink, youtubeMetadataLookup } from '../server/media.js'
+import { addChatMessage, emptyChat, newRoom, presence, updateChatTyping } from '../server/room-state.js'
 import { UPLOAD_PART_BYTES } from '../shared/uploads.js'
 
 const MAX_GAP_SECONDS = 1
@@ -290,12 +291,14 @@ function waitForPosition(page, position, paused) {
 }
 
 function chatMessage(page, text) {
-  return page.locator('#chat-messages').getByText(text, { exact: true })
+  return page.locator('#chat-messages .message-text').and(page.getByText(text, { exact: true }))
 }
 
-function chatAuthor(page, text) {
-  return page.locator('#chat-messages li').filter({ has: page.getByText(text, { exact: true }) }).locator('.message-author')
+function chatRow(page, text) {
+  return page.locator('#chat-messages li').filter({ has: page.locator('.message-text').and(page.getByText(text, { exact: true })) })
 }
+
+const chatAuthor = (page, text) => chatRow(page, text).locator('.message-author')
 
 async function sendChat(page, text, shortcut = false) {
   const input = page.getByRole('textbox', { name: 'Сообщение' })
@@ -304,14 +307,34 @@ async function sendChat(page, text, shortcut = false) {
   else await page.getByRole('button', { name: 'Отправить', exact: true }).click()
 }
 
+test('Чат принимает ответы только на сообщения собеседника из текущей истории', () => {
+  const now = Date.UTC(2026, 10, 29, 10, 55)
+  const room = newRoom('test-room', 'test-host', now)
+  room.peers.host = { ready: true }
+  const first = addChatMessage(room, 'host', { id: 'a'.repeat(24), epoch: 0, text: 'Начало чата' }, now).update.entry
+  assert.equal(first.sentAt, now)
+  const draft = { id: 'b'.repeat(24), epoch: 0, text: 'Ответ', replyTo: first.sequence }
+  assert.equal(addChatMessage(room, 'host', draft, now).response.type, 'chat-error')
+  assert.equal(addChatMessage(room, 'guest', { ...draft, replyTo: first.sequence + 1 }, now).response.type, 'chat-error')
+  const originalReply = addChatMessage(room, 'guest', draft, now + 1000).update.entry
+  assert.deepEqual(originalReply.reply, { sequence: first.sequence, role: 'host', text: first.text })
+  const retry = addChatMessage(room, 'guest', draft, now + 3000).response.entry
+  assert.deepEqual(retry, originalReply)
+  assert.equal(updateChatTyping(room, 'host', { epoch: 0, typing: true }, now), true)
+  assert.ok(presence(room, now + 1000).host.typingFor > 0)
+  room.chat = emptyChat(1)
+  assert.equal(presence(room, now + 1000).host.typingFor, 0)
+  assert.equal(addChatMessage(room, 'guest', draft, now + 1000).response.type, 'chat-error')
+})
+
 test('Чат догоняет сообщения без перезагрузки комнаты', { timeout: 95_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
   const hostBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
   const proxy = process.env.NRAVE_TEST_GUEST_PROXY
   const guestBrowser = await firefox.launch(proxy ? { proxy: { server: proxy } } : {})
-  const host = await hostBrowser.newPage()
-  const guest = await guestBrowser.newPage()
+  const host = await hostBrowser.newPage({ timezoneId: 'Europe/Moscow' })
+  const guest = await guestBrowser.newPage({ timezoneId: 'Asia/Yekaterinburg' })
   closeTestRoom(t, host, guest, app.origin)
   t.after(() => Promise.all([hostBrowser.close(), guestBrowser.close(), app.close?.()]))
   if (proxy) {
@@ -334,6 +357,13 @@ test('Чат догоняет сообщения без перезагрузки
   const hostName = await chatAuthor(guest, missed).textContent()
   assert.match(hostName, /^\S+ \S+$/u)
   assert.equal(await chatAuthor(host, missed).textContent(), `${hostName} · ты`)
+  const hostTime = chatRow(host, missed).locator('time')
+  const guestTime = chatRow(guest, missed).locator('time')
+  const sentAt = await hostTime.getAttribute('datetime')
+  assert.ok(Math.abs(Date.now() - Date.parse(sentAt)) < 60_000)
+  assert.equal(await guestTime.getAttribute('datetime'), sentAt)
+  assert.match(await guestTime.textContent(), /^\d{2}:\d{2}$/)
+  assert.notEqual(await hostTime.textContent(), await guestTime.textContent(), 'Каждый видит местное время одного сообщения')
 
   const background = 'Сообщение в свёрнутую вкладку'
   await setHidden(guest, true)
@@ -342,13 +372,44 @@ test('Чат догоняет сообщения без перезагрузки
   await setHidden(guest, false)
   await guest.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected')
 
+  const input = guest.getByRole('textbox', { name: 'Сообщение' })
+  const peerTyping = host.locator('#chat-typing')
+  await input.fill('О')
+  await peerTyping.waitFor({ state: 'visible', timeout: 2500 })
+  assert.match(await peerTyping.textContent(), / печатает…$/)
+  assert.equal(await guest.locator('#chat-typing').isHidden(), true)
+  await input.fill('')
+  await peerTyping.waitFor({ state: 'hidden', timeout: 2500 })
+  await input.fill('О')
+  await peerTyping.waitFor({ state: 'visible', timeout: 2500 })
+  await peerTyping.waitFor({ state: 'hidden', timeout: 6500 })
+
+  await chatMessage(guest, missed).click()
+  await guest.getByRole('button', { name: 'Ответить', exact: true }).click()
+  const replyPreview = guest.locator('#chat-reply')
+  await replyPreview.waitFor({ state: 'visible' })
+  assert.equal(await guest.locator('#chat-reply-text').textContent(), missed)
+  await guest.getByRole('button', { name: 'Отменить ответ' }).click()
+  await replyPreview.waitFor({ state: 'hidden' })
+  await chatMessage(guest, missed).click()
+  await guest.getByRole('button', { name: 'Ответить', exact: true }).click()
+
   const reply = 'Ответ после повторной отправки'
   wire.dropNextOutgoing('chat-send')
-  await sendChat(guest, reply, true)
+  await input.fill(reply)
+  await peerTyping.waitFor({ state: 'visible', timeout: 2500 })
+  await input.press('Enter')
+  await peerTyping.waitFor({ state: 'hidden', timeout: 2500 })
   await chatMessage(host, reply).waitFor({ timeout: 6500 })
   await chatMessage(guest, reply).waitFor({ timeout: 6500 })
   assert.equal(await chatMessage(host, reply).count(), 1)
-  assert.equal(await guest.getByRole('textbox', { name: 'Сообщение' }).inputValue(), '')
+  assert.equal(await input.inputValue(), '')
+  assert.equal(await replyPreview.isHidden(), true)
+  for (const page of [host, guest]) {
+    const quote = chatRow(page, reply).locator('.message-quote')
+    assert.equal(await quote.locator('strong').textContent(), hostName)
+    assert.equal(await quote.locator('span').textContent(), missed)
+  }
   const guestName = await chatAuthor(host, reply).textContent()
   assert.match(guestName, /^\S+ \S+$/u)
   assert.notEqual(guestName, hostName)
@@ -358,6 +419,34 @@ test('Чат догоняет сообщения без перезагрузки
   await guest.reload()
   assert.equal(await chatAuthor(guest, missed).textContent(), hostName)
   assert.equal(await chatAuthor(guest, reply).textContent(), `${guestName} · ты`)
+  assert.equal(await chatRow(guest, reply).locator('.message-quote span').textContent(), missed)
+
+  for (const index of [1, 2, 3]) {
+    const message = `Сообщение ${index}. ${'Строка для проверки прокрутки чата. '.repeat(13).trim()}`
+    await sendChat(host, message)
+    await chatMessage(guest, message).waitFor({ timeout: 6500 })
+  }
+  const scrollbar = guest.locator('#chat-scrollbar')
+  await scrollbar.waitFor({ state: 'visible' })
+  assert.equal(await guest.locator('#chat-log').evaluate((log) => getComputedStyle(log).scrollbarWidth), 'none')
+  assert.equal(await host.locator('#chat-send').textContent(), '')
+  assert.equal(await host.locator('#chat-send .chat-send-icon').isVisible(), true)
+  const track = await scrollbar.boundingBox()
+  const thumb = await scrollbar.locator('.chat-scroll-thumb').boundingBox()
+  await guest.mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2)
+  await guest.mouse.down()
+  await guest.mouse.move(track.x + track.width / 2, track.y + 1, { steps: 5 })
+  await guest.mouse.up()
+  await guest.waitForFunction(() => document.querySelector('#chat-log').scrollTop < 4)
+  await guest.locator('#chat-log').hover()
+  await guest.mouse.wheel(0, 90)
+  await guest.waitForFunction(() => document.querySelector('#chat-log').scrollTop > 20)
+  await sendChat(host, 'Новое сообщение ниже')
+  await guest.getByRole('button', { name: 'Новые сообщения' }).click()
+  await guest.waitForFunction(() => {
+    const log = document.querySelector('#chat-log')
+    return log.scrollHeight - log.scrollTop - log.clientHeight < 4
+  })
 })
 
 async function chooseFile(page, payload) {
@@ -1025,16 +1114,21 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await guest.waitForFunction(() => document.querySelector('#room-screen').style.getPropertyValue('--visible-height') === '852px')
     await sendChat(guest, 'Сообщение из WebKit')
     await chatMessage(host, 'Сообщение из WebKit').waitFor()
+    const question = 'Вопрос для ответа с телефона'
+    await sendChat(host, question)
     const normal = await guest.locator('#player-stage').boundingBox()
     const input = guest.getByRole('textbox', { name: 'Сообщение' })
-    await input.focus()
+    await chatMessage(guest, question).tap()
+    await guest.getByRole('button', { name: 'Ответить', exact: true }).tap()
     await setKeyboardViewport(guest, 324, 24)
     await waitForCompactChat(guest)
+    assert.equal(await guest.locator('#chat-reply-text').textContent(), question)
     const compact = await guest.locator('#player-stage').boundingBox()
     assert.ok(compact.height >= 100 && compact.height < normal.height)
     await input.fill('Сообщение при открытой клавиатуре')
     await guest.getByRole('button', { name: 'Отправить', exact: true }).tap()
     await chatMessage(host, 'Сообщение при открытой клавиатуре').waitFor()
+    assert.equal(await chatRow(host, 'Сообщение при открытой клавиатуре').locator('.message-quote span').textContent(), question)
     await input.focus()
     await setKeyboardViewport(guest, 195, 24)
     await waitForCompactChat(guest)

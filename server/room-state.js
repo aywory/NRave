@@ -1,4 +1,4 @@
-import { CHAT_HISTORY, CHAT_LIMIT } from '../shared/chat.js'
+import { CHAT_HISTORY, CHAT_LIMIT, CHAT_TYPING_LIFETIME, chatExcerpt } from '../shared/chat.js'
 import { clampPosition, DEMO_MEDIA, positionAt } from '../shared/playback.js'
 
 export const ROOM_LIFETIME = 24 * 60 * 60 * 1000
@@ -30,13 +30,19 @@ export function newRoom(id, host, now, wallTime = now) {
   }
 }
 
-export function presence(room) {
+function typingTimeLeft(peer, epoch, now) {
+  return peer?.typing?.epoch === epoch ? Math.max(0, peer.typing.until - now) : 0
+}
+
+export function presence(room, now = Date.now()) {
+  const epoch = room.chat.epoch
+  const member = (peer) => ({ online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now) })
   return {
     type: 'presence',
-    host: { online: Boolean(room.peers.host), ready: room.peers.host?.ready ?? false },
-    guest: { online: Boolean(room.peers.guest), ready: room.peers.guest?.ready ?? false },
+    host: member(room.peers.host),
+    guest: member(room.peers.guest),
     guestJoined: Boolean(room.guest),
-    guestEpoch: room.chat.epoch,
+    guestEpoch: epoch,
   }
 }
 
@@ -131,8 +137,22 @@ export function chatUpdatesSince(room, cursor) {
     .map((entry) => ({ type: 'chat-entry', epoch: chat.epoch, entry }))
 }
 
+export function updateChatTyping(room, role, { epoch, typing }, now) {
+  const peer = room.peers[role]
+  if (!peer || epoch !== room.chat.epoch || typeof typing !== 'boolean') return false
+  const remaining = typingTimeLeft(peer, epoch, now)
+  if (typing) {
+    if (remaining > CHAT_TYPING_LIFETIME - 450) return false
+    peer.typing = { epoch, until: now + CHAT_TYPING_LIFETIME }
+  } else {
+    if (!remaining) return false
+    delete peer.typing
+  }
+  return true
+}
+
 export function addChatMessage(room, role, message, now) {
-  const { id, epoch } = message
+  const { id, epoch, replyTo } = message
   if (typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id)) return null
   const text = typeof message.text === 'string' ? message.text.trim() : ''
   if (epoch !== room.chat.epoch || !text || text.length > CHAT_LIMIT) {
@@ -142,11 +162,18 @@ export function addChatMessage(room, role, message, now) {
 
   const existing = room.chat.messages.find((entry) => entry.role === role && entry.id === id)
   if (existing) return { response: { type: 'chat-entry', epoch, entry: existing } }
+  let reply
+  if (replyTo !== undefined) {
+    const original = Number.isSafeInteger(replyTo) && room.chat.messages.find((entry) => entry.sequence === replyTo && entry.role !== role)
+    if (!original) return { response: { type: 'chat-error', id, error: 'Сообщение недоступно. Уберите цитату и повторите отправку.' } }
+    reply = { sequence: original.sequence, role: original.role, text: chatExcerpt(original.text) }
+  }
   const recent = room.chat.recent[role].filter((time) => now - time < 4000)
   if (recent.length >= 5) return { response: { type: 'chat-error', id, error: 'Подождите секунду перед отправкой.' } }
   room.chat.recent[role] = [...recent, now]
-  const entry = { id, sequence: ++room.chat.sequence, role, text }
+  const entry = { id, sequence: ++room.chat.sequence, role, text, sentAt: now, ...(reply && { reply }) }
   room.chat.messages.push(entry)
   if (room.chat.messages.length > CHAT_HISTORY) room.chat.messages.shift()
-  return { update: { type: 'chat-entry', epoch, entry } }
+  const typingChanged = updateChatTyping(room, role, { epoch, typing: false }, now)
+  return { update: { type: 'chat-entry', epoch, entry }, typingChanged }
 }

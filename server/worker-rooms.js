@@ -5,7 +5,7 @@ import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles, sw
 import {
   COOKIE_NAME, HOST_GRACE, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
   addChatMessage, changeSource, chatUpdatesSince, clearStart, emptyChat, newRoom,
-  playbackSnapshot, prepareStart, presence, roleOf, sessionCookie, stagePlayback, startWaitingFor,
+  playbackSnapshot, prepareStart, presence, roleOf, sessionCookie, stagePlayback, startWaitingFor, updateChatTyping,
 } from './room-state.js'
 
 const POLL_INTERVAL = 240
@@ -279,7 +279,7 @@ async function openSocket(db, id, session) {
   function publish(room, resume, cursor) {
     const now = Date.now()
     const timeline = playbackSnapshot(room, now)
-    const members = presence(room)
+    const members = presence(room, now)
     const suggestion = { type: 'suggestion', suggestion: room.suggestion }
     const timelineText = JSON.stringify(timeline)
     const presenceText = JSON.stringify(members)
@@ -319,6 +319,10 @@ async function openSocket(db, id, session) {
         if (Number.isFinite(message.rtt)) peer.rtt = Math.min(1500, Math.max(0, message.rtt))
       }
       if (resume || pull) return { changed: touch }
+      if (message.type === 'chat-typing') {
+        const typingChanged = updateChatTyping(room, role, message, time)
+        return { changed: touch || typingChanged }
+      }
       if (message.type === 'chat-send') {
         const chat = addChatMessage(room, role, message, time)
         return { changed: touch || Boolean(chat?.update), response: chat?.response }

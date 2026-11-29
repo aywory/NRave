@@ -5,7 +5,7 @@ import { mountPlayer, type Player, type PlayerEvent, type Reading } from './play
 export type Role = 'host' | 'guest'
 export type Connection = 'connecting' | 'connected' | 'resuming' | 'reconnecting' | 'replaced' | 'closed' | 'removed'
 
-type Member = { online: boolean; ready: boolean }
+type Member = { online: boolean; ready: boolean; typingFor?: number }
 export type Presence = { type: 'presence'; host: Member; guest: Member; guestJoined: boolean; guestEpoch: number }
 export type Suggestion = { url: string; title: string }
 export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
@@ -146,11 +146,16 @@ export class RoomPlayer {
     this.requestSync()
   }
 
-  sendChat(text: string, retryId?: string) {
+  sendChat(text: string, replyTo?: number, retryId?: string) {
     const content = text.trim()
     if (this.connection !== 'connected' || !this.chatCursor || !content || content.length > CHAT_LIMIT) return null
     const id = retryId ?? Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, '0')).join('')
-    return this.send({ type: 'chat-send', epoch: this.chatCursor.epoch, text: content, id }) ? id : null
+    return this.send({ type: 'chat-send', epoch: this.chatCursor.epoch, text: content, replyTo, id }) ? id : null
+  }
+
+  sendTyping(typing: boolean) {
+    if (this.connection !== 'connected' || !this.chatCursor) return false
+    return this.send({ type: 'chat-typing', epoch: this.chatCursor.epoch, typing })
   }
 
   private connect() {
