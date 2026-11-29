@@ -343,7 +343,7 @@ async function openSocket(db, id, session) {
         }
         if (controls >= 12) return { changed: touch, response: playbackSnapshot(room, time) }
         if (action === 'play' && room.start) return { changed: touch }
-        const prepare = room.media.provider === 'youtube' || Boolean(room.file)
+        const prepare = room.media.provider === 'youtube' || room.media.provider === 'rutube' || Boolean(room.file)
         if (action === 'play' && prepare && room.peers.guest?.ready) prepareStart(room, position, observedRevision, time)
         else {
           clearStart(room)

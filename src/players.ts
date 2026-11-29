@@ -401,8 +401,180 @@ function vkPlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report
   }
 }
 
+function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report): Player {
+  const url = new URL(media.embedUrl!)
+  url.searchParams.set('autoplay', 'false')
+  const frame = iframeFor(media, url)
+  const listeners = new AbortController()
+  let ready = false
+  let error: string | null = null
+  let duration = media.duration
+  let position = 0
+  let positionAt = 0
+  let playback: 'paused' | 'playing' | 'ended' = 'paused'
+  let buffering = false
+  let advertising = false
+  let desiredMute = muted
+  let playRequestedAt: number | null = null
+
+  function send(type: string, data: object = {}) {
+    frame.contentWindow?.postMessage(JSON.stringify({ type, data }), url.origin)
+  }
+
+  function currentPosition() {
+    if (playback !== 'playing' || buffering || advertising) return position
+    const advance = Math.min(0.4, (performance.now() - positionAt) / 1000)
+    return Math.min(position + advance, duration ?? Infinity)
+  }
+
+  function needsActivation() {
+    return playRequestedAt !== null && playback === 'paused' && !buffering && !advertising
+      && performance.now() - playRequestedAt >= 4000
+  }
+
+  function fail(detail: string) {
+    window.clearTimeout(timeout)
+    error = detail
+    report()
+  }
+
+  function changeState(state: unknown) {
+    switch (state) {
+      case 'advert':
+        advertising = true
+        break
+      case 'playing': {
+        const resuming = needsActivation() || advertising
+        playRequestedAt = null
+        advertising = false
+        buffering = false
+        playback = 'playing'
+        positionAt = performance.now()
+        report(resuming ? 'activated' : 'play')
+        return
+      }
+      case 'pause':
+      case 'paused':
+        position = currentPosition()
+        if (playback === 'playing') playRequestedAt = null
+        buffering = false
+        playback = 'paused'
+        report('pause')
+        return
+      case 'buffering':
+      case 'seeking':
+        buffering = true
+        if (playback === 'ended') playback = 'paused'
+        break
+      case 'seeked':
+        buffering = false
+        positionAt = performance.now()
+        report('seek')
+        return
+      case 'stopped':
+      case 'ended':
+        playback = 'ended'
+        buffering = false
+        advertising = false
+        playRequestedAt = null
+        report('ended')
+        return
+      default:
+        return
+    }
+    report()
+  }
+
+  function onMessage(event: MessageEvent<unknown>) {
+    if (event.source !== frame.contentWindow || event.origin !== url.origin || error) return
+    let message = event.data
+    if (typeof message === 'string') {
+      try { message = JSON.parse(message) as unknown } catch { return }
+    }
+    if (!message || typeof message !== 'object') return
+    const { type, data } = message as { type?: string; data?: Record<string, unknown> }
+    if (typeof data?.videoId === 'string' && data.videoId !== media.id) {
+      fail('В плеере RUTUBE открыт другой ролик. Вернитесь к видео комнаты.')
+      return
+    }
+
+    switch (type) {
+      case 'player:ready':
+        window.clearTimeout(timeout)
+        ready = true
+        if (desiredMute) send('player:mute')
+        break
+      case 'player:durationChange':
+      case 'player:currentTime':
+        if (typeof data?.time === 'number' && Number.isFinite(data.time) && data.time >= 0) {
+          position = data.time
+          positionAt = performance.now()
+        }
+        if (typeof data?.duration === 'number') duration = validDuration(data.duration) ?? duration
+        break
+      case 'player:changeState':
+        changeState(data?.state)
+        return
+      case 'player:canPlay':
+        buffering = false
+        break
+      case 'player:playComplete':
+        changeState('ended')
+        return
+      case 'player:adStart':
+        advertising = true
+        break
+      case 'player:adEnd':
+        advertising = false
+        break
+      case 'player:rollState':
+        if (data?.state === 'play') advertising = true
+        if (data?.state === 'complete') advertising = false
+        break
+      case 'player:error':
+        fail(data?.type === 'blocked_by_copyright'
+          ? 'Правообладатель запретил встраивать этот ролик RUTUBE.'
+          : 'RUTUBE не смог открыть ролик во встроенном плеере. Проверьте ссылку или выберите другое видео.')
+        return
+      default:
+        return
+    }
+    report()
+  }
+
+  const timeout = window.setTimeout(() => fail('Плеер RUTUBE не ответил. Проверьте доступ к RUTUBE и повторите загрузку.'), 18_000)
+  window.addEventListener('message', onMessage, { signal: listeners.signal })
+  stage.replaceChildren(frame)
+
+  return {
+    read() {
+      const mode = !ready ? 'loading' : advertising ? 'ad' : buffering ? 'buffering' : playback
+      return { ready, seekable: ready && duration !== null, position: currentPosition(), duration, mode, error, needsActivation: needsActivation() }
+    },
+    play() {
+      playRequestedAt ??= performance.now()
+      send('player:play')
+    },
+    pause() {
+      playRequestedAt = null
+      send('player:pause')
+    },
+    seek: (time) => send('player:setCurrentTime', { time }),
+    setMuted(value) {
+      desiredMute = value
+      if (ready) send(value ? 'player:mute' : 'player:unMute')
+    },
+    destroy() {
+      window.clearTimeout(timeout)
+      listeners.abort()
+      frame.remove()
+    },
+  }
+}
+
 export function mountPlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report): Player {
   if (media.provider === 'youtube') return youtubePlayer(stage, media, muted, report)
   if (media.provider === 'vk') return vkPlayer(stage, media, muted, report)
+  if (media.provider === 'rutube') return rutubePlayer(stage, media, muted, report)
   return nativePlayer(stage, media, muted, report)
 }

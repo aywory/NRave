@@ -11,12 +11,14 @@ const MAX_GAP_SECONDS = 1
 const VIDEO = '#room-video'
 const SEEK = 'Перемотка'
 const SAMPLE_YOUTUBE_ID = 'M7lc1UVf-VE'
+const SAMPLE_RUTUBE_ID = 'aaf9fbe99fd8400d6096ef5cc1af404c'
 const LIVE_SOURCES = {
   mp4: { link: process.env.NRAVE_TEST_MP4_URL ?? 'https://media.w3.org/2010/05/sintel/trailer.mp4', provider: 'file' },
   webm: { link: process.env.NRAVE_TEST_WEBM_URL ?? 'https://media.w3.org/2010/05/sintel/trailer.webm', provider: 'file' },
   youtube: { link: `https://youtu.be/${SAMPLE_YOUTUBE_ID}`, provider: 'youtube' },
   vk: { link: process.env.NRAVE_TEST_VK_URL, provider: 'vk' },
   'vk-sdk': { link: 'https://vkvideo.ru/video-10_20', provider: 'vk', fixture: true },
+  rutube: { link: process.env.NRAVE_TEST_RUTUBE_URL ?? `https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`, provider: 'rutube' },
 }
 
 test('Распознавание ссылок и проверка метаданных', async () => {
@@ -25,6 +27,16 @@ test('Распознавание ссылок и проверка метадан
   assert.equal(youtube.position, 64)
   const vk = parseMediaLink('https://vk.ru/video_embed.php?oid=-123&amp;id=456&amp;hash=example&amp;hd=2')
   assert.equal(vk.media.embedUrl, 'https://vk.ru/video_embed.php?oid=-123&id=456&hash=example&hd=2&js_api=1')
+  const rutube = parseMediaLink(`https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/?t=12`)
+  assert.equal(rutube.media.provider, 'rutube')
+  assert.equal(rutube.position, 12)
+  assert.equal(rutube.media.embedUrl, `https://rutube.ru/play/embed/${SAMPLE_RUTUBE_ID}?t=12`)
+  const rutubeEmbed = parseMediaLink(`https://rutube.ru/play/embed/${SAMPLE_RUTUBE_ID}/?p=test-only&amp;t=8&amp;autoplay=true`)
+  assert.equal(rutubeEmbed.media.url, `https://rutube.ru/video/private/${SAMPLE_RUTUBE_ID}/?p=test-only`)
+  assert.equal(rutubeEmbed.media.embedUrl, `https://rutube.ru/play/embed/${SAMPLE_RUTUBE_ID}/?p=test-only&t=8`)
+  assert.equal(parseMediaLink(`https://rutube.ru/shorts/${SAMPLE_RUTUBE_ID}/`).media.provider, 'rutube')
+  assert.throws(() => parseMediaLink(`https://rutube.ru/video/private/${SAMPLE_RUTUBE_ID}/`), /полная ссылка/)
+  assert.throws(() => parseMediaLink(`https://rutube.ru.example/video/${SAMPLE_RUTUBE_ID}/`), /прямые ссылки/)
   const file = parseMediaLink('https://media.example/a/clip.MP4?token=example#t=2.5')
   assert.equal(file.position, 2.5)
   assert.equal(file.media.url, 'https://media.example/a/clip.MP4?token=example')
@@ -649,6 +661,15 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
 
   await clearMediaEvents(contexts)
   await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  if (source.provider === 'rutube') {
+    await guest.waitForFunction(() => document.querySelector('#player-stage')?.getAttribute('aria-busy') === 'false'
+      && document.querySelector('#guest-transport-state')?.textContent === 'Идёт просмотр', undefined, { timeout: 70_000 })
+    // A muted preparation can start after a different preroll on each client. Measure the shared start after it.
+    await Promise.all(contexts.map((frame) => frame.evaluate(() => {
+      const lastPause = window.mediaEvents.findLastIndex((entry) => entry.name === 'pause')
+      window.mediaEvents.splice(0, lastPause + 1)
+    })))
+  }
   const playGap = await eventGap(contexts, 'playing', 0, source.provider === 'youtube' ? 'pause' : undefined)
   gaps.push(await sampleGap(contexts, { paused: false, samples: 12, selector }))
   if (source.fixture) {
@@ -1071,6 +1092,7 @@ if (live.length) {
     if (live.includes('youtube') && target) t.diagnostic('Метаданные запрашивает опубликованный NRAVE. Плеер и видео загружаются с YouTube.')
     if (live.includes('youtube') && !target && !youtubeApiKey) t.diagnostic('Ответ YouTube Data API подставлен для локального теста. Плеер и видео загружаются с YouTube.')
     if (live.includes('vk-sdk')) t.diagnostic('VK SDK. Официальный скрипт VK и iframe с тестовым роликом.')
+    if (live.includes('rutube')) t.diagnostic('RUTUBE. Официальный встроенный плеер и публичный ролик без API-ключа.')
     for (const key of live) {
       assert.ok(LIVE_SOURCES[key], `Неизвестный тестовый источник ${key}`)
       const source = LIVE_SOURCES[key]

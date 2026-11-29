@@ -2,6 +2,7 @@ import { DEMO_MEDIA, MAX_DURATION } from '../shared/playback.js'
 
 const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be', 'www.youtube-nocookie.com'])
 const VK_HOSTS = new Set(['vk.com', 'www.vk.com', 'm.vk.com', 'vk.ru', 'www.vk.ru', 'm.vk.ru', 'vkvideo.ru', 'www.vkvideo.ru'])
+const RUTUBE_HOSTS = new Set(['rutube.ru', 'www.rutube.ru', 'm.rutube.ru'])
 
 export class MediaError extends Error {
   constructor(message, status = 422) {
@@ -59,6 +60,29 @@ function vkLink(url) {
   }
 }
 
+function rutubeLink(url) {
+  const match = url.pathname.match(/^\/(video(?:\/private)?|shorts|play\/embed)\/([a-f0-9]{32})\/?$/i)
+  if (!match) throw new MediaError('Вставьте ссылку на один ролик RUTUBE или адрес его встроенного плеера.')
+
+  const kind = match[1].toLowerCase()
+  const id = match[2].toLowerCase()
+  if (url.search.includes('&amp;')) url.search = url.search.replaceAll('&amp;', '&')
+  const access = url.searchParams.get('p')
+  if ((kind === 'video/private' || access !== null) && !/^[A-Za-z0-9_-]{1,128}$/.test(access ?? '')) {
+    throw new MediaError('Для этого ролика RUTUBE нужна полная ссылка из меню «Поделиться».')
+  }
+  const pagePath = access ? 'video/private' : kind === 'shorts' ? 'shorts' : 'video'
+  const page = new URL(`/${pagePath}/${id}/`, 'https://rutube.ru')
+  const embed = new URL(`/play/embed/${id}${access ? '/' : ''}`, page.origin)
+  if (access) {
+    page.searchParams.set('p', access)
+    embed.searchParams.set('p', access)
+  }
+  const position = timecode(url.searchParams.get('t'))
+  if (position) embed.searchParams.set('t', String(position))
+  return { media: { provider: 'rutube', id, url: page.href, embedUrl: embed.href, title: 'RUTUBE', duration: null }, position }
+}
+
 export function parseMediaLink(value) {
   let url
   try {
@@ -70,8 +94,9 @@ export function parseMediaLink(value) {
   }
   if (!url.port && YOUTUBE_HOSTS.has(url.hostname)) return youtubeLink(url)
   if (!url.port && VK_HOSTS.has(url.hostname)) return vkLink(url)
+  if (!url.port && RUTUBE_HOSTS.has(url.hostname)) return rutubeLink(url)
   const extension = url.pathname.match(/\.(mp4|webm)$/i)?.[1]?.toLowerCase()
-  if (!extension) throw new MediaError('Подойдут YouTube, VK Видео и прямые ссылки на файлы MP4 или WebM.')
+  if (!extension) throw new MediaError('Подойдут YouTube, VK Видео, RUTUBE и прямые ссылки на файлы MP4 или WebM.')
   const timestamp = new URLSearchParams(url.hash.slice(1)).get('t')
   url.hash = ''
   return { media: { provider: 'file', url: url.href, title: `${extension.toUpperCase()} · ${url.hostname}`, duration: null }, position: timecode(timestamp) }

@@ -42,7 +42,7 @@ function showPrivacy() {
     <h1>Конфиденциальность и условия</h1>
     <p>NRAVE создаёт анонимную сессию в cookie, чтобы браузер мог вернуться на своё место в комнате. Cookie действует два дня с последнего входа. Сервер хранит выбранную ссылку, позицию, роли, последнее предложение и до 80 сообщений. Чат доступен участникам комнаты. Смена гостя очищает чат. Когда ведущий закрывает комнату, сервер удаляет её данные. Через 24 часа комната перестаёт открываться, а данные удаляются при очистке истёкших комнат.</p>
     <p>При загрузке видео NRAVE хранит временную копию для участников комнаты. Доступ заканчивается при смене видео, закрытии комнаты или через 24 часа с её создания. Истёкшие файлы удаляются при очистке комнат.</p>
-    <p>При просмотре браузер обращается к выбранному источнику видео. Плееры YouTube и VK Видео могут использовать собственные cookie, получать данные подключения и показывать рекламу. NRAVE использует YouTube API Services для проверки возможности встраивания и управления плеером.</p>
+    <p>При просмотре браузер обращается к выбранному источнику видео. Плееры YouTube, VK Видео и RUTUBE могут использовать собственные cookie, получать данные подключения и показывать рекламу. NRAVE использует YouTube API Services для проверки возможности встраивания и управления плеером.</p>
     <p>При подключении YouTube вы соглашаетесь с условиями сервиса YouTube и политикой конфиденциальности NRAVE. Согласие хранится в вашем браузере и удаляется вместе с данными сайта. ${youtubeTerms}, ${googlePrivacy}.</p>
   </main>`
 }
@@ -159,7 +159,7 @@ function renderRoom(roomId: string, role: Role) {
             <label for="media-url">${host ? 'Ссылка на видео' : 'Предложить видео'}</label>
             <div class="media-picker-row"><input id="media-url" name="url" type="url" inputmode="url" maxlength="2048" required placeholder="https://…" autocomplete="off" /><button id="media-submit" class="button primary" type="submit">${host ? 'Открыть видео' : 'Отправить ведущему'}</button></div>
           </form>
-          <div class="media-picker-footer"><span>YouTube, VK Видео, MP4 или WebM</span><a id="original-link" href="#" target="_blank" rel="noopener" hidden>Открыть источник</a>${host ? '<button id="demo-reset" class="text-button" type="button" hidden>Вернуть тестовое видео</button>' : ''}</div>
+          <div class="media-picker-footer"><span>YouTube, VK Видео, RUTUBE, MP4 или WebM</span><a id="original-link" href="#" target="_blank" rel="noopener" hidden>Открыть источник</a>${host ? '<button id="demo-reset" class="text-button" type="button" hidden>Вернуть тестовое видео</button>' : ''}</div>
           ${host ? `<div class="upload-controls"><input id="media-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" aria-label="Файл с компьютера" hidden />
             <button id="choose-file" class="button secondary" type="button">Файл с компьютера</button><span id="upload-limit">MP4 или WebM до ${UPLOAD_LIMIT_MIB} МиБ</span>
             <progress id="upload-progress" max="100" value="0" aria-label="Загрузка файла" hidden></progress>

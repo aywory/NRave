@@ -1,7 +1,7 @@
 export const DEMO_DURATION = 60
 export const MAX_DURATION = 24 * 60 * 60
 
-/** @typedef {{provider: 'demo' | 'file' | 'youtube' | 'vk', url: string, title: string, duration: number | null, id?: string, embedUrl?: string}} MediaSource */
+/** @typedef {{provider: 'demo' | 'file' | 'youtube' | 'vk' | 'rutube', url: string, title: string, duration: number | null, id?: string, embedUrl?: string}} MediaSource */
 /** @typedef {{revision: number, playing: boolean, position: number, effectiveAt: number, action: 'play' | 'pause' | 'seek'}} PlaybackState */
 /** @typedef {{id: number, position: number}} PlaybackStart */
 /** @typedef {{media: MediaSource, mediaVersion: number, active: PlaybackState, pending: PlaybackState[], start: PlaybackStart | null, startError: string | null}} PlaybackTimeline */

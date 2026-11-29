@@ -9,7 +9,7 @@ import { createLocalFileBucket } from './local-files.js'
 import { MediaError, parseMediaLink, selectMedia } from './media.js'
 import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles } from './room-files.js'
 import {
-  COOKIE_NAME, HOST_GRACE, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR, START_TIMEOUT,
+  COOKIE_NAME, HOST_GRACE, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
   addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, emptyChat, newRoom,
   playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, sessionCookie, stagePlayback, startWaitingFor,
 } from './room-state.js'
@@ -85,7 +85,7 @@ function startTogether(room, position, observedRevision) {
   start.timer = setTimeout(() => {
     clearStart(room, START_ERROR)
     broadcast(room, playbackSnapshot(room))
-  }, START_TIMEOUT).unref()
+  }, start.expiresAt - now).unref()
   broadcast(room, playbackSnapshot(room, now))
 }
 
@@ -378,7 +378,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
         peer.controlsInWindow += 1
         peer.newestCommand = id
         if (action === 'play' && room.start) return
-        const prepare = room.media.provider === 'youtube' || Boolean(room.file)
+        const prepare = room.media.provider === 'youtube' || room.media.provider === 'rutube' || Boolean(room.file)
         if (action === 'play' && prepare && room.peers.guest?.ready) {
           startTogether(room, position, message.observedRevision)
         } else {
