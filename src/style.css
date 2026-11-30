@@ -704,14 +704,36 @@ h1, h2, p, figure { margin: 0; }
 .queue-empty { margin: 10px 0 2px; color: var(--muted); font-size: .875rem; }
 .queue-items { margin: 6px 0 0; padding: 0; list-style: none; }
 .queue-items:empty { margin: 0; }
-.queue-items li { display: flex; align-items: center; gap: 6px; min-width: 0; border-bottom: 1px solid var(--border); padding: 5px 0; }
+.queue-items li { min-width: 0; border-bottom: 1px solid var(--border); padding: 5px 0; }
 .queue-items li:last-child { border-bottom: 0; padding-bottom: 0; }
-.queue-copy { display: flex; flex: 1; flex-wrap: wrap; align-items: center; min-width: 0; gap: 4px 8px; }
-.queue-copy strong { overflow: hidden; max-width: 100%; font-size: .88rem; font-weight: 630; text-overflow: ellipsis; white-space: nowrap; }
-.queue-platform { padding: 2px 5px; }
+.queue-row, .queue-copy { display: flex; align-items: center; min-width: 0; gap: 6px; }
+.queue-copy { flex: 1; }
+.queue-copy strong { overflow: hidden; min-width: 0; font-size: .88rem; font-weight: 630; text-overflow: ellipsis; white-space: nowrap; }
+.queue-platform { flex: none; padding: 2px 5px; }
 .queue-item-button { width: 36px; height: 36px; font-size: 1.22rem; }
 .queue-item-button:focus-visible { outline-offset: -2px; }
 .queue-play .play-icon { width: 11px; height: 11px; }
+.queue-remove, .queue-confirm .queue-confirm-remove {
+  color: #d8a7b1;
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--border) 76%, #81505b);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 86%, #74384a);
+}
+.queue-remove:hover:enabled, .queue-remove[aria-expanded='true'], .queue-confirm .queue-confirm-remove:hover:enabled {
+  background: color-mix(in srgb, var(--surface-hover) 72%, #74384a);
+}
+.queue-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 5px 0 2px;
+  color: var(--muted);
+  font-size: .8125rem;
+}
+.queue-confirm-actions { display: flex; gap: 5px; margin-inline-start: auto; }
+.queue-confirm .button { min-height: 34px; padding: 4px 9px; font-size: .8125rem; }
 .source-suggestion {
   display: flex;
   flex-wrap: wrap;

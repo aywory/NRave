@@ -12,8 +12,10 @@ function platform(media: MediaSource) {
   return { demo: 'Тестовое видео', youtube: 'YouTube', vk: 'VK Видео', rutube: 'RUTUBE' }[media.provider]
 }
 
-function queueTitle(media: MediaSource, service: string) {
-  if (media.id) return media.title === service ? media.id : media.title
+function queueTitle(media: MediaSource, service: string, index: number) {
+  if (media.id) {
+    return media.title && media.title !== service && media.title !== media.id ? media.title : `Видео ${index + 1}`
+  }
   if (media.provider !== 'file' || media.url.startsWith('/')) return media.title
   const filename = new URL(media.url).pathname.split('/').at(-1) || media.title
   try { return decodeURIComponent(filename) } catch { return filename }
@@ -78,6 +80,7 @@ export function bindRoomMedia(
   let pending = false
   let closed = false
   let feedbackTimer = 0
+  let removal: { trigger: HTMLButtonElement; panel: HTMLElement } | null = null
 
   function updateControls() {
     const disabled = pending || closed
@@ -107,7 +110,17 @@ export function bindRoomMedia(
     popover.hidden = drawer.hidden && notice.hidden
   }
 
+  function dismissRemoval(restoreFocus = false) {
+    if (!removal) return
+    const { trigger, panel } = removal
+    removal = null
+    trigger.setAttribute('aria-expanded', 'false')
+    if (restoreFocus) trigger.focus({ preventScroll: true })
+    panel.hidden = true
+  }
+
   function setQueueOpen(open: boolean) {
+    if (!open) dismissRemoval()
     drawer.hidden = !open
     toggle.setAttribute('aria-expanded', String(open))
     updatePopover()
@@ -168,6 +181,10 @@ export function bindRoomMedia(
   toolbar.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || drawer.hidden) return
     event.preventDefault()
+    if (removal) {
+      dismissRemoval(true)
+      return
+    }
     setQueueOpen(false)
     toggle.focus({ preventScroll: true })
   })
@@ -280,35 +297,68 @@ export function bindRoomMedia(
       count.hidden = !value.items.length
       empty.hidden = Boolean(value.items.length)
       if (items.contains(document.activeElement)) toggle.focus({ preventScroll: true })
-      items.replaceChildren(...value.items.map(({ id, media }) => {
+      dismissRemoval()
+      items.replaceChildren(...value.items.map(({ id, media }, index) => {
         const row = document.createElement('li')
+        const line = document.createElement('div')
+        line.className = 'queue-row'
+        row.append(line)
         const copy = document.createElement('div')
         copy.className = 'queue-copy'
         const title = document.createElement('strong')
         const service = platform(media)
-        title.textContent = queueTitle(media, service)
-        title.title = title.textContent
+        const name = queueTitle(media, service, index)
+        title.textContent = name
+        title.title = name
         const label = document.createElement('span')
         label.className = 'queue-platform'
         label.textContent = service
         copy.append(title, label)
-        row.append(copy)
+        line.append(copy)
         if (host) {
           const play = document.createElement('button')
           play.className = 'queue-item-button queue-play'
           play.type = 'button'
           play.title = 'Включить'
-          play.setAttribute('aria-label', `Включить ${title.textContent}`)
+          play.setAttribute('aria-label', `Включить ${name}`)
           play.innerHTML = '<span class="play-icon" aria-hidden="true"></span>'
           play.addEventListener('click', () => void change('queue', { action: 'play', id }, { close: true }))
           const remove = document.createElement('button')
-          remove.className = 'queue-item-button'
+          remove.className = 'queue-item-button queue-remove'
           remove.type = 'button'
           remove.title = 'Убрать из очереди'
-          remove.setAttribute('aria-label', `Убрать из очереди ${title.textContent}`)
+          remove.setAttribute('aria-label', `Убрать из очереди ${name}`)
           remove.textContent = '×'
-          remove.addEventListener('click', () => void change('queue', { action: 'remove', id }))
-          row.append(play, remove)
+
+          const confirm = document.createElement('div')
+          confirm.className = 'queue-confirm'
+          confirm.id = `queue-confirm-${id}`
+          confirm.hidden = true
+          confirm.setAttribute('role', 'group')
+          confirm.setAttribute('aria-label', 'Подтверждение удаления')
+          confirm.innerHTML = '<p>Убрать из очереди?</p><div class="queue-confirm-actions"><button class="button secondary queue-cancel" type="button">Отмена</button><button class="button secondary queue-confirm-remove" type="button">Убрать</button></div>'
+          const cancel = confirm.querySelector<HTMLButtonElement>('.queue-cancel')!
+          const apply = confirm.querySelector<HTMLButtonElement>('.queue-confirm-remove')!
+          remove.setAttribute('aria-controls', confirm.id)
+          remove.setAttribute('aria-expanded', 'false')
+          remove.addEventListener('click', () => {
+            const opening = removal?.trigger !== remove
+            dismissRemoval(!opening)
+            if (!opening) return
+            removal = { trigger: remove, panel: confirm }
+            remove.setAttribute('aria-expanded', 'true')
+            confirm.hidden = false
+            cancel.focus({ preventScroll: true })
+            confirm.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+          })
+          cancel.addEventListener('click', () => dismissRemoval(true))
+          apply.addEventListener('click', () => {
+            dismissRemoval()
+            toggle.focus({ preventScroll: true })
+            void change('queue', { action: 'remove', id })
+          })
+          line.append(play, remove)
+          row.append(confirm)
         }
         return row
       }))

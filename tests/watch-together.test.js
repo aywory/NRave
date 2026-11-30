@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { chromium, firefox, devices, webkit } from 'playwright'
 import { startServer } from '../server/index.js'
-import { parseMediaLink, youtubeMetadataLookup } from '../server/media.js'
+import { parseMediaLink, publicVideoTitle, selectMedia, youtubeMetadataLookup } from '../server/media.js'
 import { addChatMessage, chatUpdatesSince, emptyChat, newRoom, presence, updateChatReaction, updateChatTyping } from '../server/room-state.js'
 import siteWorker from '../server/worker.js'
 import { UPLOAD_PART_BYTES } from '../shared/uploads.js'
@@ -45,6 +45,30 @@ test('Распознавание ссылок и проверка метадан
   assert.throws(() => parseMediaLink('https://youtube.com.example/watch?v=M7lc1UVf-VE'), /прямые ссылки/)
   assert.throws(() => parseMediaLink('http://media.example/video.mp4'), /HTTPS/)
   await assert.rejects(youtubeMetadataLookup('')(SAMPLE_YOUTUBE_ID), /нужен ключ/)
+})
+
+test('Названия VK Видео и RUTUBE сохраняются при выборе ссылки', async () => {
+  const vk = 'https://vkvideo.ru/video-10_20'
+  const rutube = `https://rutube.ru/video/private/${SAMPLE_RUTUBE_ID}/?p=test-only`
+  const lookup = (media) => publicVideoTitle(media, async (endpoint, options) => {
+    assert.equal(options.redirect, 'error')
+    if (endpoint.hostname === 'api.vk.com') {
+      assert.equal(endpoint.pathname, '/method/video.getOembed')
+      assert.equal(endpoint.searchParams.get('url'), vk)
+      return Response.json({ response: { title: '  Анна Каренина\n 2020  ' } })
+    }
+    assert.equal(endpoint.origin, 'https://rutube.ru')
+    assert.equal(endpoint.pathname, `/api/play/options/${SAMPLE_RUTUBE_ID}/`)
+    assert.equal(endpoint.searchParams.get('p'), 'test-only')
+    return Response.json({ title: 'Название ролика RUTUBE' })
+  })
+  assert.equal((await selectMedia({ url: vk }, undefined, lookup)).media.title, 'Анна Каренина 2020')
+  const embed = await selectMedia({ url: 'https://vkvideo.ru/video_ext.php?oid=-10&id=20&hash=test-only&t=4' }, undefined, lookup)
+  assert.equal(embed.media.title, 'Анна Каренина 2020')
+  assert.equal(embed.position, 4)
+  assert.equal((await selectMedia({ url: rutube }, undefined, lookup)).media.title, 'Название ролика RUTUBE')
+  const unavailable = (media) => publicVideoTitle(media, async () => new Response(null, { status: 503 }))
+  assert.equal((await selectMedia({ url: vk }, undefined, unavailable)).media.title, 'VK Видео')
 })
 
 async function trackMedia(page) {
@@ -734,7 +758,21 @@ test('Ссылки в шапке и общая очередь в двух бра
   await host.getByRole('button', { name: 'В очередь', exact: true }).click()
   await list(guest).nth(2).getByText(removed, { exact: true }).waitFor()
   assert.equal(await host.locator('#player-stage').getAttribute('data-provider'), 'demo')
-  await host.getByRole('button', { name: `Убрать из очереди ${removed}` }).click()
+  const remove = host.getByRole('button', { name: `Убрать из очереди ${removed}` })
+  const confirm = host.getByRole('group', { name: 'Подтверждение удаления' })
+  await remove.click()
+  assert.ok(await confirm.isVisible())
+  assert.equal(await list(guest).count(), 3)
+  await host.keyboard.press('Escape')
+  assert.ok(await confirm.isHidden())
+  assert.equal(await remove.getAttribute('aria-expanded'), 'false')
+  assert.ok(await remove.evaluate((button) => button === document.activeElement))
+  await remove.click()
+  await confirm.getByRole('button', { name: 'Отмена', exact: true }).click()
+  assert.ok(await confirm.isHidden())
+  assert.equal(await list(guest).count(), 3)
+  await remove.click()
+  await confirm.getByRole('button', { name: 'Убрать', exact: true }).click()
   await list(guest).filter({ hasText: removed }).waitFor({ state: 'detached' })
   await guest.reload()
   await openQueue(guest)

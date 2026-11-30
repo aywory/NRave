@@ -3,6 +3,32 @@ import { MediaError, parseMediaLink } from '../shared/media-links.js'
 
 export { MediaError, parseMediaLink }
 
+function videoTitle(value) {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 160).trimEnd() : ''
+}
+
+/** Look up titles on the providers' own endpoints. Playback does not depend on this lookup. */
+export async function publicVideoTitle(media, request = fetch) {
+  let endpoint
+  if (media.provider === 'vk') {
+    endpoint = new URL('https://api.vk.com/method/video.getOembed')
+    endpoint.search = new URLSearchParams({ url: media.url, v: '5.199' }).toString()
+  } else if (media.provider === 'rutube') {
+    endpoint = new URL(`/api/play/options/${media.id}/`, 'https://rutube.ru')
+    const access = new URL(media.url).searchParams.get('p')
+    if (access) endpoint.searchParams.set('p', access)
+  } else return ''
+
+  try {
+    const response = await request(endpoint, { signal: AbortSignal.timeout(3000), redirect: 'error' })
+    if (!response.ok) return ''
+    const result = await response.json()
+    return videoTitle(media.provider === 'vk' ? result?.response?.title : result?.title)
+  } catch {
+    return ''
+  }
+}
+
 function youtubeDuration(value) {
   const match = typeof value === 'string' && value.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/)
   if (!match) return null
@@ -42,15 +68,18 @@ export function youtubeMetadataLookup(apiKey, request = fetch) {
     if (video.snippet?.liveBroadcastContent !== 'none' || !duration) {
       throw new MediaError('Для общего просмотра выберите записанный ролик с перемоткой.')
     }
-    return { title: video.snippet.title?.slice(0, 160) || 'YouTube', duration }
+    return { title: videoTitle(video.snippet.title) || 'YouTube', duration }
   }
 }
 
-export async function selectMedia(input, lookupYoutube) {
+export async function selectMedia(input, lookupYoutube, lookupTitle = publicVideoTitle) {
   if (input?.demo === true) return { media: DEMO_MEDIA, position: 0 }
   const selection = parseMediaLink(input?.url)
   if (selection.media.provider === 'youtube') {
     Object.assign(selection.media, await lookupYoutube(selection.media.id))
+  } else if (selection.media.provider === 'vk' || selection.media.provider === 'rutube') {
+    const title = await lookupTitle(selection.media)
+    if (title) selection.media.title = title
   }
   return selection
 }
