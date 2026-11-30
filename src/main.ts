@@ -75,19 +75,53 @@ function showPrivacy() {
 }
 
 function showHome() {
-  app.innerHTML = `${header()}
+  app.innerHTML = `<div class="home-page">
+    ${header()}
     <main class="shell home">
       <div class="home-copy">
-        <h1>Смотрите видео <em>вдвоём.</em></h1>
-        <p>Создайте комнату, отправьте ссылку другу и смотрите с одного момента.</p>
-        <button class="button primary create-button" id="create-room" type="button"><span class="play-icon" aria-hidden="true"></span><span>Создать комнату</span></button>
+        <h1>Видео и чат. <span>Одна комната.</span></h1>
+        <p>Друг войдёт по твоей ссылке и увидит видео с той же позиции.</p>
+        <button class="button primary create-button" id="create-room" type="button">Создать комнату<span class="home-arrow" aria-hidden="true"></span></button>
         <p class="error-text" id="create-error" role="alert" hidden></p>
+        <ul class="home-sources" aria-label="Источники видео"><li>YouTube</li><li>VK Видео</li><li>RUTUBE</li><li>Свой файл</li></ul>
       </div>
-      <figure class="preview">
-        <img src="/demo-poster.webp" width="960" height="540" alt="Кадр тестового видео с таймкодом" />
-        <figcaption><span class="screen-icon" aria-hidden="true"></span>Тестовое видео<span class="preview-duration">01:00</span></figcaption>
+      <figure class="home-preview" aria-label="Пример комнаты с видео и чатом">
+        <div class="home-preview-frame" aria-hidden="true">
+          <div class="home-preview-header">
+            <span class="brand home-preview-brand"><span class="brand-mark"></span>NRAVE</span>
+            <span class="home-preview-address">youtu.be/R6MlUcmOul8</span>
+          </div>
+          <div class="home-preview-layout">
+            <div class="home-preview-player">
+              <div class="home-preview-stage"><img id="home-preview-image" width="960" height="400" alt="" /></div>
+              <div class="home-preview-controls">
+                <span class="home-preview-play"><span class="play-icon"></span></span>
+                <span class="home-preview-progress"></span>
+                <span class="home-preview-time">03:22 / 12:14</span>
+              </div>
+            </div>
+            <div class="home-preview-chat">
+              <p class="home-preview-peer">Северный Енот</p>
+              <div class="home-preview-messages">
+                <p>Я на месте.<time>21:14</time></p>
+                <p>Включаю!<time>21:14</time></p>
+              </div>
+              <div class="home-preview-compose">Сообщение</div>
+            </div>
+          </div>
+        </div>
+        <figcaption>
+          <span>Пример комнаты</span>
+          <span class="home-preview-credit"><a href="https://mango.blender.org/about/" target="_blank" rel="noopener">Tears of Steel</a> · Blender Foundation · <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a> · кадр обрезан</span>
+        </figcaption>
       </figure>
-    </main>`
+    </main>
+  </div>`
+
+  const image = element<HTMLImageElement>('home-preview-image')
+  void import('./assets/home-room-preview.jpg?inline').then(({ default: source }) => {
+    image.src = source
+  }).catch(() => { /* The landing page works if the preview image fails to load. */ })
 
   const create = element<HTMLButtonElement>('create-room')
   const error = element('create-error')
