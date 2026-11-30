@@ -800,6 +800,8 @@ h1, h2, p, figure { margin: 0; }
 .chat-heading h2, .dialog-header h2 { font-size: 1rem; font-weight: 680; letter-spacing: -.012em; }
 .chat-heading h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-identity, .chat-watch { display: grid; min-width: 0; gap: 3px; }
+.chat-name { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.chat-peer-time { flex: none; color: var(--muted); font: .75rem var(--mono); font-variant-numeric: tabular-nums; }
 .chat-watch { justify-items: end; flex-shrink: 0; max-width: 52%; text-align: end; }
 .chat-presence { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; color: var(--muted); font-size: .8125rem; line-height: 1.2; }
 .chat-presence .status-dot { background: var(--quiet); }

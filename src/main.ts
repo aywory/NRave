@@ -314,7 +314,10 @@ function renderRoom(roomId: string, role: Role) {
         <section class="chat-panel" id="chat-panel" aria-labelledby="chat-title">
           <div class="chat-heading">
             <div class="chat-identity">
-              <h2 id="chat-title">Чат</h2>
+              <div class="chat-name">
+                <h2 id="chat-title">Чат</h2>
+                <span id="peer-position" class="chat-peer-time" title="Позиция собеседника" hidden></span>
+              </div>
               <span id="playback-owner" class="chat-watch-state" role="status" hidden></span>
             </div>
             <div class="chat-watch">
@@ -358,6 +361,7 @@ function renderRoom(roomId: string, role: Role) {
   const wait = element<HTMLButtonElement>('wait-for-peer')
   const waitingStatus = element('watch-wait-state')
   const controlStatus = element('playback-owner')
+  const peerPosition = element('peer-position')
   const transfer = host ? element<HTMLButtonElement>('transfer-control') : null
   const peerRole = otherRole(role)
   const rememberPosition = host ? trackWatchBookmark() : undefined
@@ -388,6 +392,9 @@ function renderRoom(roomId: string, role: Role) {
     const connected = view.connection === 'connected'
     const ownsControls = view.controller === role
     const peer = presence?.[peerRole]
+    const peerTime = view.peerPosition === null ? '' : formatTime(view.peerPosition)
+    if (peerPosition.textContent !== peerTime) peerPosition.textContent = peerTime
+    peerPosition.hidden = !peerTime
     controlStatus.hidden = !connected || !presence?.guestJoined
     const owner = ownsControls ? 'Управляешь ты' : host ? 'Управляет гость' : 'Управляет ведущий'
     if (controlStatus.textContent !== owner) controlStatus.textContent = owner

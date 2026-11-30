@@ -1,5 +1,5 @@
 import { CHAT_HISTORY, CHAT_LIMIT, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt } from '../shared/chat.js'
-import { clampPosition, DEMO_MEDIA, otherRole, positionAt, shouldWaitForIssue } from '../shared/playback.js'
+import { clampPosition, DEMO_MEDIA, MAX_DURATION, otherRole, positionAt, shouldWaitForIssue } from '../shared/playback.js'
 
 export const ROOM_LIFETIME = 24 * 60 * 60 * 1000
 export const INVITE_LIFETIME = 30 * 60 * 1000
@@ -40,6 +40,7 @@ export function presence(room, now = Date.now()) {
   const member = (peer) => ({
     online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
     issue: peer?.issue ?? null, issueFor: peer?.issue ? Math.max(0, now - peer.issueSince) : 0,
+    position: peer?.position ?? null,
   })
   return {
     type: 'presence',
@@ -47,6 +48,7 @@ export function presence(room, now = Date.now()) {
     guest: member(room.peers.guest),
     guestJoined: Boolean(room.guest),
     guestEpoch: epoch,
+    mediaVersion: room.mediaVersion,
   }
 }
 
@@ -75,13 +77,15 @@ export function setPlaybackController(room, role, version, guestEpoch) {
   return true
 }
 
-export function updatePlayerReadiness(peer, { ready, issue }, now) {
+export function updatePlayerReadiness(peer, { ready, issue, position }, now) {
   if (typeof ready !== 'boolean') return false
   const nextIssue = !ready && (issue === 'ad' || issue === 'loading') ? issue : null
-  if (peer.ready === ready && (peer.issue ?? null) === nextIssue) return false
+  const nextPosition = Number.isSafeInteger(position) && position >= 0 && position <= MAX_DURATION ? position : null
+  if (peer.ready === ready && (peer.issue ?? null) === nextIssue && (peer.position ?? null) === nextPosition) return false
   if (peer.issue !== nextIssue) peer.issueSince = now
   peer.issue = nextIssue
   peer.ready = ready
+  peer.position = nextPosition
   return true
 }
 
