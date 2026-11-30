@@ -14,8 +14,9 @@ export async function publicVideoTitle(media, request = fetch) {
     endpoint = new URL('https://api.vk.com/method/video.getOembed')
     endpoint.search = new URLSearchParams({ url: media.url, v: '5.199' }).toString()
   } else if (media.provider === 'rutube') {
-    endpoint = new URL(`/api/play/options/${media.id}/`, 'https://rutube.ru')
     const access = new URL(media.url).searchParams.get('p')
+    const path = access ? 'play/options' : 'video'
+    endpoint = new URL(`/api/${path}/${media.id}/`, 'https://rutube.ru')
     if (access) endpoint.searchParams.set('p', access)
   } else return ''
 

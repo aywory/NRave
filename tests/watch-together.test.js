@@ -49,7 +49,8 @@ test('Распознавание ссылок и проверка метадан
 
 test('Названия VK Видео и RUTUBE сохраняются при выборе ссылки', async () => {
   const vk = 'https://vkvideo.ru/video-10_20'
-  const rutube = `https://rutube.ru/video/private/${SAMPLE_RUTUBE_ID}/?p=test-only`
+  const rutube = `https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`
+  const rutubePrivate = `https://rutube.ru/video/private/${SAMPLE_RUTUBE_ID}/?p=test-only`
   const lookup = (media) => publicVideoTitle(media, async (endpoint, options) => {
     assert.equal(options.redirect, 'error')
     if (endpoint.hostname === 'api.vk.com') {
@@ -58,8 +59,13 @@ test('Названия VK Видео и RUTUBE сохраняются при в�
       return Response.json({ response: { title: '  Анна Каренина\n 2020  ' } })
     }
     assert.equal(endpoint.origin, 'https://rutube.ru')
-    assert.equal(endpoint.pathname, `/api/play/options/${SAMPLE_RUTUBE_ID}/`)
-    assert.equal(endpoint.searchParams.get('p'), 'test-only')
+    if (media.url === rutubePrivate) {
+      assert.equal(endpoint.pathname, `/api/play/options/${SAMPLE_RUTUBE_ID}/`)
+      assert.equal(endpoint.searchParams.get('p'), 'test-only')
+    } else {
+      assert.equal(endpoint.pathname, `/api/video/${SAMPLE_RUTUBE_ID}/`)
+      assert.equal(endpoint.search, '')
+    }
     return Response.json({ title: 'Название ролика RUTUBE' })
   })
   assert.equal((await selectMedia({ url: vk }, undefined, lookup)).media.title, 'Анна Каренина 2020')
@@ -67,6 +73,7 @@ test('Названия VK Видео и RUTUBE сохраняются при в�
   assert.equal(embed.media.title, 'Анна Каренина 2020')
   assert.equal(embed.position, 4)
   assert.equal((await selectMedia({ url: rutube }, undefined, lookup)).media.title, 'Название ролика RUTUBE')
+  assert.equal((await selectMedia({ url: rutubePrivate }, undefined, lookup)).media.title, 'Название ролика RUTUBE')
   const unavailable = (media) => publicVideoTitle(media, async () => new Response(null, { status: 503 }))
   assert.equal((await selectMedia({ url: vk }, undefined, unavailable)).media.title, 'VK Видео')
 })
