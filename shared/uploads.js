@@ -7,3 +7,8 @@ export function videoFileType(name) {
   const extension = name.trim().match(/\.(mp4|webm)$/i)?.[1]?.toLowerCase()
   return extension ? 'video/' + extension : null
 }
+
+/** @param {string} name */
+export function uploadedVideoTitle(name) {
+  return name.replace(/[\\/\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 150) || 'Видео из файла'
+}

@@ -1,4 +1,5 @@
-import { MAX_UPLOAD_BYTES, UPLOAD_LIMIT_MIB, UPLOAD_PART_BYTES, videoFileType } from '../shared/uploads.js'
+import { MAX_DURATION } from '../shared/playback.js'
+import { MAX_UPLOAD_BYTES, UPLOAD_LIMIT_MIB, UPLOAD_PART_BYTES, uploadedVideoTitle, videoFileType } from '../shared/uploads.js'
 import { byteRange } from './byte-range.js'
 import { changeSource, roleOf } from './room-state.js'
 
@@ -135,22 +136,27 @@ async function beginUpload(request, bucket, initial, apply) {
   if (!Number.isSafeInteger(input.size) || input.size < 1 || input.size > MAX_UPLOAD_BYTES) {
     return json(413, { error: 'Выберите непустой файл до ' + UPLOAD_LIMIT_MIB + ' МиБ.' })
   }
+  const position = input.position ?? 0
+  if (!Number.isFinite(position) || position < 0 || position > MAX_DURATION) {
+    return json(422, { error: 'Сохранённая позиция недоступна.' })
+  }
   if (typeof input.id !== 'string' || !UPLOAD_ID.test(input.id)) return json(400, { error: 'Некорректная загрузка.' })
-  if (initial.upload?.id === input.id && initial.upload.size === input.size && initial.upload.type === type) {
+  const matchesUpload = (upload) => upload?.id === input.id && upload.size === input.size
+    && upload.type === type && (upload.position ?? 0) === position
+  if (matchesUpload(initial.upload)) {
     return json(200, { id: input.id })
   }
   if (initial.file?.id === input.id || initial.upload?.id === input.id) return json(409, UPLOAD_MISSING)
-  const title = input.name.replace(/[\\/\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 150) || 'Видео из файла'
+  const title = uploadedVideoTitle(input.name)
   const key = newStorageKey(initial)
   const created = await bucket.createMultipartUpload(key, { httpMetadata: { contentType: type } })
-  const upload = { id: input.id, key, storageId: created.uploadId, title, type, size: input.size }
+  const upload = { id: input.id, key, storageId: created.uploadId, title, type, size: input.size, position }
   let accepted
   try {
     const result = await apply((room) => {
       if (room.file?.id === upload.id) return { conflict: true }
       if (room.upload?.id === upload.id) {
-        const same = room.upload.size === upload.size && room.upload.type === upload.type
-        return same ? { existing: true } : { conflict: true }
+        return matchesUpload(room.upload) ? { existing: true } : { conflict: true }
       }
       const previous = room.upload && { upload: room.upload }
       room.upload = upload
@@ -210,7 +216,10 @@ async function completeUpload(request, bucket, upload, apply) {
     room.file = { id, key, title, type, size }
     room.upload = null
     room.sourceRequest += 1
-    changeSource(room, { media: { provider: 'file', url: '/api/rooms/' + room.id + '/file/' + id, title, duration: null }, position: 0 }, now)
+    changeSource(room, {
+      media: { provider: 'file', url: '/api/rooms/' + room.id + '/file/' + id, title, duration: null, fileSize: size },
+      position: upload.position ?? 0,
+    }, now)
     return { changed: true, stored: true, sourceChanged: true, previous }
   })
   if (!result?.stored) {

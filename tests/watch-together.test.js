@@ -1151,19 +1151,21 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
   t.diagnostic(`Расхождение позиций до ${ms(Math.max(...gaps))} мс, после возврата во вкладку до ${ms(recoveredGap)} мс.`)
 }
 
+function serveTestWebm(route, video) {
+  const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/)
+  if (!range) return route.fulfill({ contentType: 'video/webm', body: video, headers: { 'Accept-Ranges': 'bytes' } })
+  const first = Number(range[1])
+  const last = range[2] ? Math.min(video.length - 1, Number(range[2])) : video.length - 1
+  if (first > last) return route.fulfill({ status: 416, headers: { 'Content-Range': `bytes */${video.length}` } })
+  return route.fulfill({
+    status: 206, contentType: 'video/webm', body: video.subarray(first, last + 1),
+    headers: { 'Content-Range': `bytes ${first}-${last}/${video.length}`, 'Accept-Ranges': 'bytes' },
+  })
+}
+
 async function useVkFixture(page, origin) {
   const video = await readFile(new URL('../public/demo.webm', import.meta.url))
-  await page.route('https://vkvideo.ru/nrave-test.webm', (route) => {
-    const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/)
-    if (!range) return route.fulfill({ contentType: 'video/webm', body: video })
-    const first = Number(range[1])
-    const last = range[2] ? Math.min(video.length - 1, Number(range[2])) : video.length - 1
-    if (first > last) return route.fulfill({ status: 416, headers: { 'Content-Range': `bytes */${video.length}` } })
-    return route.fulfill({
-      status: 206, contentType: 'video/webm', body: video.subarray(first, last + 1),
-      headers: { 'Content-Range': `bytes ${first}-${last}/${video.length}`, 'Accept-Ranges': 'bytes' },
-    })
-  })
+  await page.route('https://vkvideo.ru/nrave-test.webm', (route) => serveTestWebm(route, video))
   await page.route('https://vkvideo.ru/video_ext.php?*', (route) => route.fulfill({
     contentType: 'text/html',
     body: `<!doctype html><video src="/nrave-test.webm" muted preload="auto"></video>
@@ -1229,6 +1231,10 @@ test('RUTUBE продолжает синхронизацию после рекл
         change(value ? 'playing' : 'pause')
       }
       window.rutube = {
+        finishLoading() {
+          send('player:ready', { videoId })
+          send('player:durationChange', { duration: 60 })
+        },
         get playing() { return playing },
         get seeks() { return seeks },
         time,
@@ -1258,21 +1264,20 @@ test('RUTUBE продолжает синхронизацию после рекл
           setTimeout(() => { stamp(); change('seeked'); seeks += 1 }, 80)
         }
       })
-      setTimeout(() => {
-        send('player:ready', { videoId })
-        send('player:durationChange', { duration: 60 })
-      }, 500)
       setInterval(() => { if (playing) stamp() }, 250)
     </script>`,
   }))))
   await openRoom(host, guest, app.origin, false)
-  const ready = Promise.all(pages.map((page) => readyForSource(page, 'rutube')))
+  await openSource(host, guest, { link: 'https://rutube.ru/video/' + SAMPLE_RUTUBE_ID + '/' })
   const warning = guest.getByText('Плеер RUTUBE пока не ответил.', { exact: false })
-  const [frames] = await Promise.all([
-    ready,
-    warning.waitFor({ state: 'visible', timeout: 12_000 }),
-    openSource(host, guest, { link: `https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/` }),
-  ])
+  await warning.waitFor({ state: 'visible', timeout: 12_000 })
+  const frames = await Promise.all(pages.map(async (page) => {
+    const frame = await (await page.locator('#player-stage iframe').elementHandle()).contentFrame()
+    await frame.waitForFunction(() => window.rutube)
+    await frame.evaluate(() => window.rutube.finishLoading())
+    await readyForSource(page, 'rutube')
+    return frame
+  }))
   const [hostFrame, guestFrame] = frames
   async function startPlayback() {
     await host.getByRole('button', { name: 'Воспроизвести', exact: true }).click()
@@ -1296,12 +1301,144 @@ test('RUTUBE продолжает синхронизацию после рекл
   await adNotice.waitFor({ state: 'hidden', timeout: 2500 })
   await guestFrame.evaluate(() => window.rutube.startAd())
   await adNotice.waitFor({ state: 'visible' })
-  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await host.getByText('Смотрит рекламу', { exact: true }).waitFor({ state: 'visible' })
+  await host.getByRole('button', { name: 'Подождать', exact: true }).click()
+  assert.ok(await host.getByRole('button', { name: 'Продолжить', exact: true }).isDisabled())
   await seekTo(host, 27)
   await hostFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 27)
   await guestFrame.evaluate(() => window.rutube.finishAd())
   await guestFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 27, undefined, { timeout: 2000 })
   await adNotice.waitFor({ state: 'hidden' })
+})
+
+test('Ожидание загрузки и передача управления в двух браузерах', { timeout: 65_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  const [chrome, gecko] = await Promise.all([chromium.launch(), firefox.launch()])
+  const [host, guest] = await Promise.all([
+    chrome.newPage({ viewport: { width: 390, height: 844 } }),
+    gecko.newPage(),
+  ])
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([chrome.close(), gecko.close(), app.close?.()]))
+  const pages = [host, guest]
+  await Promise.all(pages.map(trackMedia))
+  await openRoom(host, guest, app.origin)
+  const transport = (page, name) => page.getByRole('button', { name, exact: true })
+  const changeController = async (name) => {
+    await openRoomMenuInPlace(host)
+    await transport(host, name).click()
+  }
+  await changeController('Передать управление')
+  await guest.getByText('Управляешь ты', { exact: true }).waitFor({ state: 'visible' })
+  await host.getByText('Управляет гость', { exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await host.getByRole('slider', { name: SEEK }).count(), 0)
+
+  await transport(guest, 'Воспроизвести').click()
+  const playGap = await eventGap(pages, 'playing')
+  const waitForGuest = transport(host, 'Подождать')
+  await guest.locator(VIDEO).evaluate((video) => {
+    Object.defineProperty(video, 'readyState', { configurable: true, get: () => HTMLMediaElement.HAVE_CURRENT_DATA })
+    video.dispatchEvent(new Event('waiting'))
+  })
+  await host.getByText('Загружает видео', { exact: true }).waitFor({ state: 'visible' })
+  assert.ok(await waitForGuest.isHidden())
+  await waitForGuest.waitFor({ state: 'visible', timeout: 5500 })
+  assert.equal((await positions([host]))[0].paused, false)
+  await clearMediaEvents(pages)
+  await waitForGuest.click()
+  const waitGap = await eventGap(pages, 'pause')
+  const pausedAt = (await positions([host]))[0].position
+  const resume = transport(guest, 'Продолжить')
+  assert.ok(await resume.isDisabled())
+  await guest.locator(VIDEO).evaluate((video) => {
+    delete video.readyState
+    video.dispatchEvent(new Event('canplay'))
+  })
+  await host.getByText('Можно продолжать', { exact: true }).waitFor({ state: 'visible' })
+  await Promise.all(pages.map((page) => waitForPosition(page, pausedAt, true)))
+  await clearMediaEvents(pages)
+  await resume.click()
+  const resumeGap = await eventGap(pages, 'playing', pausedAt - MAX_GAP_SECONDS)
+  await clearMediaEvents(pages)
+  await seekTo(guest, 21)
+  const seekGap = await eventGap(pages, 'seeked', 20)
+  await clearMediaEvents(pages)
+  await transport(guest, 'Пауза').click()
+  const pauseGap = await eventGap(pages, 'pause', 20)
+  const positionGap = await sampleGap(pages, { paused: true, samples: 4 })
+
+  await guest.reload()
+  await guest.getByText('Управляешь ты', { exact: true }).waitFor({ state: 'visible' })
+  await host.setViewportSize({ width: 1280, height: 720 })
+  await host.waitForFunction(() => document.querySelector('#room-screen').getBoundingClientRect().height === innerHeight)
+  await changeController('Вернуть управление')
+  await guest.getByText('Управляет ведущий', { exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await guest.getByRole('slider', { name: SEEK }).count(), 0)
+  await transport(host, 'Воспроизвести').waitFor({ state: 'visible' })
+  t.diagnostic(`Разница событий при управлении гостем и общей паузе до ${Math.round(Math.max(playGap, waitGap, resumeGap, seekGap, pauseGap) * 1000)} мс. Позиции после паузы разошлись на ${Math.round(positionGap * 1000)} мс.`)
+})
+
+test('Продолжить просмотр по ссылке и с повторным выбором файла', { timeout: 75_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  const [chrome, gecko] = await Promise.all([chromium.launch(), firefox.launch()])
+  const [host, guest] = await Promise.all([
+    chrome.newPage({ viewport: { width: 390, height: 844 } }),
+    gecko.newPage(),
+  ])
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([chrome.close(), gecko.close(), app.close?.()]))
+  const pages = [host, guest]
+  const webm = await readFile(new URL('../public/demo.webm', import.meta.url))
+  const url = 'https://nrave-bookmark.test/Вечер.webm'
+  for (const page of pages) {
+    await page.route('https://nrave-bookmark.test/**', (route) => serveTestWebm(route, webm))
+  }
+  await openRoom(host, guest, app.origin)
+  const continueButton = host.getByRole('button', { name: /Продолжить просмотр/ })
+  const homeFromRoom = async () => {
+    const oldRoom = new URL(host.url()).pathname.split('/')[2]
+    assert.ok((await host.request.post(`${app.origin}/api/rooms/${oldRoom}/close`, { headers: { Origin: app.origin } })).ok())
+    await host.goto(app.origin, { waitUntil: 'domcontentloaded' })
+    return oldRoom
+  }
+  const joinNewRoom = async (oldRoom, position) => {
+    await host.waitForURL((url) => url.pathname.startsWith('/r/') && !url.pathname.endsWith(oldRoom))
+    await guest.goto(await copyInvite(host), { waitUntil: 'domcontentloaded' })
+    await Promise.all(pages.map((page) => waitForPosition(page, position, true)))
+    for (const playback of await positions(pages)) assert.ok(Math.abs(playback.position - position) < 0.1)
+  }
+  await openSource(host, guest, { link: url })
+  await Promise.all(pages.map((page) => readyForSource(page, 'file')))
+  await seekTo(host, 21)
+  await waitForPosition(host, 21, true)
+  const linkedRoom = await homeFromRoom()
+  await continueButton.getByText('00:21', { exact: true }).waitFor()
+  await continueButton.click()
+  await joinNewRoom(linkedRoom, 21)
+  assert.equal(await host.locator(VIDEO).evaluate((video) => video.currentSrc), new URL(url).href)
+
+  const name = 'Вечер с компьютера.webm'
+  const payload = { name, mimeType: 'video/webm', buffer: webm }
+  await chooseFile(host, payload)
+  await waitForUploadedVideo(pages, name)
+  await seekTo(host, 32)
+  await waitForPosition(host, 32, true)
+  const fileRoom = await homeFromRoom()
+  await continueButton.getByText(name, { exact: true }).waitFor()
+  assert.equal(await continueButton.getByText('00:32', { exact: true }).count(), 1)
+  const pickForResume = async (file) => {
+    const [chooser] = await Promise.all([host.waitForEvent('filechooser'), continueButton.click()])
+    await chooser.setFiles(file)
+  }
+  await pickForResume({ ...payload, name: 'Другой файл.webm' })
+  await host.getByText('Выберите тот же файл, который смотрели в прошлый раз.', { exact: true }).waitFor()
+  assert.equal(new URL(host.url()).pathname, '/')
+  await pickForResume(payload)
+  await joinNewRoom(fileRoom, 32)
+  await waitForUploadedVideo(pages, name)
+  assert.match(await host.locator(VIDEO).evaluate((video) => video.currentSrc), /\/file\//)
 })
 
 test('Приглашение и синхронизация в двух браузерах', { timeout: process.env.NRAVE_TEST_ORIGIN ? 220_000 : 135_000 }, async (t) => {

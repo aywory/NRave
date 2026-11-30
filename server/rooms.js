@@ -3,16 +3,17 @@ import { performance } from 'node:perf_hooks'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { WebSocket, WebSocketServer } from 'ws'
-import { MAX_DURATION } from '../shared/playback.js'
+import { MAX_DURATION, otherRole } from '../shared/playback.js'
 import { ROOM_FILES_LIMIT } from '../shared/uploads.js'
 import { createLocalFileBucket } from './local-files.js'
-import { MediaError, parseMediaLink, selectMedia } from './media.js'
+import { MediaError, parseMediaLink, selectMedia, selectResumeMedia } from './media.js'
 import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles } from './room-files.js'
 import { advanceVideoQueue, applyVideoQueueAction, readVideoQueueAction, videoQueueSnapshot } from './video-queue.js'
 import {
-  COOKIE_NAME, HOST_GRACE, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
-  addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, emptyChat, newRoom,
-  playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, sessionCookie, stagePlayback, startWaitingFor, updateChatReaction, updateChatTyping,
+  CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
+  addChatMessage, canStartPlayback, changeSource, chatSnapshot, chatUpdatesSince, clearStart, controlsPlayback, emptyChat, newRoom,
+  playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
+  updateChatReaction, updateChatTyping, updatePlayerReadiness, waitForPeer,
 } from './room-state.js'
 
 function playbackTime() {
@@ -62,11 +63,14 @@ function playbackSnapshot(room, now = playbackTime()) {
   return snapshotAt(room, now)
 }
 
+function playbackLead(room) {
+  const rtt = Math.max(room.peers.host?.rtt ?? 0, room.peers.guest?.rtt ?? 0)
+  return Math.min(750, Math.max(190, Math.ceil(rtt) + 90))
+}
+
 function schedulePlayback(room, action, requestedPosition, observedRevision) {
   const now = playbackTime()
-  const rtt = Math.max(room.peers.host?.rtt ?? 0, room.peers.guest?.rtt ?? 0)
-  const lead = Math.min(750, Math.max(190, Math.ceil(rtt) + 90))
-  stagePlayback(room, action, requestedPosition, observedRevision, now, lead)
+  stagePlayback(room, action, requestedPosition, observedRevision, now, playbackLead(room))
   broadcast(room, playbackSnapshot(room, now))
 }
 
@@ -122,7 +126,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
 
   function closeRoom(room) {
     rooms.delete(room.id)
-    clearTimeout(room.hostGraceTimer)
+    clearTimeout(room.controllerGraceTimer)
     clearStart(room)
     for (const peer of Object.values(room.peers)) peer?.socket.close(4004, 'room-closed')
     return discardRoomFiles(bucket, detachRoomFiles(room))
@@ -190,9 +194,19 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
     const session = digest(cookie)
 
     if (path === '/api/rooms') {
+      let selection
+      try {
+        selection = await selectResumeMedia(await readJson(request), lookupYoutube)
+      } catch (error) {
+        if (!(error instanceof MediaError)) throw error
+        return sendJson(response, error.status, { error: error.message })
+      }
       if (rooms.size >= 100) return sendJson(response, 503, { error: 'Достигнут предел открытых комнат.' })
       const id = randomBytes(12).toString('base64url')
-      rooms.set(id, newRoom(id, session, playbackTime(), Date.now()))
+      const now = playbackTime()
+      const room = newRoom(id, session, now, Date.now())
+      if (selection) changeSource(room, selection, now)
+      rooms.set(id, room)
       return sendJson(response, 201, { id })
     }
 
@@ -297,12 +311,16 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
       room.guest = null
       room.suggestion = null
       room.chat = emptyChat(room.chat.epoch + 1)
+      const returnedControl = setPlaybackController(room, 'host', room.control.version)
+      const wasWaiting = Boolean(room.waitingFor)
+      room.waitingFor = null
       const token = issueInvite(room)
       previous?.socket.close(4003, 'guest-removed')
       if (room.start) {
         startWaitingFor(room, 'guest', false)
         finishStart(room)
       }
+      if (returnedControl || wasWaiting) broadcast(room, playbackSnapshot(room))
       broadcast(room, { type: 'chat-snapshot', chat: chatSnapshot(room) })
       broadcast(room, suggestionMessage(room))
       broadcast(room, presence(room))
@@ -329,7 +347,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
     room.peers[role] = peer
     startWaitingFor(room, role, true)
     previous?.socket.close(4001, 'replaced')
-    if (role === 'host') clearTimeout(room.hostGraceTimer)
+    if (role === room.control.role) clearTimeout(room.controllerGraceTimer)
 
     socket.on('error', () => socket.terminate())
     socket.on('pong', (data) => {
@@ -341,19 +359,25 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
       room.peers[role] = null
       if (rooms.get(room.id) !== room) return
       broadcast(room, presence(room))
-      if (room.start && role === 'guest') {
-        startWaitingFor(room, role, false)
-        finishStart(room)
-      } else if (room.start) {
-        clearStart(room)
-        broadcast(room, playbackSnapshot(room))
+      const controls = role === room.control.role
+      let timelineChanged = Boolean(room.waitingFor)
+      room.waitingFor = null
+      if (room.start) {
+        if (controls) {
+          clearStart(room)
+          timelineChanged = true
+        } else {
+          startWaitingFor(room, role, false)
+          finishStart(room)
+        }
       }
-      if (role === 'host') {
-        room.hostGraceTimer = setTimeout(() => {
-          if (room.peers.host || !getRoom(room.id)) return
+      if (timelineChanged) broadcast(room, playbackSnapshot(room))
+      if (controls) {
+        room.controllerGraceTimer = setTimeout(() => {
+          if (room.peers[room.control.role] || !getRoom(room.id)) return
           playbackSnapshot(room)
           if ((room.pending.at(-1) ?? room.active).playing) schedulePlayback(room, 'pause')
-        }, HOST_GRACE).unref()
+        }, CONTROLLER_GRACE).unref()
       }
     })
     socket.on('message', (data, binary) => {
@@ -387,9 +411,14 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
         if (result?.response) send(peer, result.response)
         if (result?.update) broadcast(room, result.update)
         if (result?.typingChanged) broadcast(room, presence(room))
+      } else if (message.type === 'transfer-control' && role === 'host') {
+        if (setPlaybackController(room, message.role, message.controlVersion, message.guestEpoch)) {
+          clearTimeout(room.controllerGraceTimer)
+          broadcast(room, playbackSnapshot(room))
+        } else send(peer, playbackSnapshot(room))
       } else if (message.mediaVersion !== room.mediaVersion) {
         send(peer, playbackSnapshot(room))
-      } else if (message.type === 'ended' && role === 'host') {
+      } else if (message.type === 'ended' && controlsPlayback(room, role, message.controlVersion)) {
         const result = advanceVideoQueue(room, message.observedRevision, playbackTime())
         if (result) {
           publishQueueChange(room, result)
@@ -398,14 +427,15 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
       } else if (message.type === 'prepared' && room.start?.id === message.startId) {
         startWaitingFor(room, role, false)
         finishStart(room)
-      } else if (message.type === 'ready' && typeof message.ready === 'boolean' && peer.ready !== message.ready) {
-        peer.ready = message.ready
-        broadcast(room, presence(room))
-      } else if (message.type === 'duration' && role === 'host' && room.media.duration === null) {
+      } else if (message.type === 'ready') {
+        if (updatePlayerReadiness(peer, message, Date.now())) broadcast(room, presence(room))
+      } else if (message.type === 'wait-for-peer') {
+        if (waitForPeer(room, role, playbackTime(), playbackLead(room), Date.now())) broadcast(room, playbackSnapshot(room))
+      } else if (message.type === 'duration' && (role === 'host' || controlsPlayback(room, role, message.controlVersion)) && room.media.duration === null) {
         if (!Number.isFinite(message.duration) || message.duration <= 0 || message.duration > MAX_DURATION) return
         room.media = { ...room.media, duration: message.duration }
         broadcast(room, playbackSnapshot(room))
-      } else if (message.type === 'control' && role === 'host') {
+      } else if (message.type === 'control' && controlsPlayback(room, role, message.controlVersion)) {
         const { action, position, id } = message
         const now = Date.now()
         if (!Number.isSafeInteger(id) || id <= peer.newestCommand) return
@@ -420,9 +450,9 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
         }
         peer.controlsInWindow += 1
         peer.newestCommand = id
-        if (action === 'play' && room.start) return
+        if (action === 'play' && !canStartPlayback(room)) return
         const prepare = room.media.provider === 'youtube' || room.media.provider === 'rutube' || Boolean(room.file)
-        if (action === 'play' && prepare && room.peers.guest?.ready) {
+        if (action === 'play' && prepare && room.peers[otherRole(role)]?.ready) {
           startTogether(room, position, message.observedRevision)
         } else {
           clearStart(room)

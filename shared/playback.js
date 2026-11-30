@@ -1,10 +1,24 @@
 export const DEMO_DURATION = 60
 export const MAX_DURATION = 24 * 60 * 60
+export const WAIT_LOADING_MS = 3000
 
-/** @typedef {{provider: 'demo' | 'file' | 'youtube' | 'vk' | 'rutube', url: string, title: string, duration: number | null, id?: string, embedUrl?: string}} MediaSource */
+/** @typedef {'host' | 'guest'} RoomRole */
+/** @typedef {'ad' | 'loading'} PlaybackIssue */
+/** @typedef {{role: RoomRole, version: number}} PlaybackControl */
+/** @typedef {{provider: 'demo' | 'file' | 'youtube' | 'vk' | 'rutube', url: string, title: string, duration: number | null, id?: string, embedUrl?: string, fileSize?: number}} MediaSource */
 /** @typedef {{revision: number, playing: boolean, position: number, effectiveAt: number, action: 'play' | 'pause' | 'seek'}} PlaybackState */
 /** @typedef {{id: number, position: number}} PlaybackStart */
-/** @typedef {{media: MediaSource, mediaVersion: number, active: PlaybackState, pending: PlaybackState[], start: PlaybackStart | null, startError: string | null}} PlaybackTimeline */
+/** @typedef {{media: MediaSource, mediaVersion: number, active: PlaybackState, pending: PlaybackState[], start: PlaybackStart | null, startError: string | null, control: PlaybackControl, waitingFor: RoomRole | null}} PlaybackTimeline */
+
+/** @param {RoomRole} role @returns {RoomRole} */
+export function otherRole(role) {
+  return role === 'host' ? 'guest' : 'host'
+}
+
+/** @param {import('./playback.js').PlaybackIssue | null | undefined} issue @param {number} elapsed */
+export function shouldWaitForIssue(issue, elapsed) {
+  return issue === 'ad' || (issue === 'loading' && elapsed >= WAIT_LOADING_MS)
+}
 
 /** @type {MediaSource} */
 export const DEMO_MEDIA = { provider: 'demo', title: 'Тестовое видео', url: '/demo.webm', duration: DEMO_DURATION }

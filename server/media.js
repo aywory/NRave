@@ -84,3 +84,18 @@ export async function selectMedia(input, lookupYoutube, lookupTitle = publicVide
   }
   return selection
 }
+
+export async function selectResumeMedia(input, lookupYoutube) {
+  if (!input || !Object.hasOwn(input, 'resume')) return null
+  const { url, position } = input.resume ?? {}
+  if (!Number.isFinite(position) || position < 0 || position > MAX_DURATION) {
+    throw new MediaError('Сохранённая позиция недоступна.')
+  }
+  const selection = await selectMedia({ url }, lookupYoutube)
+  if (selection.media.provider === 'rutube') {
+    const embed = new URL(selection.media.embedUrl)
+    embed.searchParams.set('t', String(position))
+    selection.media.embedUrl = embed.href
+  }
+  return { media: selection.media, position }
+}

@@ -1,12 +1,12 @@
-import { DEMO_MEDIA, MAX_DURATION, positionAt, type MediaSource, type PlaybackStart, type PlaybackTimeline } from '../shared/playback.js'
+import { DEMO_MEDIA, MAX_DURATION, positionAt, type MediaSource, type PlaybackIssue, type PlaybackStart, type PlaybackTimeline, type RoomRole } from '../shared/playback.js'
 import { CHAT_LIMIT, type ChatCursor, type ChatEntry, type ChatReaction, type ChatReactions, type ChatSnapshot } from '../shared/chat.js'
 import type { VideoQueue } from '../shared/video-queue.js'
 import { mountPlayer, type Player, type PlayerEvent, type Reading } from './players.js'
 
-export type Role = 'host' | 'guest'
+export type Role = RoomRole
 export type Connection = 'connecting' | 'connected' | 'resuming' | 'reconnecting' | 'replaced' | 'closed' | 'removed'
 
-type Member = { online: boolean; ready: boolean; typingFor?: number }
+type Member = { online: boolean; ready: boolean; typingFor?: number; issue?: PlaybackIssue | null; issueFor?: number }
 export type Presence = { type: 'presence'; host: Member; guest: Member; guestJoined: boolean; guestEpoch: number }
 export type Suggestion = { url: string; title: string }
 export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
@@ -26,6 +26,10 @@ export type PlayerView = {
   position: number
   playing: boolean
   actualPlaying: boolean
+  ended: boolean
+  controller: Role
+  waitingFor: Role | null
+  canContinue: boolean
   ready: boolean
   buffering: boolean
   preparing: boolean
@@ -52,6 +56,7 @@ export class RoomPlayer {
   private socket: WebSocket | null = null
   private connection: Connection = 'connecting'
   private timeline: PlaybackTimeline | null = null
+  private members: Presence | null = null
   private media: MediaSource = DEMO_MEDIA
   private mediaVersion = -1
   private player: Player | null = null
@@ -83,7 +88,7 @@ export class RoomPlayer {
   private driftStartedAt: number | null = null
   private lastSeekAt = -Infinity
   private lastMessage = 0
-  private lastReadySent: boolean | null = null
+  private lastReadySent: string | null = null
   private endedRevision = -1
   constructor(
     private stage: HTMLElement,
@@ -119,9 +124,33 @@ export class RoomPlayer {
     this.connect()
   }
 
+  private get controller() {
+    return this.timeline?.control?.role ?? 'host'
+  }
+
+  private get controlVersion() {
+    return this.timeline?.control?.version ?? 0
+  }
+
+  private canContinue() {
+    return !this.timeline?.waitingFor || Boolean(this.members?.host.ready && this.members.guest.ready)
+  }
+
   control(action: 'play' | 'pause' | 'seek', position?: number, observedRevision?: number) {
-    if (this.role !== 'host' || this.connection !== 'connected' || !this.timeline) return
-    this.send({ type: 'control', action, position, observedRevision, id: ++this.commandId, mediaVersion: this.mediaVersion })
+    if (this.role !== this.controller || this.connection !== 'connected' || !this.timeline
+      || (action === 'play' && !this.canContinue())) return false
+    return this.send({ type: 'control', action, position, observedRevision, id: ++this.commandId,
+      mediaVersion: this.mediaVersion, controlVersion: this.controlVersion })
+  }
+
+  transferControl(role: Role, guestEpoch: number) {
+    if (this.role !== 'host' || this.connection !== 'connected' || !this.timeline) return false
+    return this.send({ type: 'transfer-control', role, guestEpoch, controlVersion: this.controlVersion })
+  }
+
+  waitForPeer() {
+    if (this.connection !== 'connected' || !this.timeline) return
+    this.send({ type: 'wait-for-peer', mediaVersion: this.mediaVersion })
   }
 
   resumeFromGesture() {
@@ -211,6 +240,7 @@ export class RoomPlayer {
             this.endedRevision = -1
             this.startPolling(message.pollInterval)
           }
+          this.members = message.presence
           this.onPresence(message.presence)
           this.onSuggestion(message.suggestion)
           if (message.queue) this.onQueue(message.queue)
@@ -229,7 +259,9 @@ export class RoomPlayer {
           this.reconcile()
           break
         case 'presence':
+          this.members = message
           this.onPresence(message)
+          if (this.connection === 'connected') this.emitView()
           break
         case 'suggestion':
           this.onSuggestion(message.suggestion)
@@ -280,7 +312,13 @@ export class RoomPlayer {
 
   private applyTimeline(timeline: PlaybackTimeline) {
     const newest = timeline.pending.at(-1) ?? timeline.active
-    if (timeline.mediaVersion < this.mediaVersion || newest.revision < this.appliedRevision) return
+    const controlVersion = timeline.control?.version ?? 0
+    if (timeline.mediaVersion < this.mediaVersion || newest.revision < this.appliedRevision || controlVersion < this.controlVersion) return
+    if (controlVersion !== this.controlVersion) {
+      this.nativeRequest = null
+      this.endedRevision = -1
+      this.reportedDuration = false
+    }
     this.timeline = timeline
     this.confirmedDuration = timeline.media.duration
     if (timeline.mediaVersion !== this.mediaVersion) {
@@ -297,6 +335,7 @@ export class RoomPlayer {
     const oldSocket = this.socket
     this.socket = null
     this.timeline = null
+    this.members = null
     this.chatCursor = null
     this.pendingResume = null
     window.clearTimeout(this.handshakeTimer)
@@ -470,10 +509,9 @@ export class RoomPlayer {
       const actualPlay = (event === 'play' || afterAutoplayBlock) && !expectedPlaying && reading.mode === 'playing'
       const actualSeek = event === 'seek' && Math.abs(reading.position - position) > 0.65
       if (reading.mode !== 'ad' && !reading.error && (actualPause || actualPlay || actualSeek)) {
-        if (this.role === 'host') {
-          const action = actualSeek ? 'seek' : actualPlay ? 'play' : 'pause'
+        const action = actualSeek ? 'seek' : actualPlay ? 'play' : 'pause'
+        if (this.control(action, reading.position, state.revision)) {
           this.nativeRequest = { revision: state.revision, until: now + 1200 }
-          this.control(action, reading.position, state.revision)
         } else if (actualSeek && !expectedPlaying) {
           this.reconcile(true)
           return
@@ -623,17 +661,19 @@ export class RoomPlayer {
       return
     }
     this.finishPreparation()
-    if (reading?.duration && this.role === 'host' && this.confirmedDuration === null && !this.reportedDuration && reading.duration <= MAX_DURATION) {
+    if (reading?.duration && (this.role === 'host' || this.role === this.controller) && this.confirmedDuration === null
+      && !this.reportedDuration && reading.duration <= MAX_DURATION) {
       this.reportedDuration = true
-      this.send({ type: 'duration', mediaVersion: this.mediaVersion, duration: reading.duration })
+      this.send({ type: 'duration', mediaVersion: this.mediaVersion, duration: reading.duration, controlVersion: this.controlVersion })
     }
     const duration = this.confirmedDuration ?? reading?.duration
     if (reading?.mode === 'ended' && !reading.error && duration != null && state.playing && state.effectiveAt <= now
       && state.revision === (this.timeline.pending.at(-1) ?? this.timeline.active).revision) {
       const remaining = duration - positionAt(state, now, duration)
       if (remaining <= 1.25) {
-        if (this.role === 'host' && remaining <= 0.7 && state.revision !== this.endedRevision
-          && this.send({ type: 'ended', mediaVersion: this.mediaVersion, observedRevision: state.revision })) this.endedRevision = state.revision
+        if (this.role === this.controller && remaining <= 0.7 && state.revision !== this.endedRevision
+          && this.send({ type: 'ended', mediaVersion: this.mediaVersion, observedRevision: state.revision,
+            controlVersion: this.controlVersion })) this.endedRevision = state.revision
         // Let the room reach the end without restarting an already ended local player.
         this.emitView()
         return
@@ -719,10 +759,18 @@ export class RoomPlayer {
     const playing = preparing || Boolean(latest?.playing && (duration === null || positionAt(latest, Math.max(latest.effectiveAt, this.serverTime()), duration) < duration))
     const ready = Boolean(reading?.ready && !reading.error)
     const buffering = this.resumeSeekRevision !== null || reading?.mode === 'buffering'
-    const available = ready && !document.hidden && !reading?.needsActivation && reading?.mode !== 'ad' && !buffering
-    if (this.connection === 'connected' && this.lastReadySent !== available) {
-      this.send({ type: 'ready', ready: available, mediaVersion: this.mediaVersion, rtt: this.roundTripTime() })
-      this.lastReadySent = available
+    const advertising = reading?.mode === 'ad'
+    const consentNeeded = this.media.provider === 'youtube' && !this.youtubeConsent
+    const available = ready && !document.hidden && !reading?.needsActivation && !advertising && !buffering
+    let issue: PlaybackIssue | null = null
+    if (!document.hidden && !reading?.error && !reading?.needsActivation && !consentNeeded) {
+      if (advertising) issue = 'ad'
+      else if (buffering || !ready) issue = 'loading'
+    }
+    const readiness = available ? 'ready' : issue ?? 'unavailable'
+    if (this.connection === 'connected' && this.lastReadySent !== readiness
+      && this.send({ type: 'ready', ready: available, issue, mediaVersion: this.mediaVersion, rtt: this.roundTripTime() })) {
+      this.lastReadySent = readiness
     }
     this.onView({
       connection: this.connection,
@@ -731,13 +779,17 @@ export class RoomPlayer {
       position: reading?.position ?? latest?.position ?? 0,
       playing,
       actualPlaying: reading?.mode === 'playing',
+      ended: reading?.mode === 'ended',
+      controller: this.controller,
+      waitingFor: this.timeline?.waitingFor ?? null,
+      canContinue: this.canContinue(),
       ready,
       buffering,
       preparing,
       startError: this.timeline?.startError ?? null,
-      advertising: reading?.mode === 'ad',
+      advertising,
       needsActivation: this.connection === 'connected' && playing && Boolean(reading?.needsActivation),
-      consentNeeded: this.media.provider === 'youtube' && !this.youtubeConsent,
+      consentNeeded,
       muted: this.muted,
       error: reading?.error ?? null,
     })

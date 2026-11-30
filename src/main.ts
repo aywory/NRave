@@ -1,9 +1,11 @@
-import { DEMO_DURATION } from '../shared/playback.js'
+import { DEMO_DURATION, otherRole, shouldWaitForIssue } from '../shared/playback.js'
 import { CHAT_LIMIT } from '../shared/chat.js'
+import { uploadedVideoTitle } from '../shared/uploads.js'
 import { watchAppUpdates } from './app-updates.js'
 import { bindChat } from './chat.js'
 import { bindRoomMedia, mediaToolbarMarkup } from './room-media.js'
 import { RoomPlayer, type PlayerView, type Presence, type Role } from './sync.js'
+import { readWatchBookmark, trackWatchBookmark, type WatchBookmark } from './watch-bookmark.js'
 import './style.css'
 
 const app = document.querySelector<HTMLDivElement>('#app')!
@@ -68,6 +70,7 @@ function showPrivacy() {
     <h1>Конфиденциальность и условия</h1>
     <p>NRAVE создаёт анонимную сессию в cookie, чтобы браузер мог вернуться на своё место в комнате. Cookie действует два дня с последнего входа. Сервер хранит выбранную ссылку, позицию, очередь видео, роли, последнее предложение и до 80 сообщений. Чат доступен участникам комнаты. Смена гостя очищает чат. Когда ведущий закрывает комнату, сервер удаляет её данные. Через 24 часа комната перестаёт открываться, а данные удаляются при очистке истёкших комнат.</p>
     <p>При загрузке видео NRAVE хранит временную копию для участников комнаты. Доступ заканчивается при смене видео, закрытии комнаты или через 24 часа с её создания. Истёкшие файлы удаляются при очистке комнат.</p>
+    <p>Для «Продолжить просмотр» браузер ведущего сохраняет ссылку или название файла и последнюю позицию. Закладка удаляется вместе с данными сайта.</p>
     <p>При просмотре браузер обращается к выбранному источнику видео. Плееры YouTube, VK Видео и RUTUBE могут использовать собственные cookie, получать данные подключения и показывать рекламу. NRAVE использует YouTube API Services для проверки возможности встраивания и управления плеером.</p>
     <p>При подключении YouTube вы соглашаетесь с условиями сервиса YouTube и политикой конфиденциальности NRAVE. Согласие хранится в вашем браузере и удаляется вместе с данными сайта. ${youtubeTerms}, ${googlePrivacy}.</p>
   </main>`
@@ -82,6 +85,18 @@ function showHome() {
         <h1>Видео и чат. <span>Одна комната.</span></h1>
         <p>Друг войдёт по твоей ссылке и увидит видео с той же позиции.</p>
         <button class="button primary create-button" id="create-room" type="button">Создать комнату<span class="home-arrow" aria-hidden="true"></span></button>
+        <div class="home-resume" id="home-resume" hidden>
+          <button class="home-resume-button" id="resume-room" type="button">
+            <span class="home-resume-icon" aria-hidden="true"><span class="play-icon"></span></span>
+            <span class="home-resume-copy"><strong>Продолжить просмотр</strong><span id="resume-title"></span></span>
+            <time id="resume-time" class="home-resume-time"></time>
+          </button>
+          <input id="resume-file" type="file" accept=".mp4,.webm,video/mp4,video/webm" hidden />
+          <div class="home-resume-upload" id="resume-upload" hidden>
+            <progress id="resume-upload-progress" max="100" value="0" aria-label="Загрузка видео для комнаты"></progress>
+            <button class="text-button" id="cancel-resume-upload" type="button">Отменить</button>
+          </div>
+        </div>
         <p class="error-text" id="create-error" role="alert" hidden></p>
         <ul class="home-sources" aria-label="Источники видео"><li>YouTube</li><li>VK Видео</li><li>RUTUBE</li><li>Свой файл</li></ul>
       </div>
@@ -124,21 +139,74 @@ function showHome() {
   }).catch(() => { /* The landing page works if the preview image fails to load. */ })
 
   const create = element<HTMLButtonElement>('create-room')
+  const resume = element<HTMLButtonElement>('resume-room')
+  const resumeFile = element<HTMLInputElement>('resume-file')
+  const saved = readWatchBookmark()
   const error = element('create-error')
+  const uploadProgress = element<HTMLProgressElement>('resume-upload-progress')
+  const uploadPanel = element('resume-upload')
+  let upload: AbortController | undefined
   watchAppUpdates(() => !create.disabled)
-  create.addEventListener('click', async () => {
+  if (saved) {
+    element('resume-title').textContent = saved.title
+    element('resume-time').textContent = formatTime(saved.position)
+    if (saved.kind === 'file') resume.title = 'Выбрать тот же файл и продолжить просмотр'
+    element('home-resume').hidden = false
+  }
+
+  async function createRoom(bookmark?: WatchBookmark, file?: File) {
+    if (create.disabled) return
     create.disabled = true
+    resume.disabled = true
     error.hidden = true
+    let roomId: string | undefined
     try {
       await post('/api/session')
-      const room = await post<{ id: string }>('/api/rooms')
+      const selection = bookmark?.kind === 'link'
+        ? { resume: { url: bookmark.url, position: bookmark.position } } : undefined
+      const room = await post<{ id: string }>('/api/rooms', selection)
+      roomId = room.id
+      if (file) {
+        upload = new AbortController()
+        uploadProgress.value = 0
+        uploadPanel.hidden = false
+        const { uploadVideo } = await import('./upload.js')
+        await uploadVideo(`/api/rooms/${room.id}`, file, upload.signal, (fraction) => {
+          uploadProgress.value = Math.floor(fraction * 100)
+        }, bookmark?.position)
+      }
       location.assign(`/r/${room.id}`)
     } catch (failure) {
-      error.textContent = messageOf(failure)
+      if (roomId) void post(`/api/rooms/${roomId}/close`).catch(() => {})
+      error.textContent = upload?.signal.aborted ? 'Загрузка отменена.'
+        : failure instanceof Error && failure.name === 'UploadError' ? failure.message : messageOf(failure)
       error.hidden = false
       create.disabled = false
+      resume.disabled = false
+    } finally {
+      upload = undefined
+      uploadPanel.hidden = true
     }
+  }
+
+  create.addEventListener('click', () => void createRoom())
+  resume.addEventListener('click', () => {
+    if (saved?.kind === 'file') resumeFile.click()
+    else if (saved) void createRoom(saved)
   })
+  resumeFile.addEventListener('change', () => {
+    const file = resumeFile.files?.[0]
+    resumeFile.value = ''
+    if (!file || saved?.kind !== 'file') return
+    if (uploadedVideoTitle(file.name) !== saved.title || (saved.size !== undefined && file.size !== saved.size)) {
+      error.textContent = 'Выберите тот же файл, который смотрели в прошлый раз.'
+      error.hidden = false
+      return
+    }
+    void createRoom(saved, file)
+  })
+  element('cancel-resume-upload').addEventListener('click', () => upload?.abort())
+  window.addEventListener('pagehide', () => upload?.abort())
 }
 
 function showRoomError(detail: string) {
@@ -160,16 +228,19 @@ function updateSeekFill(slider: HTMLInputElement) {
   slider.style.setProperty('--seek-fill', `${fill}%`)
 }
 
-function memberStatus(online: boolean, ready: boolean, fallback: string) {
-  if (!online) return fallback
-  return ready ? 'Готов к просмотру' : 'Подключён · загружает видео'
+function memberStatus(member: Presence[Role], fallback: string) {
+  if (!member.online) return fallback
+  if (member.ready) return 'Готов к просмотру'
+  if (member.issue === 'ad') return 'Смотрит рекламу'
+  if (member.issue === 'loading') return 'Загружает видео'
+  return 'Подключён'
 }
 
 function renderPresence(presence: Presence, role: Role) {
   const labels = {
     'member-count': `${Number(presence.host.online) + Number(presence.guest.online)} / 2`,
-    'host-status': memberStatus(presence.host.online, presence.host.ready, 'Переподключается'),
-    'guest-status': memberStatus(presence.guest.online, presence.guest.ready, presence.guestJoined ? 'Переподключается' : 'Ожидаем вход'),
+    'host-status': memberStatus(presence.host, 'Переподключается'),
+    'guest-status': memberStatus(presence.guest, presence.guestJoined ? 'Переподключается' : 'Ожидаем вход'),
   }
   for (const [id, label] of Object.entries(labels)) {
     const status = element(id)
@@ -202,6 +273,7 @@ function renderRoom(roomId: string, role: Role) {
               <div class="room-menu-clip">
                 <div class="room-menu-list" role="group" aria-label="Действия комнаты">
                   ${host ? `<button id="replace-guest" type="button" aria-label="Сменить гостя" title="Сменить гостя" hidden><span class="room-menu-icon" aria-hidden="true">⇄</span><span class="room-menu-label">Сменить гостя</span></button>
+                  <button id="transfer-control" type="button" aria-label="Передать управление" title="Передать управление" hidden><span class="room-menu-icon" aria-hidden="true">⏯︎</span><span class="room-menu-label">Передать управление</span></button>
                   <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
                   <a href="/privacy" target="_blank" rel="noopener" aria-label="Конфиденциальность" title="Конфиденциальность"><span class="room-menu-icon" aria-hidden="true">ⓘ</span><span class="room-menu-label">Конфиденциальность</span></a>
                   <button id="theme-toggle" type="button" aria-label="Сменить тему" title="Сменить тему" aria-expanded="false" aria-controls="theme-picker"><span class="theme-icon" aria-hidden="true"></span></button>
@@ -225,10 +297,10 @@ function renderRoom(roomId: string, role: Role) {
           <h2 class="sr-only" id="media-title">Тестовое видео</h2>
           <div class="player-stage" id="player-stage"><span class="player-placeholder">Загружаем видео…</span></div>
           <div class="controls">
-            ${host ? `<button class="transport-button" id="transport" type="button" aria-label="Воспроизвести" title="Воспроизвести" disabled><span class="play-icon" aria-hidden="true"></span></button>
-              <input id="seek" aria-label="Перемотка" class="seek" type="range" min="0" max="${DEMO_DURATION}" value="0" step="0.1" disabled />`
-              : `<div class="guest-transport"><span class="play-icon" id="guest-transport-icon" aria-hidden="true"></span><span class="sr-only" id="guest-transport-state">На паузе</span></div>
-              <progress id="progress" class="progress" value="0" max="${DEMO_DURATION}" aria-label="Позиция видео"></progress>`}
+            <button class="transport-button" id="transport" type="button" aria-label="Воспроизвести" title="Воспроизвести" ${host ? '' : 'hidden'} disabled><span class="play-icon" aria-hidden="true"></span></button>
+            <input id="seek" aria-label="Перемотка" class="seek" type="range" min="0" max="${DEMO_DURATION}" value="0" step="0.1" ${host ? '' : 'hidden'} disabled />
+            <div class="guest-transport" id="passive-transport" ${host ? 'hidden' : ''}><span class="play-icon" id="guest-transport-icon" aria-hidden="true"></span><span class="sr-only" id="guest-transport-state">На паузе</span></div>
+            <progress id="progress" class="progress" value="0" max="${DEMO_DURATION}" aria-label="Позиция видео" ${host ? 'hidden' : ''}></progress>
             <div class="control-tray"><span class="time"><span id="position">00:00</span><span class="time-total" id="duration"> / 01:00</span></span><button class="control-button sound-button" id="sound" type="button" aria-label="Включить звук" title="Включить звук" hidden><span class="speaker-icon" aria-hidden="true"></span></button></div>
           </div>
           <div class="connection-badge" id="connection" role="status"><span class="status-dot" aria-hidden="true"></span><span id="connection-text">Подключаемся</span></div>
@@ -241,8 +313,15 @@ function renderRoom(roomId: string, role: Role) {
         </div>
         <section class="chat-panel" id="chat-panel" aria-labelledby="chat-title">
           <div class="chat-heading">
-            <h2 id="chat-title">Чат</h2>
-            <div class="chat-presence" role="status"><span class="status-dot" aria-hidden="true"></span><span id="host-status" ${host ? 'class="sr-only"' : ''}>Подключаемся</span><span id="guest-status" ${host ? '' : 'class="sr-only"'}>Ожидаем вход</span><span id="member-count" class="sr-only">0 / 2</span></div>
+            <div class="chat-identity">
+              <h2 id="chat-title">Чат</h2>
+              <span id="playback-owner" class="chat-watch-state" role="status" hidden></span>
+            </div>
+            <div class="chat-watch">
+              <div class="chat-presence" role="status"><span class="status-dot" aria-hidden="true"></span><span id="host-status" ${host ? 'class="sr-only"' : ''}>Подключаемся</span><span id="guest-status" ${host ? '' : 'class="sr-only"'}>Ожидаем вход</span><span id="member-count" class="sr-only">0 / 2</span></div>
+              <button class="wait-button" id="wait-for-peer" type="button" hidden>Подождать</button>
+              <span id="watch-wait-state" class="chat-watch-state" role="status" hidden></span>
+            </div>
           </div>
           <div class="chat-history">
             <div class="chat-thread">
@@ -272,9 +351,16 @@ function renderRoom(roomId: string, role: Role) {
     </div>`
 
   const stage = element('player-stage')
-  const transport = host ? element<HTMLButtonElement>('transport') : null
-  const seek = host ? element<HTMLInputElement>('seek') : null
-  const progress = host ? null : element<HTMLProgressElement>('progress')
+  const transport = element<HTMLButtonElement>('transport')
+  const seek = element<HTMLInputElement>('seek')
+  const progress = element<HTMLProgressElement>('progress')
+  const passive = element('passive-transport')
+  const wait = element<HTMLButtonElement>('wait-for-peer')
+  const waitingStatus = element('watch-wait-state')
+  const controlStatus = element('playback-owner')
+  const transfer = host ? element<HTMLButtonElement>('transfer-control') : null
+  const peerRole = otherRole(role)
+  const rememberPosition = host ? trackWatchBookmark() : undefined
   const connection = element('connection')
   const connectionText = element('connection-text')
   const position = element('position')
@@ -294,7 +380,35 @@ function renderRoom(roomId: string, role: Role) {
   }
   let view: PlayerView
   let dragging = false
+  let presence: Presence | undefined
+  let presenceAt = 0
   let actionForMessage: (() => void) | undefined
+
+  function renderViewingActions() {
+    const connected = view.connection === 'connected'
+    const ownsControls = view.controller === role
+    const peer = presence?.[peerRole]
+    controlStatus.hidden = !connected || !presence?.guestJoined
+    const owner = ownsControls ? 'Управляешь ты' : host ? 'Управляет гость' : 'Управляет ведущий'
+    if (controlStatus.textContent !== owner) controlStatus.textContent = owner
+
+    wait.hidden = !connected || !view.playing || view.preparing || Boolean(view.waitingFor)
+      || !presence?.[role].ready || !peer?.online || !shouldWaitForIssue(peer.issue, (peer.issueFor ?? 0) + performance.now() - presenceAt)
+    waitingStatus.hidden = !connected || !view.waitingFor
+    const waitLabel = view.canContinue ? 'Можно продолжать' : 'Общий просмотр на паузе'
+    if (waitingStatus.textContent !== waitLabel) waitingStatus.textContent = waitLabel
+
+    if (transfer) {
+      transfer.hidden = !presence?.guest.online && view.controller !== 'guest'
+      transfer.disabled = !connected
+      const label = view.controller === 'guest' ? 'Вернуть управление' : 'Передать управление'
+      if (transfer.title !== label) {
+        transfer.title = label
+        transfer.setAttribute('aria-label', label)
+        transfer.querySelector('.room-menu-label')!.textContent = label
+      }
+    }
+  }
 
   function renderView(next: PlayerView) {
     view = next
@@ -304,32 +418,31 @@ function renderRoom(roomId: string, role: Role) {
     connection.hidden = view.connection === 'connected' || view.connection === 'closed' || view.connection === 'removed' || view.connection === 'replaced' || view.connection === 'reconnecting'
     chat.setConnection(view.connection)
     stage.setAttribute('aria-busy', String(view.preparing || view.buffering))
+    rememberPosition?.(view)
+    renderViewingActions()
 
+    const ownsControls = view.controller === role
+    transport.hidden = seek.hidden = !ownsControls
+    progress.hidden = passive.hidden = ownsControls
+    if (!ownsControls) dragging = false
     if (!dragging) {
       position.textContent = formatTime(view.position)
-      if (seek) {
-        seek.max = String(view.duration ?? 1)
-        seek.value = String(view.position)
-        updateSeekFill(seek)
-      }
+      seek.max = String(view.duration ?? 1)
+      seek.value = String(view.position)
+      updateSeekFill(seek)
     }
     totalTime.textContent = view.duration === null ? '' : ` / ${formatTime(view.duration)}`
-    if (progress) {
-      progress.max = view.duration ?? Math.max(1, view.position)
-      progress.value = view.position
-    }
-    if (transport && seek) {
-      const enabled = (view.connection === 'connected' && view.ready) || (view.connection === 'connected' && view.playing && !view.error)
-      transport.disabled = !enabled
-      seek.disabled = !enabled || view.duration === null
-      const playLabel = view.playing ? 'Пауза' : 'Воспроизвести'
-      transport.setAttribute('aria-label', playLabel)
-      transport.title = playLabel
-      transport.classList.toggle('playing', view.playing)
-    } else {
-      element('guest-transport-state').textContent = view.actualPlaying ? 'Идёт просмотр' : 'На паузе'
-      element('guest-transport-icon').classList.toggle('paused-icon', !view.actualPlaying)
-    }
+    progress.max = view.duration ?? Math.max(1, view.position)
+    progress.value = view.position
+    const enabled = ownsControls && view.connection === 'connected' && (view.ready || (view.playing && !view.error))
+    transport.disabled = !enabled || (!view.playing && !view.canContinue)
+    seek.disabled = !enabled || view.duration === null
+    const playLabel = view.playing ? 'Пауза' : view.waitingFor ? 'Продолжить' : 'Воспроизвести'
+    transport.setAttribute('aria-label', playLabel)
+    transport.title = playLabel
+    transport.classList.toggle('playing', view.playing)
+    element('guest-transport-state').textContent = view.actualPlaying ? 'Идёт просмотр' : 'На паузе'
+    element('guest-transport-icon').classList.toggle('paused-icon', !view.actualPlaying)
     if (mediaTitle.textContent !== view.media.title) mediaTitle.textContent = view.media.title
     const demo = view.media.provider === 'demo'
     const terminal = view.connection === 'closed' || view.connection === 'removed'
@@ -397,10 +510,12 @@ function renderRoom(roomId: string, role: Role) {
     playerAction.hidden = !actionForMessage
   }
 
-  const player = new RoomPlayer(stage, roomId, role, renderView, (presence) => {
-    renderPresence(presence, role)
-    chat.setPeerName(!host || presence.guestJoined ? presence.guestEpoch : null)
-    chat.setPeerTyping((host ? presence.guest : presence.host).typingFor ?? 0, presence.guestEpoch)
+  const player = new RoomPlayer(stage, roomId, role, renderView, (members) => {
+    presence = members
+    presenceAt = performance.now()
+    renderPresence(members, role)
+    chat.setPeerName(!host || members.guestJoined ? members.guestEpoch : null)
+    chat.setPeerTyping(members[peerRole].typingFor ?? 0, members.guestEpoch)
   }, media.setSuggestion, media.setQueue, chat.receive)
   const screen = element('room-screen')
   bindMediaVisibility(screen, media.closeQueue)
@@ -423,19 +538,21 @@ function renderRoom(roomId: string, role: Role) {
   playerAction.addEventListener('click', () => actionForMessage?.())
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
   sound.addEventListener('click', () => player.toggleSound())
-  if (transport && seek) {
-    transport.addEventListener('click', () => player.control(view.playing ? 'pause' : 'play'))
-    seek.addEventListener('pointerdown', () => { dragging = true })
-    for (const event of ['pointerup', 'pointercancel', 'blur']) {
-      seek.addEventListener(event, () => { dragging = false })
-    }
-    seek.addEventListener('input', () => {
-      position.textContent = formatTime(seek.valueAsNumber)
-      updateSeekFill(seek)
-    })
-    seek.addEventListener('change', () => player.control('seek', seek.valueAsNumber))
-    bindInvite(roomId, dismissRoomMenu)
+  wait.addEventListener('click', () => player.waitForPeer())
+  transfer?.addEventListener('click', () => {
+    if (presence && player.transferControl(otherRole(view.controller), presence.guestEpoch)) dismissRoomMenu()
+  })
+  transport.addEventListener('click', () => player.control(view.playing ? 'pause' : 'play'))
+  seek.addEventListener('pointerdown', () => { dragging = true })
+  for (const event of ['pointerup', 'pointercancel', 'blur']) {
+    seek.addEventListener(event, () => { dragging = false })
   }
+  seek.addEventListener('input', () => {
+    position.textContent = formatTime(seek.valueAsNumber)
+    updateSeekFill(seek)
+  })
+  seek.addEventListener('change', () => player.control('seek', seek.valueAsNumber))
+  if (host) bindInvite(roomId, dismissRoomMenu)
 }
 
 function bindRoomMenu(menu: HTMLElement) {

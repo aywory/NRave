@@ -1,13 +1,14 @@
 import { CHAT_HISTORY, CHAT_LIMIT, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt } from '../shared/chat.js'
-import { clampPosition, DEMO_MEDIA, positionAt } from '../shared/playback.js'
+import { clampPosition, DEMO_MEDIA, otherRole, positionAt, shouldWaitForIssue } from '../shared/playback.js'
 
 export const ROOM_LIFETIME = 24 * 60 * 60 * 1000
 export const INVITE_LIFETIME = 30 * 60 * 1000
-export const HOST_GRACE = 10_000
+export const CONTROLLER_GRACE = 10_000
 const START_TIMEOUT = 14_000
 const RUTUBE_START_TIMEOUT = 60_000
 export const COOKIE_NAME = 'nrave_session'
 export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|replace-guest|close|source|suggestion|queue|socket)$/
+const DEFAULT_CONTROL = { role: 'host', version: 0 }
 
 export function sessionCookie(cookies = '') {
   return cookies.match(/(?:^|;\s*)nrave_session=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1] ?? null
@@ -24,7 +25,8 @@ export function newRoom(id, host, now, wallTime = now) {
     id, host, guest: null, invite: null, expiresAt: wallTime + ROOM_LIFETIME,
     media: DEMO_MEDIA, mediaVersion: 0, sourceRequest: 0, suggestion: null, videoQueue: [], queueRevision: 0,
     upload: null, file: null,
-    chat: emptyChat(0), start: null, startError: null, startSequence: 0,
+    chat: emptyChat(0), start: null, startError: null, startSequence: 0, waitingFor: null,
+    control: { ...DEFAULT_CONTROL },
     active: { revision: 0, playing: false, position: 0, effectiveAt: now, action: 'pause' },
     pending: [], peers: { host: null, guest: null },
   }
@@ -36,7 +38,10 @@ function typingTimeLeft(peer, epoch, now) {
 
 export function presence(room, now = Date.now()) {
   const epoch = room.chat.epoch
-  const member = (peer) => ({ online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now) })
+  const member = (peer) => ({
+    online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
+    issue: peer?.issue ?? null, issueFor: peer?.issue ? Math.max(0, now - peer.issueSince) : 0,
+  })
   return {
     type: 'presence',
     host: member(room.peers.host),
@@ -54,8 +59,48 @@ export function playbackSnapshot(room, now) {
     type: 'timeline', media: room.media, mediaVersion: room.mediaVersion,
     active: room.active, pending: room.pending,
     start: room.start && { id: room.start.id, position: room.start.position },
-    startError: room.startError,
+    startError: room.startError, control: room.control ?? DEFAULT_CONTROL, waitingFor: room.waitingFor ?? null,
   }
+}
+
+export function controlsPlayback(room, role, version = 0) {
+  const control = room.control ?? DEFAULT_CONTROL
+  return role === control.role && version === control.version
+}
+
+export function setPlaybackController(room, role, version, guestEpoch) {
+  const current = room.control ?? DEFAULT_CONTROL
+  if (version !== current.version || role === current.role || (role !== 'host' && role !== 'guest')) return false
+  if (role === 'guest' && (!room.peers.guest || guestEpoch !== room.chat.epoch)) return false
+  room.control = { role, version: current.version + 1 }
+  return true
+}
+
+export function updatePlayerReadiness(peer, { ready, issue }, now) {
+  if (typeof ready !== 'boolean') return false
+  const nextIssue = !ready && (issue === 'ad' || issue === 'loading') ? issue : null
+  if (peer.ready === ready && (peer.issue ?? null) === nextIssue) return false
+  if (peer.issue !== nextIssue) peer.issueSince = now
+  peer.issue = nextIssue
+  peer.ready = ready
+  return true
+}
+
+export function waitForPeer(room, role, now, lead, wallTime = now) {
+  if (room.waitingFor || room.start || !room.peers[role]?.ready) return false
+  const other = otherRole(role)
+  const peer = room.peers[other]
+  if (!peer || !shouldWaitForIssue(peer.issue, wallTime - peer.issueSince)) return false
+  playbackSnapshot(room, now)
+  const latest = room.pending.at(-1) ?? room.active
+  if (!latest.playing || positionAt(latest, Math.max(now, latest.effectiveAt), room.media.duration) >= (room.media.duration ?? Infinity)) return false
+  room.waitingFor = other
+  stagePlayback(room, 'pause', undefined, undefined, now, lead)
+  return true
+}
+
+export function canStartPlayback(room) {
+  return !room.start && (!room.waitingFor || Boolean(room.peers.host?.ready && room.peers.guest?.ready))
 }
 
 export function clearStart(room, error = null) {
@@ -74,7 +119,10 @@ export function stagePlayback(room, action, requestedPosition, observedRevision,
   const playing = action === 'seek' ? wasPlaying : action === 'play'
   const useObservedPosition = Number.isFinite(requestedPosition) && observedRevision === previous.revision
   let position = action === 'seek' || useObservedPosition ? clampPosition(requestedPosition, duration) : previousPosition
-  if (action === 'play' && duration !== null && position >= duration) position = 0
+  if (action === 'play') {
+    room.waitingFor = null
+    if (duration !== null && position >= duration) position = 0
+  }
 
   room.pending.push({ revision: previous.revision + 1, playing, position, effectiveAt, action })
 }
@@ -87,6 +135,7 @@ export function prepareStart(room, position, observedRevision, now) {
   const projected = positionAt(state, now, duration)
   if (state.playing && (duration === null || projected < duration)) return null
   const wanted = Number.isFinite(position) && state.revision === observedRevision ? clampPosition(position, duration) : projected
+  room.waitingFor = null
   room.startError = null
   room.start = {
     id: ++room.startSequence,
@@ -108,13 +157,14 @@ export const START_ERROR = 'Один из плееров ещё загружае
 
 export function changeSource(room, { media, position }, now) {
   clearStart(room)
+  room.waitingFor = null
   const revision = (room.pending.at(-1) ?? room.active).revision + 1
   room.mediaVersion += 1
   room.media = media
   room.pending = []
   room.active = { revision, playing: false, position: clampPosition(position, media.duration), effectiveAt: now, action: 'pause' }
   for (const peer of Object.values(room.peers)) {
-    if (peer) peer.ready = false
+    if (peer) updatePlayerReadiness(peer, { ready: false }, now)
   }
 }
 

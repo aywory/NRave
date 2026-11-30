@@ -61,14 +61,14 @@ function sendPart(path: string, bytes: Blob, signal: AbortSignal, progress: (loa
   })
 }
 
-export async function uploadVideo(endpoint: string, file: File, signal: AbortSignal, progress: (value: number) => void) {
+export async function uploadVideo(endpoint: string, file: File, signal: AbortSignal, progress: (value: number) => void, position = 0) {
   if (!videoFileType(file.name)) throw new UploadError('Выберите видео в формате MP4 или WebM.')
   if (file.size < 1 || file.size > MAX_UPLOAD_BYTES) throw new UploadError('Выберите непустой файл до ' + UPLOAD_LIMIT_MIB + ' МиБ.')
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
   const uploads = endpoint + '/uploads'
   const path = uploads + '/' + id
   try {
-    await retryTransfer(() => uploadPost(uploads, { id, name: file.name, size: file.size }, signal), signal)
+    await retryTransfer(() => uploadPost(uploads, { id, name: file.name, size: file.size, position }, signal), signal)
     const parts: UploadedPart[] = []
     for (let offset = 0; offset < file.size; offset += UPLOAD_PART_BYTES) {
       const bytes = file.slice(offset, offset + UPLOAD_PART_BYTES)
