@@ -40,7 +40,6 @@ export function mediaToolbarMarkup(host: boolean) {
       </div>
       <section id="room-queue" class="video-queue" aria-labelledby="queue-title" hidden>
         <div class="queue-heading"><h2 id="queue-title">Очередь</h2>${host ? '<button id="queue-skip" class="button secondary queue-skip" type="button" aria-label="Пропустить текущее видео" title="Включить следующее видео" disabled>Пропустить <span aria-hidden="true">⏭</span></button>' : ''}</div>
-        ${host ? '<form id="queue-form" class="queue-form"><label for="queue-url" class="sr-only">Ссылка для очереди</label><input id="queue-url" type="url" inputmode="url" maxlength="2048" placeholder="Ссылка для очереди" autocomplete="off" required /><button id="queue-add" class="button primary" type="submit" aria-label="Добавить видео в очередь">Добавить</button></form>' : ''}
         ${host ? '<div id="source-suggestion" class="source-suggestion" hidden><div><strong>Гость предложил видео</strong><span id="suggestion-title"></span></div><div class="suggestion-actions"><button id="open-suggestion" class="button secondary" type="button">Открыть</button><button id="queue-suggestion" class="button secondary" type="button">В очередь</button><button id="dismiss-suggestion" class="text-button" type="button">Отклонить</button></div></div>' : ''}
         <p id="queue-empty" class="queue-empty">Очередь пуста</p>
         <ol id="queue-items" class="queue-items" aria-label="Видео в очереди"></ol>
@@ -69,9 +68,6 @@ export function bindRoomMedia(
   const items = element<HTMLOListElement>('queue-items')
   const empty = element('queue-empty')
   const inlineAdd = host ? element<HTMLButtonElement>('media-queue-add') : null
-  const queueForm = host ? element<HTMLFormElement>('queue-form') : null
-  const queueUrl = host ? element<HTMLInputElement>('queue-url') : null
-  const queueAdd = host ? element<HTMLButtonElement>('queue-add') : null
   const skip = host ? element<HTMLButtonElement>('queue-skip') : null
   const choose = host ? element<HTMLButtonElement>('choose-file') : null
   const endpoint = `/api/rooms/${roomId}`
@@ -93,7 +89,6 @@ export function bindRoomMedia(
       inlineAdd.hidden = !selection
       inlineAdd.disabled = disabled || full
     }
-    if (queueAdd) queueAdd.disabled = disabled || full
     if (skip) skip.disabled = disabled || !queue.items.length
   }
 
@@ -129,19 +124,19 @@ export function bindRoomMedia(
 
   async function change(
     operation: 'source' | 'suggestion' | 'queue', body: object,
-    { consume, close = false, success = '' }: { consume?: HTMLInputElement; close?: boolean; success?: string } = {},
+    { consume = false, close = false, success = '' } = {},
   ) {
     if (pending || closed) return
-    const draft = consume?.value
+    const draft = url.value
     pending = true
     updateControls()
     showFeedback(operation === 'queue' && !('url' in body) ? 'Обновляем очередь…' : 'Проверяем ссылку…')
     try {
       await request(`${endpoint}/${operation}`, body)
       if (closed) return
-      if (consume && consume.value === draft) {
-        consume.value = ''
-        if (consume === url) updateDraft()
+      if (consume && url.value === draft) {
+        url.value = ''
+        updateDraft()
       }
       if (close) {
         if (drawer.contains(document.activeElement)) toggle.focus({ preventScroll: true })
@@ -157,16 +152,16 @@ export function bindRoomMedia(
     }
   }
 
-  function submitLink(field: HTMLInputElement, operation: 'source' | 'suggestion' | 'queue') {
+  function submitLink(operation: 'source' | 'suggestion' | 'queue') {
     if (pending || closed) return
-    try { parseMediaLink(field.value) } catch (error) {
+    try { parseMediaLink(url.value) } catch (error) {
       showFeedback(error instanceof MediaError ? error.message : messageOf(error), true)
       return
     }
-    const body = { url: field.value }
-    if (operation === 'queue') void change(operation, { ...body, action: 'add' }, { consume: field, success: 'Добавлено в очередь.' })
-    else if (operation === 'source') void change(operation, body, { consume: field, close: true })
-    else void change(operation, body, { consume: field, success: 'Предложение отправлено.' })
+    const body = { url: url.value }
+    if (operation === 'queue') void change(operation, { ...body, action: 'add' }, { consume: true, success: 'Добавлено в очередь.' })
+    else if (operation === 'source') void change(operation, body, { consume: true, close: true })
+    else void change(operation, body, { consume: true, success: 'Предложение отправлено.' })
   }
 
   toggle.addEventListener('click', () => setQueueOpen(Boolean(drawer.hidden)))
@@ -188,16 +183,9 @@ export function bindRoomMedia(
   })
   form.addEventListener('submit', (event) => {
     event.preventDefault()
-    submitLink(url, host ? 'source' : 'suggestion')
+    submitLink(host ? 'source' : 'suggestion')
   })
-  inlineAdd?.addEventListener('click', () => submitLink(url, 'queue'))
-  queueForm?.addEventListener('submit', (event) => {
-    event.preventDefault()
-    if (queueUrl) submitLink(queueUrl, 'queue')
-  })
-  queueUrl?.addEventListener('input', () => {
-    if (!pending && !notice.hidden) showFeedback('')
-  })
+  inlineAdd?.addEventListener('click', () => submitLink('queue'))
   skip?.addEventListener('click', () => {
     const next = queue.items[0]
     if (next) void change('queue', { action: 'play', id: next.id })
@@ -257,7 +245,7 @@ export function bindRoomMedia(
 
   return {
     hasDraft() {
-      return pending || !drawer.hidden || Boolean(url.value || queueUrl?.value)
+      return pending || !drawer.hidden || Boolean(url.value)
     },
     closeQueue() {
       setQueueOpen(false)

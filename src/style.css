@@ -440,19 +440,6 @@ h1, h2, p, figure { margin: 0; }
 .queue-heading h2 { font-size: 1rem; }
 .queue-heading .button { min-height: 36px; padding: 5px 10px; font-size: .8125rem; }
 .queue-skip span { font-size: .9rem; }
-.queue-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-block-start: 8px; }
-.queue-form input {
-  min-width: 0;
-  min-height: 44px;
-  padding: 6px 10px;
-  border: 1px solid #a991ce61;
-  border-radius: 9px;
-  color: #f6edff;
-  background: #181322;
-  font-size: 1rem;
-}
-.queue-form input::placeholder { color: #b8aacd; }
-.queue-form .button { min-height: 44px; padding: 5px 10px; font-size: .8125rem; }
 .queue-empty { margin: 10px 0 2px; color: var(--muted); font-size: .875rem; }
 .queue-items { display: grid; gap: 5px; margin: 8px 0 0; padding: 0; list-style: none; }
 .queue-items:empty { margin: 0; }
@@ -646,6 +633,7 @@ h1, h2, p, figure { margin: 0; }
   line-height: 1.3;
 }
 .chat-form textarea::placeholder { color: #b4a8c4; }
+.chat-form textarea:focus { outline: none; border-color: #8e78ad; }
 .chat-emoji-toggle {
   display: grid;
   place-items: center;
