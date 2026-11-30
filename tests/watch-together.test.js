@@ -1229,6 +1229,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
       let startedAt = 0, playing = false, seeks = 0, muted = false
       let deferPlay = false, pendingPlay = false
       let staleNextSeek = false, ignoreNextSeek = false
+      let waitForSeek = false
       const time = () => position + (playing ? (performance.now() - startedAt) / 1000 : 0)
       const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
       const stamp = () => send('player:currentTime', { time: time(), duration, videoId })
@@ -1254,6 +1255,11 @@ test('RUTUBE запускается с таймкода, сохраняет си
         time,
         deferNextPlay: () => { deferPlay = true },
         ignoreSeek: () => { ignoreNextSeek = true },
+        stopUntilSeekIsRetried() {
+          position = time()
+          playing = false
+          waitForSeek = ignoreNextSeek = true
+        },
         buffer(start, end) {
           send('player:buffering', { range: [{ start, end }] })
         },
@@ -1262,12 +1268,14 @@ test('RUTUBE запускается с таймкода, сохраняет си
           position = time()
           playing = false
         },
-        seekFromPlayer(target) {
+        seekFromPlayer(target, reportsAdvert = false) {
+          if (reportsAdvert) change('advert')
           change('seeking')
-          change('seeked')
+          if (!reportsAdvert) change('seeked')
           position = target
           startedAt = performance.now()
           stamp()
+          if (reportsAdvert) change('seeked')
         },
         announceAd: () => change('advert'),
         startAd() {
@@ -1285,6 +1293,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
         if (source !== parent || sender !== origin) return
         const command = JSON.parse(data)
         if (command.type === 'player:play') {
+          if (waitForSeek) return
           if (deferPlay) pendingPlay = true
           else setPlaying(true)
         }
@@ -1299,6 +1308,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
             ignoreNextSeek = false
             return
           }
+          waitForSeek = false
           if (staleNextSeek) {
             staleNextSeek = false
             change('seeking')
@@ -1379,13 +1389,32 @@ test('RUTUBE запускается с таймкода, сохраняет си
 
   await play.click()
   await waitForSharedPlayback()
+  const beforeLongSeek = await Promise.all(frames.map((frame) => frame.evaluate(() => window.rutube.seeks)))
+  await seekTo(host, 519)
+  await Promise.all(frames.map((frame, index) => frame.waitForFunction(
+    (seeks) => window.rutube.time() >= 519 && window.rutube.time() < 522 && window.rutube.seeks > seeks,
+    beforeLongSeek[index], { timeout: 4000 })))
+  await guestFrame.evaluate(() => window.rutube.stopUntilSeekIsRetried())
+  await hostFrame.evaluate(() => {
+    window.rutube.buffer(1060, 1100)
+    window.rutube.seekFromPlayer(1060, true)
+  })
+  await guestFrame.waitForFunction(() => window.rutube.playing && window.rutube.time() >= 1060,
+    undefined, { timeout: 7500 }).catch(async (error) => {
+    const times = await Promise.all(frames.map((frame) => frame.evaluate(() => window.rutube.time())))
+    throw new Error(`Перемотка 08:39 → 17:40: ведущий ${times[0].toFixed(2)}, гость ${times[1].toFixed(2)}`, { cause: error })
+  })
+  const longSeekTimes = await Promise.all(frames.map((frame) => frame.evaluate(() => window.rutube.time())))
+  assert.ok(Math.abs(longSeekTimes[0] - longSeekTimes[1]) < MAX_GAP_SECONDS)
   await seekTo(host, 740)
   await guestFrame.waitForFunction(() => window.rutube.time() >= 740)
   await host.reload({ waitUntil: 'domcontentloaded' })
   hostFrame = frames[0] = await loadPlayerAt(host, 740, true)
   await waitForSharedPlayback()
-  await hostFrame.waitForFunction(() => window.rutube.playing && window.rutube.time() >= 740, undefined, { timeout: 4000 })
-  assert.ok(await guestFrame.evaluate(() => window.rutube.time()) >= 740, 'Событие загрузки ведущего не меняет позицию комнаты')
+  await hostFrame.waitForFunction(() => window.rutube.playing && window.rutube.time() >= 740 && window.rutube.time() < 748,
+    undefined, { timeout: 4000 })
+  assert.ok(await guestFrame.evaluate(() => window.rutube.time() >= 740 && window.rutube.time() < 748),
+    'Событие загрузки ведущего не меняет позицию комнаты')
   const seeksBeforeNative = await guestFrame.evaluate(() => window.rutube.seeks)
   await hostFrame.evaluate(() => window.rutube.seekFromPlayer(780))
   await guestFrame.waitForFunction((seeks) => window.rutube.time() >= 780 && window.rutube.seeks > seeks,
@@ -1398,8 +1427,9 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await guestFrame.waitForFunction(() => window.rutube.playing, undefined, { timeout: 5500 })
   await wait(1000)
   assert.equal(await guestFrame.evaluate(() => window.rutube.seeks), seeksBeforeStall, 'Догоняющая перемотка ждёт буфера')
-  await guestFrame.evaluate(() => window.rutube.buffer(780, 820))
   await guestFrame.waitForFunction((seeks) => window.rutube.seeks > seeks, seeksBeforeStall, { timeout: 3500 })
+  const recoveredTimes = await Promise.all(frames.map((frame) => frame.evaluate(() => window.rutube.time())))
+  assert.ok(Math.abs(recoveredTimes[0] - recoveredTimes[1]) < MAX_GAP_SECONDS, 'Просмотр догоняет после устаревания буфера')
 
   await host.getByRole('button', { name: 'Пауза', exact: true }).click()
   await Promise.all(frames.map((frame) => frame.waitForFunction(() => !window.rutube.playing)))

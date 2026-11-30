@@ -16,6 +16,7 @@ export type Reading = {
   needsActivation: boolean
   playPending?: boolean
   seekPending?: boolean
+  seekUnconfirmed?: boolean
   bufferedAhead?: number
   bufferedRanges?: BufferedRange[]
   rate?: number
@@ -468,6 +469,14 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     return seekRequest !== null && now - seekRequest.sentAt < (buffering ? 12_000 : 4000)
   }
 
+  function contentWasSeeked(time: number, receivedAt: number) {
+    if (!contentReady || reportedPosition === null || applyingSeek(receivedAt)) return false
+    const advance = time - reportedPosition
+    const elapsed = (receivedAt - reportedAt) / 1000
+    const forwardLimit = playback === 'playing' ? Math.max(0.65, elapsed * 2 + 0.35) : 0.65
+    return advance < -0.65 || advance > forwardLimit
+  }
+
   function startAdvert(state: 'pending' | 'playing') {
     if (state === 'pending' && advert) return
     position = currentPosition()
@@ -476,15 +485,18 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
   }
 
   function finishAdvert() {
-    if (!advert) return false
-    advert = null
+    if (!advert) return null
+    let event: 'resume' | 'seek' = 'resume'
     if (advertContentTime) {
+      // The advert announcement can be followed by the new content position and no actual ad.
+      if (advert === 'pending' && contentWasSeeked(advertContentTime.time, advertContentTime.receivedAt)) event = 'seek'
       reportedPosition = position = advertContentTime.time
       reportedAt = advertContentTime.receivedAt
     }
+    advert = null
     advertContentTime = null
     positionAt = performance.now()
-    return true
+    return event
   }
 
   function fail(detail: string) {
@@ -511,7 +523,8 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         lastAdvanceAt = now
         positionAt = now
         if (afterAdvert) send(desiredMute ? 'player:mute' : 'player:unMute')
-        if (afterAdvert && !nativePlay) report('resync')
+        if (afterAdvert === 'seek') report('seek', true)
+        else if (afterAdvert && !nativePlay) report('resync')
         else if (nativePlay) report('play', true)
         else report()
         return
@@ -520,7 +533,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       case 'paused': {
         if (advert === 'playing' || (advert === 'pending' && !advertContentTime)) return
         const afterAdvert = advert === 'finished'
-        finishAdvert()
+        const advertEvent = finishAdvert()
         const now = performance.now()
         const nativePause = playback === 'playing' && now - pauseRequestedAt > 1200 && !applyingSeek(now)
         position = currentPosition()
@@ -529,6 +542,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         buffering = false
         playback = 'paused'
         if (afterAdvert) report('resync')
+        else if (advertEvent === 'seek') report('seek', true)
         else if (nativePause) report('pause', true)
         else report()
         return
@@ -544,7 +558,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         if (advert === 'playing') return
         const afterAdvert = advert === 'finished'
         // RUTUBE can announce an ad during a seek, then resume the content without an adEnd event.
-        if (afterAdvert || advertContentTime || playback === 'playing') finishAdvert()
+        const advertEvent = finishAdvert()
         buffering = false
         positionAt = performance.now()
         if (seekRequest) {
@@ -552,6 +566,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
           followSeek()
         }
         if (afterAdvert) report('resync')
+        else if (advertEvent === 'seek') report('seek', true)
         else report()
         return
       }
@@ -612,8 +627,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         const elapsed = (receivedAt - reportedAt) / 1000
         const advance = reportedPosition === null ? 0 : time - reportedPosition
         const moving = advance >= 0.04 && advance <= Math.max(0.65, elapsed + 0.2)
-        const jump = advance < -0.65 || advance > (playback === 'playing' ? Math.max(0.65, elapsed * 2 + 0.35) : 0.65)
-        const roomSeek = applyingSeek(receivedAt)
+        const nativeSeek = contentWasSeeked(time, receivedAt)
         position = reportedPosition = time
         reportedAt = receivedAt
         positionAt = receivedAt
@@ -623,12 +637,16 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
           const resumed = playRequestedAt !== null && lastAdvanceAt >= playRequestedAt
           lastAdvanceAt = receivedAt
           buffering = false
+          // Some embeds stop reporting buffer ranges once playback resumes.
+          if (bufferedRanges && !bufferedRanges.some(({ start, end }) => time >= start - 0.4 && time <= end + 0.4)) {
+            bufferedRanges = undefined
+          }
           if (resumed) {
             changeState('playing')
             return
           }
         }
-        if (contentReady && !roomSeek && jump) {
+        if (nativeSeek) {
           report('seek', true)
           return
         }
@@ -697,6 +715,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         ready, seekable: ready && duration !== null, position: currentPosition(), reportedPosition, duration, mode,
         error: error ?? loadWarning, needsActivation: needsActivation(), playPending: playRequestedAt !== null,
         seekPending: Boolean(seekRequest && now - seekRequest.sentAt < 1600),
+        seekUnconfirmed: Boolean(seekRequest && (reportedPosition === null || Math.abs(reportedPosition - seekRequest.target) >= 0.65)),
         bufferedRanges,
       }
     },
@@ -710,6 +729,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       send('player:pause')
     },
     seek(time) {
+      playRequestedAt = null
       seekRequest = { target: time, sentAt: performance.now(), finished: false }
       send('player:setCurrentTime', { time })
     },
