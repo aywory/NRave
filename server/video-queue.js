@@ -2,7 +2,7 @@ import { positionAt } from '../shared/playback.js'
 import { VIDEO_QUEUE_LIMIT } from '../shared/video-queue.js'
 import { MediaError, selectMedia } from './media.js'
 import { detachRoomFiles } from './room-files.js'
-import { changeSource, playbackSnapshot, prepareStart, startWaitingFor } from './room-state.js'
+import { changeSource, playbackSnapshot, prepareStart, stagePlayback, startWaitingFor } from './room-state.js'
 
 export function videoQueueSnapshot(room) {
   return { revision: room.queueRevision ?? 0, items: room.videoQueue ?? [] }
@@ -24,17 +24,21 @@ function queueChanged(room) {
   room.queueRevision = (room.queueRevision ?? 0) + 1
 }
 
-function playQueuedVideo(room, index, now) {
+function playQueuedVideo(room, index, now, lead) {
   const files = detachRoomFiles(room)
   const [item] = room.videoQueue.splice(index, 1)
   queueChanged(room)
   changeSource(room, item, now)
-  prepareStart(room, room.active.position, room.active.revision, now)
-  if (!room.peers.guest) startWaitingFor(room, 'guest', false)
+  if (room.media.provider === 'rutube') {
+    stagePlayback(room, 'play', undefined, undefined, now, lead)
+  } else {
+    prepareStart(room, room.active.position, room.active.revision, now)
+    if (!room.peers.guest) startWaitingFor(room, 'guest', false)
+  }
   return { changed: true, sourceChanged: true, files }
 }
 
-export function applyVideoQueueAction(room, command, now) {
+export function applyVideoQueueAction(room, command, now, lead) {
   const items = room.videoQueue ??= []
   if (command.action === 'add') {
     if (items.length >= VIDEO_QUEUE_LIMIT) throw new MediaError(`В очереди помещается до ${VIDEO_QUEUE_LIMIT} видео.`, 409)
@@ -52,15 +56,15 @@ export function applyVideoQueueAction(room, command, now) {
     return { changed: true }
   }
   room.sourceRequest += 1
-  return playQueuedVideo(room, index, now)
+  return playQueuedVideo(room, index, now, lead)
 }
 
-export function advanceVideoQueue(room, observedRevision, now) {
+export function advanceVideoQueue(room, observedRevision, now, lead) {
   if (!room.videoQueue?.length || room.start || room.upload) return
   playbackSnapshot(room, now)
   const { duration } = room.media
   const state = room.active
   if (room.pending.length || state.revision !== observedRevision || !state.playing || duration === null
     || positionAt(state, now, duration) < duration - 1.25) return
-  return playQueuedVideo(room, 0, now)
+  return playQueuedVideo(room, 0, now, lead)
 }

@@ -1101,13 +1101,17 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
   await clearMediaEvents(contexts)
   await host.getByRole('button', { name: 'Воспроизвести' }).click()
   if (source.provider === 'rutube') {
-    await guest.waitForFunction(() => document.querySelector('#player-stage')?.getAttribute('aria-busy') === 'false'
-      && document.querySelector('#guest-transport-state')?.textContent === 'Идёт просмотр', undefined, { timeout: 70_000 })
-    // A muted preparation can start after a different preroll on each client. Measure the shared start after it.
-    await Promise.all(contexts.map((frame) => frame.evaluate(() => {
-      const lastPause = window.mediaEvents.findLastIndex((entry) => entry.name === 'pause')
-      window.mediaEvents.splice(0, lastPause + 1)
-    })))
+    await Promise.all(pages.map((page) => page.waitForFunction(() =>
+      document.querySelector('#player-stage')?.getAttribute('aria-busy') === 'false'
+        && document.querySelector('#guest-transport-state')?.textContent === 'Идёт просмотр', undefined, { timeout: 45_000 })))
+    await host.getByRole('button', { name: 'Включить звук', exact: true }).click()
+    await contexts[0].waitForFunction(() => {
+      const video = document.querySelector('video')
+      return video && !video.muted && video.volume > 0
+    }, undefined, { timeout: 4000 })
+    assert.equal(await contexts[1].locator('video').first().evaluate((video) => video.muted), true)
+    await host.getByRole('button', { name: 'Выключить звук', exact: true }).click()
+    await contexts[0].waitForFunction(() => document.querySelector('video')?.muted === true)
   }
   const playGap = await eventGap(contexts, 'playing', 0, source.provider === 'youtube' ? 'pause' : undefined)
   gaps.push(await sampleGap(contexts, { paused: false, samples: 12, selector }))
@@ -1200,7 +1204,7 @@ function sampleYoutubeMetadata(endpoint, options) {
   }] })
 }
 
-test('RUTUBE продолжает синхронизацию после рекламных событий', { timeout: 40_000 }, async (t) => {
+test('RUTUBE запускается с таймкода и продолжает синхронизацию после рекламы', { timeout: 45_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
   const [chrome, gecko] = await Promise.all([chromium.launch(), firefox.launch()])
@@ -1218,10 +1222,15 @@ test('RUTUBE продолжает синхронизацию после рекл
     body: `<!doctype html><script>
       const origin = ${JSON.stringify(app.origin)}
       const videoId = ${JSON.stringify(SAMPLE_RUTUBE_ID)}
-      let position = 0, startedAt = 0, playing = false, seeks = 0
+      const duration = 6166
+      const start = Number(new URL(location.href).searchParams.get('t'))
+      const roundsPausedSeek = ${page === guest}
+      let position = start + (roundsPausedSeek ? 0.48 : 0)
+      let startedAt = 0, playing = false, seeks = 0, muted = false
+      let deferPlay = false, pendingPlay = false
       const time = () => position + (playing ? (performance.now() - startedAt) / 1000 : 0)
       const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
-      const stamp = () => send('player:currentTime', { time: time(), duration: 60, videoId })
+      const stamp = () => send('player:currentTime', { time: time(), duration, videoId })
       const change = state => send('player:changeState', { state })
       const setPlaying = value => {
         position = time()
@@ -1233,11 +1242,14 @@ test('RUTUBE продолжает синхронизацию после рекл
       window.rutube = {
         finishLoading() {
           send('player:ready', { videoId })
-          send('player:durationChange', { duration: 60 })
+          stamp()
         },
         get playing() { return playing },
         get seeks() { return seeks },
+        get muted() { return muted },
+        get pendingPlay() { return pendingPlay },
         time,
+        deferNextPlay: () => { deferPlay = true },
         pause: () => setPlaying(false),
         announceAd: () => change('advert'),
         startAd() {
@@ -1254,10 +1266,19 @@ test('RUTUBE продолжает синхронизацию после рекл
       addEventListener('message', ({ source, origin: sender, data }) => {
         if (source !== parent || sender !== origin) return
         const command = JSON.parse(data)
-        if (command.type === 'player:play') setPlaying(true)
-        if (command.type === 'player:pause') setPlaying(false)
+        if (command.type === 'player:play') {
+          if (deferPlay) pendingPlay = true
+          else setPlaying(true)
+        }
+        if (command.type === 'player:pause') {
+          pendingPlay = deferPlay = false
+          setPlaying(false)
+        }
+        if (command.type === 'player:mute') muted = true
+        if (command.type === 'player:unMute') muted = false
         if (command.type === 'player:setCurrentTime') {
           position = command.data.time
+          if (roundsPausedSeek && !playing && position === start) position += 0.48
           startedAt = performance.now()
           if (playing) change('advert')
           change('seeking')
@@ -1268,25 +1289,55 @@ test('RUTUBE продолжает синхронизацию после рекл
     </script>`,
   }))))
   await openRoom(host, guest, app.origin, false)
-  await openSource(host, guest, { link: 'https://rutube.ru/video/' + SAMPLE_RUTUBE_ID + '/' })
+  await openSource(host, guest, { link: 'https://rutube.ru/video/' + SAMPLE_RUTUBE_ID + '/?t=708' })
   const warning = guest.getByText('Плеер RUTUBE пока не ответил.', { exact: false })
   await warning.waitFor({ state: 'visible', timeout: 12_000 })
-  const frames = await Promise.all(pages.map(async (page) => {
-    const frame = await (await page.locator('#player-stage iframe').elementHandle()).contentFrame()
-    await frame.waitForFunction(() => window.rutube)
-    await frame.evaluate(() => window.rutube.finishLoading())
-    await readyForSource(page, 'rutube')
-    return frame
-  }))
+  async function loadPlayersAt(time) {
+    return Promise.all(pages.map(async (page) => {
+      const iframe = await page.locator(`#player-stage iframe[src*="t=${time}"]`).elementHandle()
+      const frame = await iframe.contentFrame()
+      await frame.waitForFunction(() => window.rutube)
+      await frame.evaluate(() => window.rutube.finishLoading())
+      return frame
+    }))
+  }
+  const frames = await loadPlayersAt(708)
+  await Promise.all(pages.map((page) => readyForSource(page, 'rutube')))
   const [hostFrame, guestFrame] = frames
-  async function startPlayback() {
-    await host.getByRole('button', { name: 'Воспроизвести', exact: true }).click()
+  const play = host.getByRole('button', { name: 'Воспроизвести', exact: true })
+  async function waitForSharedPlayback() {
     await guest.waitForFunction(() => document.querySelector('#guest-transport-state')?.textContent === 'Идёт просмотр'
-      && document.querySelector('#player-stage')?.getAttribute('aria-busy') === 'false')
+      && document.querySelector('#player-stage')?.getAttribute('aria-busy') === 'false', undefined, { timeout: 4000 })
+      .catch(async (error) => {
+        const notice = await host.locator('#player-message-text').textContent()
+        throw new Error(notice || error.message, { cause: error })
+      })
   }
   const adNotice = guest.getByText('Идёт реклама. После неё плеер вернётся к общей позиции.')
 
-  await startPlayback()
+  await play.click()
+  await waitForSharedPlayback()
+  for (const frame of frames) {
+    await frame.waitForFunction(() => window.rutube.playing && window.rutube.time() >= 708, undefined, { timeout: 3000 })
+  }
+  const [hostTime, guestTime] = await Promise.all(frames.map((frame) => frame.evaluate(() => window.rutube.time())))
+  assert.ok(Math.abs(hostTime - guestTime) < MAX_GAP_SECONDS)
+  await host.getByRole('button', { name: 'Включить звук', exact: true }).click()
+  await hostFrame.waitForFunction(() => !window.rutube.muted)
+  assert.equal(await guestFrame.evaluate(() => window.rutube.muted), true)
+  await host.getByRole('button', { name: 'Выключить звук', exact: true }).click()
+  await hostFrame.waitForFunction(() => window.rutube.muted)
+  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await Promise.all(frames.map((frame) => frame.waitForFunction(() => !window.rutube.playing)))
+
+  await guestFrame.evaluate(() => window.rutube.deferNextPlay())
+  await play.click()
+  await guestFrame.waitForFunction(() => window.rutube.pendingPlay, undefined, { timeout: 3000 })
+  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await guestFrame.waitForFunction(() => !window.rutube.pendingPlay && !window.rutube.playing, undefined, { timeout: 3000 })
+
+  await play.click()
+  await waitForSharedPlayback()
   const seeks = await hostFrame.evaluate(() => window.rutube.seeks)
   await seekTo(host, 18)
   await hostFrame.waitForFunction((seeks) => window.rutube.seeks > seeks, seeks)
@@ -1295,7 +1346,8 @@ test('RUTUBE продолжает синхронизацию после рекл
     MAX_GAP_SECONDS, { timeout: 2000 })
   await adNotice.waitFor({ state: 'hidden' })
 
-  await startPlayback()
+  await play.click()
+  await waitForSharedPlayback()
   await guestFrame.evaluate(() => window.rutube.announceAd())
   await adNotice.waitFor({ state: 'visible' })
   await adNotice.waitFor({ state: 'hidden', timeout: 2500 })
@@ -1309,6 +1361,15 @@ test('RUTUBE продолжает синхронизацию после рекл
   await guestFrame.evaluate(() => window.rutube.finishAd())
   await guestFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 27, undefined, { timeout: 2000 })
   await adNotice.waitFor({ state: 'hidden' })
+
+  await host.getByLabel('Ссылка на видео', { exact: true }).fill('https://rutube.ru/video/' + SAMPLE_RUTUBE_ID + '/?t=45')
+  await host.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
+  await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  await host.getByRole('button', { name: 'Пропустить текущее видео', exact: true }).click()
+  const queuedFrames = await loadPlayersAt(45)
+  await waitForSharedPlayback()
+  await Promise.all(queuedFrames.map((frame) => frame.waitForFunction(
+    () => window.rutube.playing && window.rutube.time() >= 45, undefined, { timeout: 3000 })))
 })
 
 test('Ожидание загрузки и передача управления в двух браузерах', { timeout: 65_000 }, async (t) => {

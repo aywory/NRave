@@ -5,7 +5,6 @@ export const ROOM_LIFETIME = 24 * 60 * 60 * 1000
 export const INVITE_LIFETIME = 30 * 60 * 1000
 export const CONTROLLER_GRACE = 10_000
 const START_TIMEOUT = 14_000
-const RUTUBE_START_TIMEOUT = 60_000
 export const COOKIE_NAME = 'nrave_session'
 export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|replace-guest|close|source|suggestion|queue|socket)$/
 const DEFAULT_CONTROL = { role: 'host', version: 0 }
@@ -141,7 +140,7 @@ export function prepareStart(room, position, observedRevision, now) {
     id: ++room.startSequence,
     position: duration !== null && wanted >= duration ? 0 : wanted,
     waiting: ['host', 'guest'],
-    expiresAt: now + (room.media.provider === 'rutube' ? RUTUBE_START_TIMEOUT : START_TIMEOUT),
+    expiresAt: now + START_TIMEOUT,
   }
   return room.start
 }

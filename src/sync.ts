@@ -705,7 +705,7 @@ export class RoomPlayer {
         const canSeek = reading.seekable && (newCommand || reading.mode !== 'buffering')
         const resumeBeforePlaying = playing && nativeVideo && this.appliedRevision < 0 && reading.mode !== 'playing' && !gesture
         if (!needsSeek || canSeek) this.appliedRevision = state.revision
-        if (!playing && (reading.mode === 'playing' || reading.mode === 'buffering')) {
+        if (!playing && (reading.mode === 'playing' || reading.mode === 'buffering' || reading.playPending)) {
           this.expectPlayerEvents()
           player.pause()
         }

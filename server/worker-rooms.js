@@ -179,7 +179,7 @@ async function roomAction(request, env, id, operation, session) {
   const input = await readJson(request)
   if (operation === 'queue') {
     const command = await readVideoQueueAction(input, youtubeMetadataLookup(env.NRAVE_YOUTUBE_API_KEY))
-    const result = await updateRoom(db, id, (room, now) => applyVideoQueueAction(room, command, now))
+    const result = await updateRoom(db, id, (room, now) => applyVideoQueueAction(room, command, now, leadTime(room)))
     await discardRoomFiles(env.BUCKET, result?.files)
     return result ? json(200, { ok: true }) : json(404, ROOM_ENDED)
   }
@@ -356,7 +356,7 @@ async function openSocket(db, bucket, id, session) {
       }
       if (message.mediaVersion !== room.mediaVersion) return { changed: touch, response: playbackSnapshot(room, time) }
       const ownsPlayback = controlsPlayback(room, role, message.controlVersion)
-      if (message.type === 'ended' && ownsPlayback) return advanceVideoQueue(room, message.observedRevision, time) ?? { changed: touch }
+      if (message.type === 'ended' && ownsPlayback) return advanceVideoQueue(room, message.observedRevision, time, leadTime(room)) ?? { changed: touch }
       if (message.type === 'ready') {
         const changed = updatePlayerReadiness(peer, message, time)
         if (changed && Number.isFinite(message.rtt)) peer.rtt = Math.min(1500, Math.max(0, message.rtt))
@@ -379,7 +379,7 @@ async function openSocket(db, bucket, id, session) {
         }
         if (controls >= 12) return { changed: touch, response: playbackSnapshot(room, time) }
         if (action === 'play' && !canStartPlayback(room)) return { changed: touch }
-        const prepare = room.media.provider === 'youtube' || room.media.provider === 'rutube' || Boolean(room.file)
+        const prepare = room.media.provider === 'youtube' || Boolean(room.file)
         if (action === 'play' && prepare && room.peers[otherRole(role)]?.ready) prepareStart(room, position, observedRevision, time)
         else {
           clearStart(room)

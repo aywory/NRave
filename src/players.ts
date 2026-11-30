@@ -12,6 +12,7 @@ export type Reading = {
   mode: PlaybackMode
   error: string | null
   needsActivation: boolean
+  playPending?: boolean
   bufferedAhead?: number
   rate?: number
 }
@@ -464,15 +465,17 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         startAdvert('pending')
         break
       case 'playing': {
-        const activation = needsActivation()
-        const nativePlay = playback !== 'playing' && playRequestedAt === null
+        const now = performance.now()
+        const delayedStart = playRequestedAt !== null && now - playRequestedAt >= 750
+        const nativePlay = playback !== 'playing' && playRequestedAt === null && now - pauseRequestedAt > 1200
         const afterAdvert = finishAdvert()
         playRequestedAt = null
         pauseRequestedAt = -Infinity
         buffering = false
         playback = 'playing'
-        positionAt = performance.now()
-        if (activation || (afterAdvert && !nativePlay)) report('resync')
+        positionAt = now
+        if (afterAdvert) send(desiredMute ? 'player:mute' : 'player:unMute')
+        if (delayedStart || (afterAdvert && !nativePlay)) report('resync')
         else if (nativePlay) report('play', true)
         else report()
         return
@@ -547,7 +550,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         window.clearTimeout(timeout)
         loadWarning = null
         ready = true
-        if (desiredMute) send('player:mute')
+        send(desiredMute ? 'player:mute' : 'player:unMute')
         break
       case 'player:durationChange':
       case 'player:playOptionsLoaded':
@@ -618,7 +621,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       const mode = !ready ? 'loading' : advert ? 'ad' : buffering ? 'buffering' : playback
       return {
         ready, seekable: ready && duration !== null, position: currentPosition(), duration, mode,
-        error: error ?? loadWarning, needsActivation: needsActivation(),
+        error: error ?? loadWarning, needsActivation: needsActivation(), playPending: playRequestedAt !== null,
       }
     },
     play() {
@@ -626,8 +629,8 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       send('player:play')
     },
     pause() {
+      if (playback === 'playing' || playRequestedAt !== null) pauseRequestedAt = performance.now()
       playRequestedAt = null
-      if (playback === 'playing') pauseRequestedAt = performance.now()
       send('player:pause')
     },
     seek(time) {

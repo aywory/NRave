@@ -262,7 +262,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
       try {
         const command = await readVideoQueueAction(await readJson(request), lookupYoutube)
         if (getRoom(room.id) !== room) return sendJson(response, 404, { error: 'Комната закрыта.' })
-        result = applyVideoQueueAction(room, command, playbackTime())
+        result = applyVideoQueueAction(room, command, playbackTime(), playbackLead(room))
       } catch (error) {
         if (!(error instanceof MediaError)) throw error
         return sendJson(response, error.status, { error: error.message })
@@ -419,7 +419,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
       } else if (message.mediaVersion !== room.mediaVersion) {
         send(peer, playbackSnapshot(room))
       } else if (message.type === 'ended' && controlsPlayback(room, role, message.controlVersion)) {
-        const result = advanceVideoQueue(room, message.observedRevision, playbackTime())
+        const result = advanceVideoQueue(room, message.observedRevision, playbackTime(), playbackLead(room))
         if (result) {
           publishQueueChange(room, result)
           void discardRoomFiles(bucket, result.files)
@@ -451,7 +451,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
         peer.controlsInWindow += 1
         peer.newestCommand = id
         if (action === 'play' && !canStartPlayback(room)) return
-        const prepare = room.media.provider === 'youtube' || room.media.provider === 'rutube' || Boolean(room.file)
+        const prepare = room.media.provider === 'youtube' || Boolean(room.file)
         if (action === 'play' && prepare && room.peers[otherRole(role)]?.ready) {
           startTogether(room, position, message.observedRevision)
         } else {
