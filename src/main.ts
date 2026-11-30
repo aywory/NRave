@@ -7,7 +7,7 @@ import { RoomPlayer, type PlayerView, type Presence, type Role } from './sync.js
 import './style.css'
 
 const app = document.querySelector<HTMLDivElement>('#app')!
-const brand = `<a class="brand" href="/" aria-label="NRAVE, главная"><span class="brand-mark" aria-hidden="true"></span>NRAVE</a>`
+const brand = `<a class="brand" href="/" aria-label="NRAVE, главная"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">NRAVE</span></a>`
 
 class ApiError extends Error {}
 
@@ -129,7 +129,8 @@ function renderRoom(roomId: string, role: Role) {
       <div class="shell header-inner">${brand}
         ${mediaToolbarMarkup(host)}
         <div class="room-tools">
-          ${host ? '<button class="button secondary invite-button" id="invite-room" type="button" aria-label="Пригласить друга" title="Пригласить друга"><span class="invite-icon" aria-hidden="true">+</span><span class="invite-label">Пригласить<span class="invite-recipient"> друга</span></span></button>' : ''}
+          <button class="room-action-button media-visibility" id="media-visibility" type="button" aria-label="Свернуть панель видео" title="Свернуть панель видео" aria-controls="media-toolbar" aria-expanded="true"><span class="media-visibility-icon" aria-hidden="true"></span></button>
+          ${host ? '<button class="room-action-button" id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать ссылку и пригласить друга"><span class="copy-icon" aria-hidden="true"></span></button>' : ''}
           <div id="room-menu" class="room-menu" data-open="false">
             <button id="room-menu-toggle" class="room-menu-toggle" type="button" aria-label="Действия комнаты" title="Действия комнаты" aria-expanded="false" aria-controls="room-menu-panel"><span aria-hidden="true"></span></button>
             <div id="room-menu-panel" class="room-menu-panel" inert>
@@ -144,7 +145,7 @@ function renderRoom(roomId: string, role: Role) {
           </div>
         </div>
       </div>
-      ${host ? `<section id="invite-dialog" class="shell invite-panel" aria-labelledby="invite-title" hidden>
+      ${host ? `<p id="invite-status" class="invite-status" role="status" hidden></p><section id="invite-dialog" class="shell invite-panel" aria-labelledby="invite-title" hidden>
         <div class="dialog-header"><h2 id="invite-title">Приглашение</h2><button type="button" class="dialog-close" id="dismiss-invite" aria-label="Закрыть приглашение">×</button></div>
         <div class="invite-row"><label for="invite-url" class="sr-only">Ссылка-приглашение</label><input id="invite-url" class="invite-url" type="url" readonly /><button class="button primary" id="copy-invite" type="button">Скопировать ссылку</button></div>
         <p id="copy-feedback" role="status">Ссылка действует 30 минут.</p>
@@ -191,8 +192,10 @@ function renderRoom(roomId: string, role: Role) {
               <button id="cancel-reply" class="cancel-reply" type="button" aria-label="Отменить ответ" title="Отменить ответ"><span aria-hidden="true">×</span></button>
             </div>
             <label for="chat-input" class="sr-only">Сообщение</label><textarea id="chat-input" rows="1" maxlength="${CHAT_LIMIT}" enterkeyhint="send" placeholder="Сообщение"></textarea>
+            <button id="chat-emoji-toggle" class="chat-emoji-toggle" type="button" aria-label="Эмодзи" title="Добавить эмодзи" aria-controls="chat-emoji-picker" aria-expanded="false"><span class="emoji-icon" aria-hidden="true"></span></button>
             <button id="chat-send" class="button primary chat-send" type="submit" aria-label="Отправить" title="Отправить" disabled><span class="chat-send-icon" aria-hidden="true"></span></button>
           </form>
+          <div id="chat-emoji-picker" class="chat-emoji-picker" role="group" aria-label="Эмодзи для сообщения" hidden></div>
           <div id="chat-actions" class="chat-actions" role="group" aria-label="Действия с сообщением" hidden>
             <div id="chat-reaction-options" class="chat-reaction-options" role="group" aria-label="Реакции"></div>
             <button id="chat-reply-action" class="chat-reply-action" type="button"><span aria-hidden="true">↩</span> Ответить</button>
@@ -332,13 +335,14 @@ function renderRoom(roomId: string, role: Role) {
     chat.setPeerTyping((host ? presence.guest : presence.host).typingFor ?? 0, presence.guestEpoch)
   }, media.setSuggestion, media.setQueue, chat.receive)
   const screen = element('room-screen')
+  bindMediaVisibility(screen, media.closeQueue)
   fitMobileRoom(screen)
   const chatInput = element<HTMLTextAreaElement>('chat-input')
   const roomMenu = element('room-menu')
   const dismissRoomMenu = bindRoomMenu(roomMenu)
   watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
     && roomMenu.dataset.open !== 'true' && !media.hasDraft() && !chatInput.value && !screen.querySelector(
-      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #invite-dialog:not([hidden])',
+      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled',
     ))
   screen.addEventListener('click', (event) => {
     if (event.isTrusted && view.needsActivation && stage.hasAttribute('data-tap-to-play')) player.resumeFromGesture()
@@ -388,6 +392,27 @@ function bindRoomMenu(menu: HTMLElement) {
   })
 
   return () => setOpen(false)
+}
+
+function bindMediaVisibility(screen: HTMLElement, closeQueue: () => void) {
+  const toggle = element<HTMLButtonElement>('media-visibility')
+  const key = 'nrave-media-collapsed'
+
+  function setCollapsed(collapsed: boolean) {
+    screen.dataset.mediaCollapsed = String(collapsed)
+    toggle.setAttribute('aria-expanded', String(!collapsed))
+    const label = collapsed ? 'Показать панель видео' : 'Свернуть панель видео'
+    toggle.setAttribute('aria-label', label)
+    toggle.title = label
+  }
+
+  try { setCollapsed(localStorage.getItem(key) === '1') } catch { setCollapsed(false) }
+  toggle.addEventListener('click', () => {
+    const collapsed = screen.dataset.mediaCollapsed !== 'true'
+    if (collapsed) closeQueue()
+    setCollapsed(collapsed)
+    try { localStorage.setItem(key, collapsed ? '1' : '0') } catch { /* The current room still works. */ }
+  })
 }
 
 function fitMobileRoom(screen: HTMLElement) {
@@ -440,22 +465,49 @@ function fitMobileRoom(screen: HTMLElement) {
   resize()
 }
 
+async function copyInviteWhenReady(link: Promise<string>) {
+  const clipboard = navigator.clipboard
+  if (typeof ClipboardItem === 'function' && typeof clipboard?.write === 'function') {
+    // Start the clipboard write during the click while the link is still being issued.
+    const data = link.then((value) => new Blob([value], { type: 'text/plain' }))
+    void data.catch(() => {})
+    try {
+      await clipboard.write([new ClipboardItem({ 'text/plain': data })])
+      return
+    } catch { /* Try the text API if this browser does not support deferred clipboard items. */ }
+  }
+  await clipboard.writeText(await link)
+}
+
 function bindInvite(roomId: string, dismissRoomMenu: () => void) {
   const invite = element<HTMLButtonElement>('invite-room')
   const dialog = element('invite-dialog')
   const url = element<HTMLInputElement>('invite-url')
   const feedback = element('copy-feedback')
+  const status = element('invite-status')
   const error = element('invite-error')
   const replace = element<HTMLButtonElement>('replace-guest')
+  let statusTimer = 0
   async function showInvite(operation: 'invite' | 'replace-guest') {
     const button = operation === 'invite' ? invite : replace
     button.disabled = true
     error.hidden = true
+    status.hidden = true
+    window.clearTimeout(statusTimer)
+    const link = post<{ token: string }>(`/api/rooms/${roomId}/${operation}`, operation === 'replace-guest' ? { epoch: Number(replace.dataset.epoch) } : undefined)
+      .then(({ token }) => `${location.origin}/r/${roomId}#invite=${token}`)
+    const copying = operation === 'invite' && copyInviteWhenReady(link).then(() => true, () => false)
     try {
-      const { token } = await post<{ token: string }>(`/api/rooms/${roomId}/${operation}`, operation === 'replace-guest' ? { epoch: Number(replace.dataset.epoch) } : undefined)
-      url.value = `${location.origin}/r/${roomId}#invite=${token}`
-      feedback.textContent = 'Ссылка действует 30 минут.'
+      url.value = await link
       dismissRoomMenu()
+      if (await copying) {
+        dialog.hidden = true
+        status.textContent = 'Ссылка скопирована'
+        status.hidden = false
+        statusTimer = window.setTimeout(() => { status.hidden = true }, 2500)
+        return
+      }
+      feedback.textContent = operation === 'invite' ? 'Скопируйте выделенную ссылку.' : 'Ссылка действует 30 минут.'
       dialog.hidden = false
       url.focus()
       url.select()

@@ -162,15 +162,43 @@ function seekTo(page, position) {
   }, position)
 }
 
+async function copyInvite(host, { blocked = false } = {}) {
+  const copy = host.getByRole('button', { name: 'Скопировать приглашение', exact: true })
+  await copy.waitFor({ state: 'visible' })
+  assert.match(await copy.getAttribute('title'), /пригласить друга/iu)
+  await host.evaluate((blocked) => {
+    const capture = (text) => {
+      if (blocked) throw new DOMException('Clipboard permission denied', 'NotAllowedError')
+      window.testInviteLink = text
+    }
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        async write([item]) { capture(await (await item.getType('text/plain')).text()) },
+        async writeText(value) { capture(value) },
+      },
+    })
+  }, blocked)
+  await copy.click()
+  const fallback = host.getByLabel('Ссылка-приглашение')
+  let inviteUrl
+  if (blocked) {
+    await fallback.waitFor({ state: 'visible' })
+    inviteUrl = await fallback.inputValue()
+    await host.getByRole('button', { name: 'Закрыть приглашение' }).click()
+  } else {
+    await host.getByText('Ссылка скопирована', { exact: true }).waitFor({ state: 'visible' })
+    inviteUrl = await host.evaluate(() => window.testInviteLink)
+    assert.equal(await fallback.isHidden(), true)
+  }
+  assert.match(inviteUrl, /\/r\/[A-Za-z0-9_-]{16}#invite=[A-Za-z0-9_-]{32}$/)
+  return inviteUrl
+}
+
 async function openRoom(host, guest, origin, waitForVideo = true) {
   await host.goto(origin)
   await host.getByRole('button', { name: 'Создать комнату' }).click()
-  await host.getByRole('button', { name: 'Пригласить друга' }).click()
-  const invite = host.getByLabel('Ссылка-приглашение')
-  await invite.waitFor({ state: 'visible' })
-  const inviteUrl = await invite.inputValue()
-  assert.match(inviteUrl, /\/r\/[A-Za-z0-9_-]{16}#invite=[A-Za-z0-9_-]{32}$/)
-  await host.getByRole('button', { name: 'Закрыть приглашение' }).click()
+  const inviteUrl = await copyInvite(host)
   await guest.goto(inviteUrl)
   const timeout = origin.startsWith('https:') ? 20_000 : 10_000
   await Promise.all([host, guest].map((page) => page.waitForFunction((waitForVideo) =>
@@ -569,6 +597,16 @@ test('Чат догоняет сообщения без перезагрузки
   await sendChat(host, stationary)
   await chatMessage(guest, stationary).waitFor()
   assert.equal(await chatRow(guest, stationary).locator('.message-bubble').evaluate((bubble) => getComputedStyle(bubble).animationName), 'none')
+
+  await input.fill('Вот  кадр')
+  await input.evaluate((field) => field.setSelectionRange(4, 4))
+  await guest.getByRole('button', { name: 'Эмодзи', exact: true }).click()
+  const picker = guest.getByRole('group', { name: 'Эмодзи для сообщения' })
+  await picker.getByRole('button', { name: 'Огонь', exact: true }).click()
+  assert.equal(await input.inputValue(), 'Вот 🔥 кадр')
+  await picker.waitFor({ state: 'hidden' })
+  await input.press('Enter')
+  await chatMessage(host, 'Вот 🔥 кадр').waitFor()
 })
 
 test('Новая сборка подхватывается после паузы и завершения работы с черновиком', { timeout: 60_000 }, async (t) => {
@@ -675,15 +713,16 @@ test('Ссылки в шапке и общая очередь в двух бра
     headers: { Origin: app.origin }, data: { action: 'add', url: clip(first) },
   })
   assert.equal(unauthorized.status(), 403)
-  await openQueue(host)
+  await url.fill(clip(first))
+  await host.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
+  assert.equal(await host.locator('#room-queue').isHidden(), true)
   await openQueue(guest)
-  for (const [index, name] of [first, second].entries()) {
-    await url.fill(clip(name))
-    await host.getByRole('button', { name: 'Добавить в очередь', exact: true }).click()
-    for (const page of pages) {
-      await list(page).nth(index).getByText(name, { exact: true }).waitFor()
-    }
-  }
+  await list(guest).first().getByText(first, { exact: true }).waitFor()
+  await openQueue(host)
+  assert.equal(await host.locator('#media-links').count(), 0)
+  await host.getByLabel('Ссылка для очереди', { exact: true }).fill(clip(second))
+  await host.getByRole('button', { name: 'Добавить видео в очередь', exact: true }).click()
+  for (const page of pages) await list(page).nth(1).getByText(second, { exact: true }).waitFor()
   await guest.getByLabel('Предложить видео', { exact: true }).fill(clip(removed))
   await guest.getByRole('button', { name: 'Отправить ведущему', exact: true }).click()
   await host.getByRole('button', { name: 'В очередь', exact: true }).click()
@@ -709,7 +748,7 @@ test('Ссылки в шапке и общая очередь в двух бра
   t.diagnostic(`Расхождение после перехода: ${Math.round(gap * 1000)} мс`)
   await list(guest).first().getByText(second, { exact: true }).waitFor()
   await openQueue(host)
-  await host.getByRole('button', { name: `Включить ${second}` }).click()
+  await host.getByRole('button', { name: 'Пропустить текущее видео', exact: true }).click()
   await Promise.all(pages.map((page) => waitForClip(page, second)))
   await guest.getByText('Очередь пуста', { exact: true }).waitFor()
   await url.fill(clip(first))
@@ -1161,11 +1200,7 @@ test('При блокировке автозапуска гость продол
   })
   await host.goto(app.origin)
   await host.getByRole('button', { name: 'Создать комнату' }).click()
-  await host.getByRole('button', { name: 'Пригласить друга' }).click()
-  const invitation = host.getByLabel('Ссылка-приглашение')
-  await invitation.waitFor({ state: 'visible' })
-  const link = await invitation.inputValue()
-  await host.getByRole('button', { name: 'Закрыть приглашение' }).click()
+  const link = await copyInvite(host, { blocked: true })
   await host.waitForFunction(() => !document.querySelector('#seek').disabled)
   await seekTo(host, 16)
   await waitForPosition(host, 16, true)
@@ -1401,6 +1436,21 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
 
     await guest.setViewportSize({ width: 393, height: 852 })
     await guest.waitForFunction(() => document.querySelector('#room-screen').style.getPropertyValue('--visible-height') === '852px')
+    const chatBefore = await guest.locator('#chat-panel').boundingBox()
+    const videoBefore = await guest.locator('#player-stage').boundingBox()
+    await guest.getByRole('button', { name: 'Очередь видео', exact: true }).tap()
+    await guest.locator('#room-queue').waitFor({ state: 'visible' })
+    await guest.getByRole('button', { name: 'Свернуть панель видео' }).tap()
+    await guest.locator('#media-toolbar').waitFor({ state: 'hidden' })
+    assert.equal(await guest.locator('#queue-toggle').getAttribute('aria-expanded'), 'false')
+    assert.ok((await guest.locator('#player-stage').boundingBox()).width > videoBefore.width)
+    assert.ok((await guest.locator('#chat-panel').boundingBox()).height >= chatBefore.height + 38)
+    await guest.reload()
+    await guest.getByRole('button', { name: 'Показать панель видео' }).waitFor({ state: 'visible' })
+    assert.ok(await guest.locator('#media-toolbar').isHidden())
+    await guest.getByRole('button', { name: 'Показать панель видео' }).tap()
+    await guest.locator('#media-toolbar').waitFor({ state: 'visible' })
+
     await sendChat(guest, 'Сообщение из WebKit')
     await chatMessage(host, 'Сообщение из WebKit').waitFor()
     const question = 'Вопрос для ответа с телефона'
@@ -1425,10 +1475,22 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     assert.equal(await guest.locator('#chat-reply-text').textContent(), question)
     const compact = await guest.locator('#player-stage').boundingBox()
     assert.ok(compact.height >= 100 && compact.height < normal.height)
-    await input.fill('Сообщение при открытой клавиатуре')
+    const keyboardMessage = 'Сообщение при открытой клавиатуре 😀'
+    await input.fill('Сообщение при открытой клавиатуре ')
+    await input.evaluate((field) => field.setSelectionRange(field.value.length, field.value.length))
+    await guest.getByRole('button', { name: 'Эмодзи', exact: true }).tap()
+    const picker = guest.getByRole('group', { name: 'Эмодзи для сообщения' })
+    assert.ok(await picker.evaluate((element) => {
+      const picker = element.getBoundingClientRect()
+      const chat = document.querySelector('#chat-panel').getBoundingClientRect()
+      return picker.top >= chat.top && picker.bottom <= chat.bottom
+    }))
+    await picker.getByRole('button', { name: 'Улыбка', exact: true }).tap()
+    assert.equal(await input.inputValue(), keyboardMessage)
+    assert.ok(await input.evaluate((field) => document.activeElement === field))
     await guest.getByRole('button', { name: 'Отправить', exact: true }).tap()
-    await chatMessage(host, 'Сообщение при открытой клавиатуре').waitFor()
-    assert.equal(await chatRow(host, 'Сообщение при открытой клавиатуре').locator('.message-quote span').textContent(), question)
+    await chatMessage(host, keyboardMessage).waitFor()
+    assert.equal(await chatRow(host, keyboardMessage).locator('.message-quote span').textContent(), question)
     await input.focus()
     await setKeyboardViewport(guest, 195, 24)
     await waitForCompactChat(guest)

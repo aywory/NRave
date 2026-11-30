@@ -4,6 +4,15 @@ import type { ChatUpdate, Connection, Role } from './sync.js'
 const adjectives = ['Лунный', 'Северный', 'Рыжий', 'Тихий', 'Синий', 'Зимний', 'Солнечный', 'Янтарный', 'Лесной', 'Мятный', 'Серебряный', 'Пушистый']
 const animals = ['Енот', 'Лис', 'Филин', 'Кит', 'Кот', 'Барс', 'Сокол', 'Волк', 'Дельфин', 'Тигр', 'Ёж', 'Кролик']
 const messageClock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const composerEmojis = [
+  { emoji: '😀', label: 'Улыбка' },
+  ...CHAT_REACTIONS,
+  { emoji: '😍', label: 'В восторге' },
+  { emoji: '🤔', label: 'Задумался' },
+  { emoji: '😢', label: 'Грусть' },
+  { emoji: '🙌', label: 'Ура' },
+  { emoji: '🎉', label: 'Праздник' },
+]
 
 function roomNicknames(roomId: string, epoch: number) {
   // The random room ID keeps both names consistent across browsers and reconnects.
@@ -64,6 +73,8 @@ export function bindChat(
   const form = panel.querySelector<HTMLFormElement>('#chat-form')!
   const input = panel.querySelector<HTMLTextAreaElement>('#chat-input')!
   const send = panel.querySelector<HTMLButtonElement>('#chat-send')!
+  const emojiToggle = panel.querySelector<HTMLButtonElement>('#chat-emoji-toggle')!
+  const emojiPicker = panel.querySelector<HTMLElement>('#chat-emoji-picker')!
   const feedback = panel.querySelector<HTMLParagraphElement>('#chat-feedback')!
   const newest = panel.querySelector<HTMLButtonElement>('#chat-new')!
   const typing = panel.querySelector<HTMLElement>('#chat-typing')!
@@ -131,6 +142,7 @@ export function bindChat(
   function updateComposer() {
     send.disabled = connection !== 'connected' || epoch === null || epoch < 0 || Boolean(pending?.waiting) || !input.value.trim()
     input.disabled = connection === 'removed' || connection === 'closed'
+    emojiToggle.disabled = input.disabled
     input.style.height = 'auto'
     input.style.height = `${Math.min(input.scrollHeight, 106)}px`
   }
@@ -347,27 +359,71 @@ export function bindChat(
     showFeedback('')
   }
 
-  form.addEventListener('submit', (event) => {
-    event.preventDefault()
-    submit()
-  })
-  input.addEventListener('input', () => {
+  function editDraft() {
     updateComposer()
     if (!input.value) stopTyping()
     else {
       const now = performance.now()
       if ((typingSentAt === null || now - typingSentAt >= 1000) && sendTyping(true)) typingSentAt = now
     }
+  }
+
+  function placeEmojiPicker() {
+    if (emojiPicker.hidden) return
+    const composerTop = form.getBoundingClientRect().top - panel.getBoundingClientRect().top
+    const space = Math.min(100, Math.max(48, composerTop - 12), panel.clientHeight - 12)
+    emojiPicker.style.maxHeight = `${Math.max(0, space)}px`
+    emojiPicker.style.top = `${Math.max(5, composerTop - emojiPicker.offsetHeight - 6)}px`
+  }
+
+  function setEmojiOpen(open: boolean) {
+    emojiPicker.hidden = !open
+    emojiToggle.setAttribute('aria-expanded', String(open))
+    if (open) placeEmojiPicker()
+  }
+
+  function keepComposerFocus(event: PointerEvent) {
+    if (document.activeElement === input) event.preventDefault()
+  }
+
+  for (const { emoji, label } of composerEmojis) {
+    const option = document.createElement('button')
+    option.type = 'button'
+    option.textContent = emoji
+    option.title = label
+    option.setAttribute('aria-label', label)
+    option.addEventListener('click', (event) => {
+      const { value, selectionStart, selectionEnd, maxLength } = input
+      if (value.length - (selectionEnd - selectionStart) + emoji.length > maxLength) return
+      input.setRangeText(emoji, selectionStart, selectionEnd, 'end')
+      editDraft()
+      const returnFocus = emojiPicker.contains(document.activeElement)
+      setEmojiOpen(false)
+      if (event.detail === 0) input.focus({ preventScroll: true })
+      else if (returnFocus) emojiToggle.focus({ preventScroll: true })
+    })
+    emojiPicker.append(option)
+  }
+  emojiToggle.addEventListener('pointerdown', keepComposerFocus)
+  emojiPicker.addEventListener('pointerdown', keepComposerFocus)
+  emojiToggle.addEventListener('click', (event) => {
+    const open = Boolean(emojiPicker.hidden)
+    setEmojiOpen(open)
+    if (open && event.detail === 0) emojiPicker.querySelector('button')?.focus({ preventScroll: true })
   })
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault()
+    submit()
+  })
+  input.addEventListener('input', editDraft)
   input.addEventListener('blur', stopTyping)
   input.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
     event.preventDefault()
     submit()
   })
-  send.addEventListener('pointerdown', (event) => {
-    if (document.activeElement === input) event.preventDefault()
-  })
+  send.addEventListener('pointerdown', keepComposerFocus)
   cancelReply.addEventListener('click', () => {
     setReply(null)
     input.focus({ preventScroll: true })
@@ -379,14 +435,22 @@ export function bindChat(
     input.focus({ preventScroll: true })
   })
   document.addEventListener('click', (event) => {
-    if (openActions && event.target instanceof Node && !openActions.trigger.contains(event.target)
+    if (!(event.target instanceof Node)) return
+    if (openActions && !openActions.trigger.contains(event.target)
       && !actions.contains(event.target)) closeActions()
+    if (!emojiPicker.hidden && !emojiToggle.contains(event.target) && !emojiPicker.contains(event.target)) setEmojiOpen(false)
   })
   panel.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || !openActions) return
-    const trigger = openActions.trigger
-    closeActions()
-    trigger.focus({ preventScroll: true })
+    if (event.key !== 'Escape') return
+    if (!emojiPicker.hidden) {
+      event.preventDefault()
+      setEmojiOpen(false)
+      if (document.activeElement !== input) emojiToggle.focus({ preventScroll: true })
+    } else if (openActions) {
+      const trigger = openActions.trigger
+      closeActions()
+      trigger.focus({ preventScroll: true })
+    }
   })
   log.addEventListener('scroll', () => {
     if (!tailFrame) followTail = isAtBottom()
@@ -404,9 +468,11 @@ export function bindChat(
     if (followTail && !tailFrame) scrollToBottom()
     else updateScrollbar()
     placeActions()
+    placeEmojiPicker()
   })
   observer.observe(log)
   observer.observe(list)
+  observer.observe(form)
   newest.addEventListener('click', () => scrollToBottom(true))
 
   return {
@@ -419,6 +485,7 @@ export function bindChat(
       connection = state
       if (state !== 'connected') {
         closeActions()
+        setEmojiOpen(false)
         typingSentAt = null
         peerTypingEpoch = null
         window.clearTimeout(peerTypingTimer)
