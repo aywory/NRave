@@ -432,9 +432,11 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
   let bufferedRanges: BufferedRange[] | undefined
   let advert: 'pending' | 'playing' | 'finished' | null = null
   let advertContentTime: { time: number; receivedAt: number } | null = null
+  let advertTimeout = 0
+  let pauseDuringAnnouncement = false
   let desiredMute = muted
   let playRequestedAt: number | null = null
-  let pauseRequestedAt = -Infinity
+  let pauseRequest: { sentAt: number; confirmed: boolean } | null = null
   let seekRequest: { target: number; sentAt: number; finished: boolean } | null = null
 
   function send(type: string, data: object = {}) {
@@ -469,6 +471,10 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     return seekRequest !== null && now - seekRequest.sentAt < (buffering ? 12_000 : 4000)
   }
 
+  function awaitingPause(now: number) {
+    return pauseRequest !== null && !pauseRequest.confirmed && now - pauseRequest.sentAt <= 1200
+  }
+
   function contentWasSeeked(time: number, receivedAt: number) {
     if (!contentReady || reportedPosition === null || applyingSeek(receivedAt)) return false
     const advance = time - reportedPosition
@@ -482,10 +488,33 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     position = currentPosition()
     advert = state
     advertContentTime = null
+    pauseDuringAnnouncement = false
+    if (state === 'pending') scheduleAdvertRecovery()
+    else window.clearTimeout(advertTimeout)
+  }
+
+  function endAdvert() {
+    if (!advert || advert === 'finished') return
+    advert = 'finished'
+    pauseDuringAnnouncement = false
+    scheduleAdvertRecovery()
+  }
+
+  function scheduleAdvertRecovery() {
+    window.clearTimeout(advertTimeout)
+    // An unconfirmed announcement or a completed ad can be followed by a silent paused frame.
+    advertTimeout = window.setTimeout(() => {
+      const deferredPause = pauseDuringAnnouncement
+      const event = finishAdvert()
+      if (event === 'seek') report('seek', true)
+      if (deferredPause) changeState('pause')
+      else if (event === 'resume') report('resync')
+    }, 1200)
   }
 
   function finishAdvert() {
     if (!advert) return null
+    window.clearTimeout(advertTimeout)
     let event: 'resume' | 'seek' = 'resume'
     if (advertContentTime) {
       // The advert announcement can be followed by the new content position and no actual ad.
@@ -495,28 +524,37 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     }
     advert = null
     advertContentTime = null
+    pauseDuringAnnouncement = false
     positionAt = performance.now()
     return event
   }
 
   function fail(detail: string) {
     window.clearTimeout(timeout)
+    window.clearTimeout(advertTimeout)
     error = detail
     report()
   }
 
-  function changeState(state: unknown) {
+  function markReady() {
+    window.clearTimeout(timeout)
+    loadWarning = null
+    ready = true
+    send(desiredMute ? 'player:mute' : 'player:unMute')
+  }
+
+  function changeState(state: unknown, fromProvider = true) {
     switch (state) {
       case 'advert':
         startAdvert('pending')
         break
       case 'playing': {
         const now = performance.now()
-        const nativePlay = playback !== 'playing' && playRequestedAt === null && now - pauseRequestedAt > 1200
+        const nativePlay = fromProvider && playback !== 'playing' && playRequestedAt === null && !awaitingPause(now)
           && !applyingSeek(now)
         const afterAdvert = finishAdvert()
         playRequestedAt = null
-        pauseRequestedAt = -Infinity
+        if (nativePlay) pauseRequest = null
         buffering = false
         playback = 'playing'
         contentReady = true
@@ -524,27 +562,35 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         positionAt = now
         if (afterAdvert) send(desiredMute ? 'player:mute' : 'player:unMute')
         if (afterAdvert === 'seek') report('seek', true)
-        else if (afterAdvert && !nativePlay) report('resync')
-        else if (nativePlay) report('play', true)
-        else report()
+        if (nativePlay) report('play', true)
+        else if (afterAdvert === 'resume') report('resync')
+        else if (!afterAdvert) report()
         return
       }
       case 'pause':
       case 'paused': {
-        if (advert === 'playing' || (advert === 'pending' && !advertContentTime)) return
+        if (advert === 'playing') return
+        if (advert === 'pending' && !advertContentTime) {
+          pauseDuringAnnouncement = true
+          return
+        }
         const afterAdvert = advert === 'finished'
         const advertEvent = finishAdvert()
         const now = performance.now()
-        const nativePause = playback === 'playing' && now - pauseRequestedAt > 1200 && !applyingSeek(now)
+        // Only treat a pause as a command acknowledgement if we sent a pause.
+        const nativePause = playback === 'playing' && !awaitingPause(now)
+        if (pauseRequest) pauseRequest.confirmed = true
         position = currentPosition()
         if (playback === 'playing') playRequestedAt = null
-        pauseRequestedAt = -Infinity
         buffering = false
         playback = 'paused'
+        lastAdvanceAt = 0
         if (afterAdvert) report('resync')
-        else if (advertEvent === 'seek') report('seek', true)
-        else if (nativePause) report('pause', true)
-        else report()
+        else {
+          if (advertEvent === 'seek') report('seek', true)
+          if (nativePause) report('pause', true)
+          else if (advertEvent !== 'seek') report()
+        }
         return
       }
       case 'buffering':
@@ -557,6 +603,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       case 'seeked': {
         if (advert === 'playing') return
         const afterAdvert = advert === 'finished'
+        const deferredPause = pauseDuringAnnouncement
         // RUTUBE can announce an ad during a seek, then resume the content without an adEnd event.
         const advertEvent = finishAdvert()
         buffering = false
@@ -567,7 +614,8 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         }
         if (afterAdvert) report('resync')
         else if (advertEvent === 'seek') report('seek', true)
-        else report()
+        if (deferredPause) changeState('pause')
+        else if (!afterAdvert && advertEvent !== 'seek') report()
         return
       }
       case 'stopped':
@@ -594,7 +642,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     if (!message || typeof message !== 'object') return
     const { type, data } = message as { type?: string; data?: Record<string, unknown> }
     const identifiesContent = type === 'player:init' || type === 'player:ready' || type === 'player:playOptionsLoaded'
-      || (type === 'player:currentTime' && !advert)
+      || ((type === 'player:currentTime' || type === 'player:canPlay') && !advert)
     if (identifiesContent && typeof data?.videoId === 'string' && data.videoId !== media.id) {
       fail('В плеере RUTUBE открыт другой ролик. Вернитесь к видео комнаты.')
       return
@@ -602,10 +650,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
 
     switch (type) {
       case 'player:ready':
-        window.clearTimeout(timeout)
-        loadWarning = null
-        ready = true
-        send(desiredMute ? 'player:mute' : 'player:unMute')
+        markReady()
         break
       case 'player:durationChange':
       case 'player:playOptionsLoaded':
@@ -616,17 +661,18 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) return
         const receivedAt = performance.now()
         if (advert) {
-          if (advert === 'playing' || data?.videoId !== media.id) return
+          if (advert === 'playing' || (typeof data?.videoId === 'string' && data.videoId !== media.id)) return
           const previous = advertContentTime
           advertContentTime = { time, receivedAt }
           // A single timestamp can be a paused frame or a seek. Look for an advancing content clock.
           if (!previous || time - previous.time < 0.04 || time - previous.time > (receivedAt - previous.receivedAt) / 1000 + 0.2) return
-          changeState('playing')
+          changeState('playing', false)
           return
         }
         const elapsed = (receivedAt - reportedAt) / 1000
         const advance = reportedPosition === null ? 0 : time - reportedPosition
         const moving = advance >= 0.04 && advance <= Math.max(0.65, elapsed + 0.2)
+        const previouslyMoving = reportedAt > 0 && lastAdvanceAt === reportedAt
         const nativeSeek = contentWasSeeked(time, receivedAt)
         position = reportedPosition = time
         reportedAt = receivedAt
@@ -634,7 +680,8 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         if (typeof data?.duration === 'number') duration = validDuration(data.duration) ?? duration
         followSeek(moving)
         if (moving) {
-          const resumed = playRequestedAt !== null && lastAdvanceAt >= playRequestedAt
+          const resumed = (playRequestedAt !== null && lastAdvanceAt >= playRequestedAt)
+            || (playback === 'paused' && previouslyMoving && !applyingSeek(receivedAt))
           lastAdvanceAt = receivedAt
           buffering = false
           // Some embeds stop reporting buffer ranges once playback resumes.
@@ -642,7 +689,8 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
             bufferedRanges = undefined
           }
           if (resumed) {
-            changeState('playing')
+            // Treat an advancing clock as playback without publishing a new Play command.
+            changeState('playing', false)
             return
           }
         }
@@ -663,6 +711,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         return
       case 'player:canPlay': {
         const first = !contentReady
+        if (!ready) markReady()
         contentReady = true
         buffering = false
         if (advert === 'finished') {
@@ -683,11 +732,11 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         startAdvert('playing')
         break
       case 'player:adEnd':
-        if (advert) advert = 'finished'
+        endAdvert()
         break
       case 'player:rollState':
         if (data?.state === 'play') startAdvert('playing')
-        if (data?.state === 'complete' && advert) advert = 'finished'
+        if (data?.state === 'complete') endAdvert()
         break
       case 'player:error':
         fail(data?.type === 'blocked_by_copyright'
@@ -712,7 +761,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       const now = performance.now()
       const mode = modeAt(now)
       return {
-        ready, seekable: ready && duration !== null, position: currentPosition(), reportedPosition, duration, mode,
+        ready, seekable: ready, position: currentPosition(), reportedPosition, duration, mode,
         error: error ?? loadWarning, needsActivation: needsActivation(), playPending: playRequestedAt !== null,
         seekPending: Boolean(seekRequest && now - seekRequest.sentAt < 1600),
         seekUnconfirmed: Boolean(seekRequest && (reportedPosition === null || Math.abs(reportedPosition - seekRequest.target) >= 0.65)),
@@ -720,11 +769,14 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       }
     },
     play() {
+      pauseRequest = null
       playRequestedAt ??= performance.now()
       send('player:play')
     },
     pause() {
-      if (playback === 'playing' || playRequestedAt !== null) pauseRequestedAt = performance.now()
+      const now = performance.now()
+      if (pauseRequest && now - pauseRequest.sentAt < 450) return
+      pauseRequest = { sentAt: now, confirmed: false }
       playRequestedAt = null
       send('player:pause')
     },
@@ -739,6 +791,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     },
     destroy() {
       window.clearTimeout(timeout)
+      window.clearTimeout(advertTimeout)
       listeners.abort()
       frame.remove()
     },

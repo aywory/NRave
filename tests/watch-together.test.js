@@ -1225,14 +1225,17 @@ test('RUTUBE запускается с таймкода, сохраняет си
       const duration = 6166
       const start = Number(new URL(location.href).searchParams.get('t'))
       const roundsPausedSeek = ${page === guest}
+      const reportsMetadata = ${page === host}
       let position = start + (roundsPausedSeek ? 0.48 : 0)
       let startedAt = 0, playing = false, seeks = 0, muted = false
       let deferPlay = false, pendingPlay = false
       let staleNextSeek = false, ignoreNextSeek = false
       let waitForSeek = false
+      let deferSeek = false, seeking = false
+      let falsePauseUntil = 0
       const time = () => position + (playing ? (performance.now() - startedAt) / 1000 : 0)
       const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
-      const stamp = () => send('player:currentTime', { time: time(), duration, videoId })
+      const stamp = () => send('player:currentTime', reportsMetadata ? { time: time(), duration, videoId } : { time: time() })
       const change = state => send('player:changeState', { state })
       const setPlaying = value => {
         position = time()
@@ -1245,15 +1248,18 @@ test('RUTUBE запускается с таймкода, сохраняет си
         finishLoading(stale = false) {
           staleNextSeek = stale
           if (stale) position = 0
-          send('player:ready', { videoId })
+          send(reportsMetadata ? 'player:ready' : 'player:canPlay', { videoId })
           stamp()
         },
         get playing() { return playing },
         get seeks() { return seeks },
         get muted() { return muted },
         get pendingPlay() { return pendingPlay },
+        get seeking() { return seeking },
         time,
         deferNextPlay: () => { deferPlay = true },
+        deferNextSeek: () => { deferSeek = true },
+        falselyAcknowledgePause: () => { falsePauseUntil = performance.now() + 1000 },
         ignoreSeek: () => { ignoreNextSeek = true },
         stopUntilSeekIsRetried() {
           position = time()
@@ -1278,15 +1284,21 @@ test('RUTUBE запускается с таймкода, сохраняет си
           if (reportsAdvert) change('seeked')
         },
         announceAd: () => change('advert'),
+        pauseOnAnnouncement() {
+          position = time()
+          playing = false
+          change('advert')
+          change('pause')
+        },
         startAd() {
           position = time()
           playing = false
           send('player:rollState', { state: 'play' })
           send('player:currentTime', { time: 7, duration: 15, videoId: 'advert' })
         },
-        finishAd() {
+        finishAd(resume = true) {
           send('player:rollState', { state: 'complete' })
-          setPlaying(true)
+          if (resume) setPlaying(true)
         },
       }
       addEventListener('message', ({ source, origin: sender, data }) => {
@@ -1298,6 +1310,10 @@ test('RUTUBE запускается с таймкода, сохраняет си
           else setPlaying(true)
         }
         if (command.type === 'player:pause') {
+          if (performance.now() < falsePauseUntil) {
+            change('pause')
+            return
+          }
           pendingPlay = deferPlay = false
           setPlaying(false)
         }
@@ -1328,9 +1344,17 @@ test('RUTUBE запускается с таймкода, сохраняет си
           position = command.data.time
           if (roundsPausedSeek && !playing && position === start) position += 0.48
           startedAt = performance.now()
-          if (playing) change('advert')
+          const delay = deferSeek ? 900 : 80
+          if (playing && !deferSeek) change('advert')
+          deferSeek = false
+          seeking = true
           change('seeking')
-          setTimeout(() => { stamp(); change('seeked'); seeks += 1 }, 80)
+          setTimeout(() => {
+            seeking = false
+            stamp()
+            change('seeked')
+            seeks += 1
+          }, delay)
         }
       })
       setInterval(() => { if (playing) stamp() }, 250)
@@ -1380,6 +1404,31 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await hostFrame.waitForFunction(() => window.rutube.muted)
   await host.getByRole('button', { name: 'Пауза', exact: true }).click()
   await Promise.all(frames.map((frame) => frame.waitForFunction(() => !window.rutube.playing)))
+
+  await guestFrame.evaluate(() => window.rutube.announceAd())
+  await adNotice.waitFor({ state: 'visible' })
+  await seekTo(host, 730)
+  await guestFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 730,
+    undefined, { timeout: 4000 })
+  await adNotice.waitFor({ state: 'hidden' })
+  await play.click()
+  await waitForSharedPlayback()
+  await guestFrame.evaluate(() => window.rutube.falselyAcknowledgePause())
+  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await guestFrame.waitForFunction(() => !window.rutube.playing, undefined, { timeout: 4000 })
+  await play.click()
+  await waitForSharedPlayback()
+  await hostFrame.evaluate(() => window.rutube.deferNextSeek())
+  await seekTo(host, 820)
+  await hostFrame.waitForFunction(() => window.rutube.seeking, undefined, { timeout: 2000 })
+  await hostFrame.evaluate(() => window.rutube.pause())
+  await guestFrame.waitForFunction(() => !window.rutube.playing && Math.abs(window.rutube.time() - 820) < 1,
+    undefined, { timeout: 4000 })
+  await play.click()
+  await waitForSharedPlayback()
+  await hostFrame.waitForFunction(() => window.rutube.playing, undefined, { timeout: 3000 })
+  await hostFrame.evaluate(() => window.rutube.pauseOnAnnouncement())
+  await guestFrame.waitForFunction(() => !window.rutube.playing, undefined, { timeout: 4000 })
 
   await guestFrame.evaluate(() => window.rutube.deferNextPlay())
   await play.click()
@@ -1461,7 +1510,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
   assert.ok(await host.getByRole('button', { name: 'Продолжить', exact: true }).isDisabled())
   await seekTo(host, 27)
   await hostFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 27)
-  await guestFrame.evaluate(() => window.rutube.finishAd())
+  await guestFrame.evaluate(() => window.rutube.finishAd(false))
   await guestFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 27, undefined, { timeout: 2000 })
   await adNotice.waitFor({ state: 'hidden' })
 

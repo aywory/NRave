@@ -529,7 +529,8 @@ export class RoomPlayer {
       const actualSeek = event === 'seek' && Math.abs(reading.position - position) > 0.65
       if (reading.mode !== 'ad' && !reading.error && (actualPause || actualPlay || actualSeek)) {
         const action = actualSeek ? 'seek' : actualPlay ? 'play' : 'pause'
-        if (this.control(action, reading.position, state.revision)) {
+        const observedPosition = actualPause && (reading.seekPending || reading.seekUnconfirmed) ? undefined : reading.position
+        if (this.control(action, observedPosition, state.revision)) {
           this.nativeRequest = { revision: state.revision, until: now + 1200 }
         } else if (actualSeek && !expectedPlaying) {
           this.reconcile(true)
