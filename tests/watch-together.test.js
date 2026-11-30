@@ -320,8 +320,6 @@ function chatRow(page, text) {
   return page.locator('#chat-messages li').filter({ has: page.locator('.message-text').and(page.getByText(text, { exact: true })) })
 }
 
-const chatAuthor = (page, text) => chatRow(page, text).locator('.message-author')
-
 async function assertMessageFooter(row, reactionCount = 0) {
   assert.ok(await row.evaluate((message, reactionCount) => {
     const bubble = message.querySelector('.message-bubble')
@@ -425,9 +423,10 @@ test('Чат догоняет сообщения без перезагрузки
   await chatMessage(host, missed).waitFor({ timeout: 6500 })
   await chatMessage(guest, missed).waitFor({ timeout: 6500 })
   assert.equal(await chatMessage(guest, missed).count(), 1)
-  const hostName = await chatAuthor(guest, missed).textContent()
+  const hostName = await guest.locator('#chat-title').textContent()
   assert.match(hostName, /^\S+ \S+$/u)
-  assert.equal(await chatAuthor(host, missed).textContent(), hostName)
+  assert.equal(await chatRow(host, missed).locator('.message-content').getAttribute('aria-label'), `${hostName}: ${missed}`)
+  assert.equal(await chatRow(host, missed).locator('.message-content').textContent(), missed)
   assert.ok(await chatRow(host, missed).evaluate((row) => row.classList.contains('message-own')))
   assert.ok(await chatRow(guest, missed).evaluate((row) => row.classList.contains('message-peer')))
   const hostTime = chatRow(host, missed).locator('time')
@@ -450,7 +449,7 @@ test('Чат догоняет сообщения без перезагрузки
   const peerTyping = host.locator('#chat-typing')
   await input.fill('О')
   await peerTyping.waitFor({ state: 'visible', timeout: 2500 })
-  assert.match(await peerTyping.textContent(), / печатает…$/)
+  assert.equal(await peerTyping.textContent(), 'Печатает…')
   assert.equal(await guest.locator('#chat-typing').isHidden(), true)
   assert.ok(await peerTyping.evaluate((indicator) => {
     const position = indicator.getBoundingClientRect()
@@ -512,18 +511,17 @@ test('Чат догоняет сообщения без перезагрузки
   assert.equal(await replyPreview.isHidden(), true)
   for (const page of [host, guest]) {
     const quote = chatRow(page, reply).locator('.message-quote')
-    assert.equal(await quote.locator('strong').textContent(), hostName)
-    assert.equal(await quote.locator('span').textContent(), missed)
+    assert.equal(await quote.textContent(), missed)
   }
-  const guestName = await chatAuthor(host, reply).textContent()
+  const guestName = await host.locator('#chat-title').textContent()
   assert.match(guestName, /^\S+ \S+$/u)
   assert.notEqual(guestName, hostName)
-  assert.equal(await chatAuthor(guest, reply).textContent(), guestName)
+  assert.equal(await chatRow(guest, reply).locator('.message-content').getAttribute('aria-label'), `${guestName}: ${reply}`)
   assert.equal(navigations, 0, 'Сообщения восстанавливаются в открытой странице')
 
   await guest.reload()
-  assert.equal(await chatAuthor(guest, missed).textContent(), hostName)
-  assert.equal(await chatAuthor(guest, reply).textContent(), guestName)
+  await guest.getByRole('heading', { name: hostName, exact: true }).waitFor()
+  assert.equal(await chatRow(guest, missed).locator('.message-content').textContent(), missed)
   assert.equal(await chatRow(guest, reply).locator('.message-quote span').textContent(), missed)
   assert.equal(await chip(guest, 'heart').getAttribute('aria-pressed'), 'false')
   assert.equal(await chip(guest, 'poop').getAttribute('aria-pressed'), 'true')
@@ -629,13 +627,99 @@ test('Новая сборка подхватывается после паузы
 })
 
 async function chooseFile(page, payload) {
-  await page.locator('#source-open').click()
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
     page.getByRole('button', { name: 'Файл с компьютера' }).click(),
   ])
   await chooser.setFiles(payload)
 }
+
+test('Ссылки в шапке и общая очередь в двух браузерах', { timeout: 85_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  const hostBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const guestBrowser = await firefox.launch()
+  const host = await hostBrowser.newPage()
+  const guest = await guestBrowser.newPage()
+  const pages = [host, guest]
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([hostBrowser.close(), guestBrowser.close(), app.close?.()]))
+
+  const webm = await readFile(new URL('../public/demo.webm', import.meta.url))
+  const mp4 = await readFile(new URL('../public/demo.mp4', import.meta.url))
+  for (const page of pages) await page.route('https://nrave-queue.test/**', (route) => {
+    const webmLink = route.request().url().endsWith('.webm')
+    return route.fulfill({ body: webmLink ? webm : mp4, contentType: webmLink ? 'video/webm' : 'video/mp4' })
+  })
+  await openRoom(host, guest, app.origin)
+  const url = host.getByLabel('Ссылка на видео', { exact: true })
+  const openQueue = (page) => page.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  const list = (page) => page.locator('#queue-items li')
+  const first = 'первый.webm'
+  const second = 'второй.mp4'
+  const removed = 'убрать.webm'
+  const clip = (name) => 'https://nrave-queue.test/' + encodeURIComponent(name)
+  for (const [link, label] of [
+    [`https://youtu.be/${SAMPLE_YOUTUBE_ID}`, 'YouTube'],
+    ['https://vkvideo.ru/video-10_20', 'VK Видео'],
+    [`https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`, 'RUTUBE'],
+    [clip(first), 'WebM'],
+    [clip(second), 'MP4'],
+  ]) {
+    await url.fill(link)
+    assert.equal(await host.locator('#media-provider').textContent(), label)
+  }
+
+  const room = new URL(host.url()).pathname.split('/')[2]
+  const unauthorized = await guest.request.post(`${app.origin}/api/rooms/${room}/queue`, {
+    headers: { Origin: app.origin }, data: { action: 'add', url: clip(first) },
+  })
+  assert.equal(unauthorized.status(), 403)
+  await openQueue(host)
+  await openQueue(guest)
+  for (const [index, name] of [first, second].entries()) {
+    await url.fill(clip(name))
+    await host.getByRole('button', { name: 'Добавить в очередь', exact: true }).click()
+    for (const page of pages) {
+      await list(page).nth(index).getByText(name, { exact: true }).waitFor()
+    }
+  }
+  await guest.getByLabel('Предложить видео', { exact: true }).fill(clip(removed))
+  await guest.getByRole('button', { name: 'Отправить ведущему', exact: true }).click()
+  await host.getByRole('button', { name: 'В очередь', exact: true }).click()
+  await list(guest).nth(2).getByText(removed, { exact: true }).waitFor()
+  assert.equal(await host.locator('#player-stage').getAttribute('data-provider'), 'demo')
+  await host.getByRole('button', { name: `Убрать из очереди ${removed}` }).click()
+  await list(guest).filter({ hasText: removed }).waitFor({ state: 'detached' })
+  await guest.reload()
+  await openQueue(guest)
+  await list(guest).nth(1).getByText(second, { exact: true }).waitFor()
+  assert.match(await list(guest).first().textContent(), /^первый\.webm/u)
+
+  await seekTo(host, 57.5)
+  await Promise.all(pages.map((page) => waitForPosition(page, 57.5, true)))
+  await host.getByRole('button', { name: 'Воспроизвести', exact: true }).click()
+  const waitForClip = (page, name) => page.waitForFunction((url) => {
+    const video = document.querySelector('#room-video')
+    return video?.currentSrc === url && !video.paused && video.currentTime > 0.1
+  }, clip(name), { timeout: 30_000 })
+  await Promise.all(pages.map((page) => waitForClip(page, first)))
+  const gap = await sampleGap(pages, { paused: false, samples: 5 })
+  assert.ok(gap <= MAX_GAP_SECONDS, `Расхождение после перехода: ${Math.round(gap * 1000)} мс`)
+  t.diagnostic(`Расхождение после перехода: ${Math.round(gap * 1000)} мс`)
+  await list(guest).first().getByText(second, { exact: true }).waitFor()
+  await openQueue(host)
+  await host.getByRole('button', { name: `Включить ${second}` }).click()
+  await Promise.all(pages.map((page) => waitForClip(page, second)))
+  await guest.getByText('Очередь пуста', { exact: true }).waitFor()
+  await url.fill(clip(first))
+  await host.getByRole('button', { name: 'Открыть видео', exact: true }).click()
+  await Promise.all(pages.map((page) => page.waitForFunction((url) => {
+    const video = document.querySelector('#room-video')
+    return video?.currentSrc === url && video.paused && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+  }, clip(first))))
+  assert.equal(await host.locator('#media-provider').textContent(), 'WebM')
+})
 
 async function waitForUploadedVideo(pages, fileName) {
   await Promise.all(pages.map((page) => page.waitForFunction(({ fileName, selector }) => {
@@ -867,14 +951,11 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
 async function openSource(host, guest, source) {
   let submit
   if (source.link.endsWith('/trailer.mp4')) {
-    await guest.locator('#source-open').click()
     await guest.getByLabel('Предложить видео').fill(source.link)
     await guest.getByRole('button', { name: 'Отправить ведущему' }).click()
-    await guest.locator('#source-open').click()
-    await host.locator('#source-open').click()
+    await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
     submit = host.getByRole('button', { name: 'Открыть', exact: true })
   } else {
-    await host.locator('#source-open').click()
     await host.getByLabel('Ссылка на видео').fill(source.link)
     submit = host.getByRole('button', { name: 'Открыть видео' })
   }
@@ -1236,10 +1317,13 @@ test('На широком экране видео и чат используют
   assert.ok(await toggle.evaluate((button) => button === document.activeElement))
   await host.waitForFunction(() => document.querySelector('#room-menu-panel').clientWidth === 0)
 
-  await host.getByRole('button', { name: 'Видео', exact: true }).click()
+  await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
   await host.waitForFunction(() => {
-    const picker = document.querySelector('#media-picker')
-    return !picker.hidden && picker.getBoundingClientRect().bottom <= innerHeight
+    const queue = document.querySelector('#room-queue')
+    const toolbar = document.querySelector('#media-toolbar').getBoundingClientRect()
+    const brand = document.querySelector('.room-header .brand').getBoundingClientRect()
+    return !queue.hidden && queue.getBoundingClientRect().bottom <= innerHeight
+      && toolbar.left > brand.right && Math.abs(toolbar.top - brand.top) < 1
       && document.querySelector('#player-stage').getBoundingClientRect().height >= 180
   }, undefined, { timeout: 5000 })
 })
@@ -1306,9 +1390,11 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
         const viewport = window.visualViewport
         const form = document.querySelector('#chat-form').getBoundingClientRect()
         const video = document.querySelector('#player-stage').getBoundingClientRect()
+        const tools = document.querySelector('#media-toolbar').getBoundingClientRect()
         const input = document.querySelector('#chat-input')
         return Math.abs(viewport.width - width) < 2 && form.left >= 0 && form.right <= width + 1
           && form.bottom <= Math.min(height, viewport.height + viewport.offsetTop) + 1 && form.height >= 44 && video.width > 190
+          && tools.left >= 0 && tools.right <= width + 1
           && parseFloat(getComputedStyle(input).fontSize) >= 16 && document.documentElement.scrollWidth <= width + 1
       }, { width, height }, { timeout: 5000 })
     }

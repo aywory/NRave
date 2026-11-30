@@ -1,5 +1,6 @@
 import { DEMO_MEDIA, MAX_DURATION, positionAt, type MediaSource, type PlaybackStart, type PlaybackTimeline } from '../shared/playback.js'
 import { CHAT_LIMIT, type ChatCursor, type ChatEntry, type ChatReaction, type ChatReactions, type ChatSnapshot } from '../shared/chat.js'
+import type { VideoQueue } from '../shared/video-queue.js'
 import { mountPlayer, type Player, type PlayerEvent, type Reading } from './players.js'
 
 export type Role = 'host' | 'guest'
@@ -13,9 +14,10 @@ export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
   | { type: 'chat-reaction'; epoch: number; sequence: number; reactions: ChatReactions; reactionRevision: number }
   | { type: 'chat-error'; id: string; error: string }
 type ServerMessage = (PlaybackTimeline & { type: 'timeline' }) | Presence | ChatUpdate
-  | { type: 'resumed'; id: number; clientTime: number; serverTime: number; timeline: PlaybackTimeline; presence: Presence; suggestion: Suggestion | null; pollInterval?: number }
+  | { type: 'resumed'; id: number; clientTime: number; serverTime: number; timeline: PlaybackTimeline; presence: Presence; suggestion: Suggestion | null; queue?: VideoQueue; pollInterval?: number }
   | { type: 'pong'; clientTime: number; serverTime: number }
   | { type: 'suggestion'; suggestion: Suggestion | null }
+  | { type: 'video-queue'; queue: VideoQueue }
 
 export type PlayerView = {
   connection: Connection
@@ -82,6 +84,7 @@ export class RoomPlayer {
   private lastSeekAt = -Infinity
   private lastMessage = 0
   private lastReadySent: boolean | null = null
+  private endedRevision = -1
   constructor(
     private stage: HTMLElement,
     private roomId: string,
@@ -89,6 +92,7 @@ export class RoomPlayer {
     private onView: (view: PlayerView) => void,
     private onPresence: (presence: Presence) => void,
     private onSuggestion: (suggestion: Suggestion | null) => void,
+    private onQueue: (queue: VideoQueue) => void,
     private onChat: (update: ChatUpdate) => void,
   ) {
     try { this.youtubeConsent = localStorage.getItem('nrave-youtube-consent') === '1' } catch { /* Playable for this visit. */ }
@@ -204,10 +208,12 @@ export class RoomPlayer {
             this.driftStartedAt = null
             this.lastSeekAt = -Infinity
             this.lastPlayAttempt = -Infinity
+            this.endedRevision = -1
             this.startPolling(message.pollInterval)
           }
           this.onPresence(message.presence)
           this.onSuggestion(message.suggestion)
+          if (message.queue) this.onQueue(message.queue)
           this.applyTimeline(message.timeline)
           if (restoring) {
             for (const delay of [30, 95, 180]) {
@@ -227,6 +233,9 @@ export class RoomPlayer {
           break
         case 'suggestion':
           this.onSuggestion(message.suggestion)
+          break
+        case 'video-queue':
+          if (this.connection === 'connected') this.onQueue(message.queue)
           break
         case 'chat-snapshot': {
           if (this.connection !== 'connected') break
@@ -456,12 +465,11 @@ export class RoomPlayer {
       const actualPause = event === 'pause' && expectedPlaying && reading.mode === 'paused'
       const actualPlay = (event === 'play' || afterAutoplayBlock) && !expectedPlaying && reading.mode === 'playing'
       const actualSeek = event === 'seek' && Math.abs(reading.position - position) > 0.65
-      const finished = event === 'ended' && expectedPlaying && duration !== null && position > duration - 2
-      if (reading.mode !== 'ad' && !reading.error && (actualPause || actualPlay || actualSeek || finished)) {
+      if (reading.mode !== 'ad' && !reading.error && (actualPause || actualPlay || actualSeek)) {
         if (this.role === 'host') {
           const action = actualSeek ? 'seek' : actualPlay ? 'play' : 'pause'
           this.nativeRequest = { revision: state.revision, until: now + 1200 }
-          this.control(action, finished ? duration : reading.position, state.revision)
+          this.control(action, reading.position, state.revision)
         } else if (actualSeek && !expectedPlaying) {
           this.reconcile(true)
           return
@@ -614,6 +622,18 @@ export class RoomPlayer {
     if (reading?.duration && this.role === 'host' && this.confirmedDuration === null && !this.reportedDuration && reading.duration <= MAX_DURATION) {
       this.reportedDuration = true
       this.send({ type: 'duration', mediaVersion: this.mediaVersion, duration: reading.duration })
+    }
+    const duration = this.confirmedDuration ?? reading?.duration
+    if (reading?.mode === 'ended' && !reading.error && duration != null && state.playing && state.effectiveAt <= now
+      && state.revision === (this.timeline.pending.at(-1) ?? this.timeline.active).revision) {
+      const remaining = duration - positionAt(state, now, duration)
+      if (remaining <= 1.25) {
+        if (this.role === 'host' && remaining <= 0.7 && state.revision !== this.endedRevision
+          && this.send({ type: 'ended', mediaVersion: this.mediaVersion, observedRevision: state.revision })) this.endedRevision = state.revision
+        // Let the room reach the end without restarting an already ended local player.
+        this.emitView()
+        return
+      }
     }
     if (this.nativeRequest && (state.revision > this.nativeRequest.revision || performance.now() >= this.nativeRequest.until)) {
       this.nativeRequest = null

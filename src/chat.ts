@@ -58,6 +58,7 @@ export function bindChat(
   sendTyping: (typing: boolean) => boolean,
   sendReaction: (sequence: number, reaction: ChatReaction | null) => boolean,
 ) {
+  const heading = panel.querySelector<HTMLHeadingElement>('#chat-title')!
   const log = panel.querySelector<HTMLDivElement>('#chat-log')!
   const list = panel.querySelector<HTMLUListElement>('#chat-messages')!
   const form = panel.querySelector<HTMLFormElement>('#chat-form')!
@@ -136,10 +137,6 @@ export function bindChat(
 
   function renderTyping() {
     const active = connection === 'connected' && epoch !== null && peerTypingEpoch === epoch
-    if (active) {
-      const label = `${names[peerRole]} печатает…`
-      if (typing.textContent !== label) typing.textContent = label
-    }
     typing.hidden = !active
   }
 
@@ -152,7 +149,7 @@ export function bindChat(
   function setReply(entry: ChatEntry | null) {
     replying = entry
     reply.hidden = !entry
-    replyAuthor.textContent = entry ? `Ответ · ${names[entry.role]}` : ''
+    replyAuthor.textContent = entry ? 'Ответ' : ''
     replyText.textContent = entry ? chatExcerpt(entry.text) : ''
   }
 
@@ -267,18 +264,13 @@ export function bindChat(
       event.preventDefault()
       showActions(body, entry, false)
     })
-    const speaker = document.createElement('span')
-    speaker.className = 'message-author'
-    speaker.textContent = names[entry.role]
-    body.append(speaker)
+    body.setAttribute('aria-label', `${names[entry.role]}: ${entry.text}`)
     if (entry.reply) {
       const quote = document.createElement('span')
       quote.className = 'message-quote'
-      const author = document.createElement('strong')
-      author.textContent = names[entry.reply.role]
       const excerpt = document.createElement('span')
       excerpt.textContent = entry.reply.text
-      quote.append(author, excerpt)
+      quote.append(excerpt)
       body.append(quote)
     }
     const text = document.createElement('span')
@@ -418,6 +410,10 @@ export function bindChat(
   newest.addEventListener('click', () => scrollToBottom(true))
 
   return {
+    setPeerName(peerEpoch: number | null) {
+      const label = peerEpoch === null ? 'Чат' : roomNicknames(roomId, peerEpoch)[peerRole]
+      if (heading.textContent !== label) heading.textContent = label
+    },
     setConnection(state: Connection) {
       if (connection === state) return
       connection = state

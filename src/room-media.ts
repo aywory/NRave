@@ -1,0 +1,313 @@
+import { MediaError, parseMediaLink } from '../shared/media-links.js'
+import type { MediaSource } from '../shared/playback.js'
+import { UPLOAD_LIMIT_MIB } from '../shared/uploads.js'
+import { VIDEO_QUEUE_LIMIT, type VideoQueue } from '../shared/video-queue.js'
+import type { Role, Suggestion } from './sync.js'
+
+function platform(media: MediaSource) {
+  if (media.provider === 'file') {
+    if (media.url.startsWith('/')) return 'Файл'
+    return new URL(media.url).pathname.toLowerCase().endsWith('.webm') ? 'WebM' : 'MP4'
+  }
+  return { demo: 'Тестовое видео', youtube: 'YouTube', vk: 'VK Видео', rutube: 'RUTUBE' }[media.provider]
+}
+
+function queueTitle(media: MediaSource, service: string) {
+  if (media.id) return media.title === service ? media.id : media.title
+  if (media.provider !== 'file' || media.url.startsWith('/')) return media.title
+  const filename = new URL(media.url).pathname.split('/').at(-1) || media.title
+  try { return decodeURIComponent(filename) } catch { return filename }
+}
+
+export function mediaToolbarMarkup(host: boolean) {
+  const linkLabel = host ? 'Ссылка на видео' : 'Предложить видео'
+  const openLabel = host ? 'Открыть видео' : 'Отправить ведущему'
+  return `<div id="media-toolbar" class="media-toolbar">
+    <form id="media-form" class="media-link">
+      <label for="media-url" class="sr-only">${linkLabel}</label>
+      <input id="media-url" name="url" type="url" inputmode="url" maxlength="2048" placeholder="${host ? 'Вставить ссылку на видео' : 'Предложить видео'}" autocomplete="off" required />
+      <span id="media-provider" class="media-provider" hidden></span>
+      <button id="media-submit" class="media-submit" type="submit" aria-label="${openLabel}" title="${openLabel}"><span class="media-arrow" aria-hidden="true"></span></button>
+    </form>
+    ${host ? `<input id="media-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" aria-label="Файл с компьютера" hidden />
+      <button id="choose-file" class="media-icon-button" type="button" aria-label="Файл с компьютера" title="Файл с компьютера · MP4 или WebM до ${UPLOAD_LIMIT_MIB} МиБ"><span class="upload-icon" aria-hidden="true"></span></button>` : ''}
+    <button id="queue-toggle" class="media-icon-button" type="button" aria-label="Очередь видео" title="Очередь видео" aria-expanded="false" aria-controls="room-queue"><span class="queue-icon" aria-hidden="true"></span><span id="queue-count" class="queue-count" aria-hidden="true" hidden></span></button>
+    <div class="media-popover" id="media-popover" hidden>
+      <div id="media-notice" class="media-notice" hidden>
+        <p id="media-feedback" role="status"></p>
+        ${host ? '<progress id="upload-progress" max="100" value="0" aria-label="Загрузка файла" hidden></progress><button id="cancel-upload" class="text-button" type="button" hidden>Отменить загрузку</button>' : ''}
+      </div>
+      <section id="room-queue" class="video-queue" aria-labelledby="queue-title" hidden>
+        <div class="queue-heading"><h2 id="queue-title">Очередь</h2>${host ? '<button id="queue-add" class="button secondary" type="button" disabled>Добавить в очередь</button>' : ''}</div>
+        ${host ? '<div id="source-suggestion" class="source-suggestion" hidden><div><strong>Гость предложил видео</strong><span id="suggestion-title"></span></div><div class="suggestion-actions"><button id="open-suggestion" class="button secondary" type="button">Открыть</button><button id="queue-suggestion" class="button secondary" type="button">В очередь</button><button id="dismiss-suggestion" class="text-button" type="button">Отклонить</button></div></div>' : ''}
+        <p id="queue-empty" class="queue-empty">Очередь пуста</p>
+        <ol id="queue-items" class="queue-items" aria-label="Видео в очереди"></ol>
+        <div id="media-links" class="media-links" hidden><a id="original-link" href="#" target="_blank" rel="noopener" hidden>Открыть источник</a>${host ? '<button id="demo-reset" class="text-button" type="button" hidden>Вернуть тестовое видео</button>' : ''}</div>
+      </section>
+    </div>
+  </div>`
+}
+
+type MediaRequest = (path: string, body?: object) => Promise<unknown>
+
+export function bindRoomMedia(
+  toolbar: HTMLElement, roomId: string, role: Role, request: MediaRequest, messageOf: (error: unknown) => string,
+) {
+  const element = <T extends HTMLElement = HTMLElement>(id: string) => toolbar.querySelector<T>(`#${id}`)!
+  const host = role === 'host'
+  const form = element<HTMLFormElement>('media-form')
+  const url = element<HTMLInputElement>('media-url')
+  const submit = element<HTMLButtonElement>('media-submit')
+  const badge = element('media-provider')
+  const popover = element('media-popover')
+  const notice = element('media-notice')
+  const feedback = element('media-feedback')
+  const toggle = element<HTMLButtonElement>('queue-toggle')
+  const count = element('queue-count')
+  const drawer = element('room-queue')
+  const items = element<HTMLOListElement>('queue-items')
+  const empty = element('queue-empty')
+  const add = host ? element<HTMLButtonElement>('queue-add') : null
+  const choose = host ? element<HTMLButtonElement>('choose-file') : null
+  const original = element<HTMLAnchorElement>('original-link')
+  const reset = host ? element<HTMLButtonElement>('demo-reset') : null
+  const endpoint = `/api/rooms/${roomId}`
+  let selection: MediaSource | null = null
+  let queue: VideoQueue = { revision: -1, items: [] }
+  let current: MediaSource | null = null
+  let suggestion: Suggestion | null = null
+  let pending = false
+  let closed = false
+  let feedbackTimer = 0
+
+  function updateControls() {
+    const disabled = pending || closed
+    submit.disabled = disabled
+    if (choose) choose.disabled = disabled
+    if (add) add.disabled = disabled || !selection || queue.items.length >= VIDEO_QUEUE_LIMIT
+    for (const button of drawer.querySelectorAll<HTMLButtonElement>('button:not(#queue-add)')) button.disabled = disabled
+  }
+
+  function updateDraft() {
+    try { selection = parseMediaLink(url.value).media } catch { selection = null }
+    const source = selection ?? (!url.value && current?.provider !== 'demo' ? current : null)
+    badge.hidden = !source
+    if (source) {
+      badge.dataset.provider = source.provider
+      badge.textContent = platform(source)
+    }
+    updateControls()
+  }
+
+  function updatePopover() {
+    popover.hidden = drawer.hidden && notice.hidden
+  }
+
+  function setQueueOpen(open: boolean) {
+    drawer.hidden = !open
+    toggle.setAttribute('aria-expanded', String(open))
+    updatePopover()
+  }
+
+  function showFeedback(text: string, error = false, temporary = false) {
+    window.clearTimeout(feedbackTimer)
+    feedback.textContent = text
+    feedback.classList.toggle('error-text', error)
+    notice.hidden = !text
+    updatePopover()
+    if (temporary) feedbackTimer = window.setTimeout(() => showFeedback(''), 2800)
+  }
+
+  async function change(
+    operation: 'source' | 'suggestion' | 'queue', body: object,
+    { consume = false, close = false, success = '' } = {},
+  ) {
+    if (pending || closed) return
+    const draft = url.value
+    pending = true
+    updateControls()
+    showFeedback(operation === 'queue' && !('url' in body) ? 'Обновляем очередь…' : 'Проверяем ссылку…')
+    try {
+      await request(`${endpoint}/${operation}`, body)
+      if (closed) return
+      if (consume && url.value === draft) {
+        url.value = ''
+        updateDraft()
+      }
+      if (close) {
+        if (drawer.contains(document.activeElement)) toggle.focus({ preventScroll: true })
+        setQueueOpen(false)
+        if (document.activeElement === url) url.blur()
+      }
+      showFeedback(success, false, Boolean(success))
+    } catch (failure) {
+      if (!closed) showFeedback(messageOf(failure), true)
+    } finally {
+      pending = false
+      updateControls()
+    }
+  }
+
+  function enqueueDraft() {
+    if (selection) void change('queue', { action: 'add', url: url.value }, { consume: true, success: 'Добавлено в очередь.' })
+  }
+
+  toggle.addEventListener('click', () => setQueueOpen(Boolean(drawer.hidden)))
+  toolbar.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || drawer.hidden) return
+    event.preventDefault()
+    setQueueOpen(false)
+    toggle.focus({ preventScroll: true })
+  })
+  document.addEventListener('click', (event) => {
+    if (event.target instanceof Node && !toolbar.contains(event.target)) {
+      if (!drawer.hidden) setQueueOpen(false)
+      if (!pending && !notice.hidden) showFeedback('')
+    }
+  })
+  url.addEventListener('input', () => {
+    updateDraft()
+    if (!pending && !notice.hidden) showFeedback('')
+  })
+  form.addEventListener('submit', (event) => {
+    event.preventDefault()
+    updateDraft()
+    if (!selection) {
+      try { parseMediaLink(url.value) } catch (error) {
+        showFeedback(error instanceof MediaError ? error.message : messageOf(error), true)
+      }
+      return
+    }
+    if (host) void change('source', { url: url.value }, { consume: true, close: true })
+    else void change('suggestion', { url: url.value }, { consume: true, success: 'Предложение отправлено.' })
+  })
+  add?.addEventListener('click', enqueueDraft)
+
+  if (choose) {
+    const file = element<HTMLInputElement>('media-file')
+    const progress = element<HTMLProgressElement>('upload-progress')
+    const cancel = element<HTMLButtonElement>('cancel-upload')
+    let upload: AbortController | null = null
+    choose.addEventListener('click', () => file.click())
+    cancel.addEventListener('click', () => upload?.abort())
+    window.addEventListener('pagehide', () => upload?.abort())
+    file.addEventListener('change', async () => {
+      const selected = file.files?.[0]
+      file.value = ''
+      if (!selected || pending || closed) return
+      const controller = new AbortController()
+      upload = controller
+      pending = true
+      updateControls()
+      progress.value = 0
+      progress.hidden = false
+      cancel.hidden = false
+      showFeedback('Загружаем видео…')
+      try {
+        const { uploadVideo } = await import('./upload.js')
+        await uploadVideo(endpoint, selected, controller.signal, (fraction) => {
+          const percent = Math.floor(fraction * 100)
+          progress.value = percent
+          const label = percent < 100 ? `Загружаем видео… ${percent}%` : 'Готовим видео для комнаты…'
+          if (feedback.textContent !== label) feedback.textContent = label
+        })
+        setQueueOpen(false)
+        showFeedback('')
+      } catch (error) {
+        showFeedback(controller.signal.aborted ? 'Загрузка отменена.'
+          : error instanceof Error && error.name === 'UploadError' ? error.message : messageOf(error), !controller.signal.aborted)
+      } finally {
+        upload = null
+        pending = false
+        updateControls()
+        cancel.hidden = true
+        progress.hidden = true
+      }
+    })
+    reset?.addEventListener('click', () => void change('source', { demo: true }, { close: true }))
+    element('open-suggestion').addEventListener('click', () => {
+      if (suggestion) void change('source', { url: suggestion.url }, { close: true })
+    })
+    element('queue-suggestion').addEventListener('click', () => {
+      if (suggestion) void change('queue', { action: 'add', url: suggestion.url }, { success: 'Добавлено в очередь.' })
+    })
+    element('dismiss-suggestion').addEventListener('click', () => {
+      if (suggestion) void change('suggestion', { url: suggestion.url })
+    })
+  }
+
+  return {
+    hasDraft() {
+      return pending || !drawer.hidden || Boolean(url.value)
+    },
+    setMedia(media: MediaSource, terminal: boolean) {
+      if (closed !== terminal) {
+        closed = terminal
+        url.disabled = terminal
+        toggle.disabled = terminal
+        if (closed) {
+          setQueueOpen(false)
+          showFeedback('')
+        }
+        updateControls()
+      }
+      if (current === media) return
+      current = media
+      if (!url.value) updateDraft()
+      const demo = media.provider === 'demo'
+      original.hidden = demo || media.url.startsWith('/')
+      if (!original.hidden) original.href = media.url
+      if (reset) reset.hidden = demo
+      element('media-links').hidden = original.hidden && (!reset || reset.hidden)
+    },
+    setSuggestion(value: Suggestion | null) {
+      if (!host) return
+      suggestion = value
+      element('source-suggestion').hidden = !value
+      element('suggestion-title').textContent = value ? new URL(value.url).hostname + ' · ' + value.title : ''
+      toggle.title = value ? 'Очередь видео · гость предложил видео' : 'Очередь видео'
+      toggle.classList.toggle('has-suggestion', Boolean(value))
+    },
+    setQueue(value: VideoQueue) {
+      if (value.revision <= queue.revision) return
+      queue = value
+      count.textContent = String(value.items.length)
+      count.hidden = !value.items.length
+      empty.hidden = Boolean(value.items.length)
+      if (items.contains(document.activeElement)) toggle.focus({ preventScroll: true })
+      items.replaceChildren(...value.items.map(({ id, media }) => {
+        const row = document.createElement('li')
+        const copy = document.createElement('div')
+        copy.className = 'queue-copy'
+        const title = document.createElement('strong')
+        const service = platform(media)
+        title.textContent = queueTitle(media, service)
+        title.title = title.textContent
+        const label = document.createElement('span')
+        label.className = 'queue-platform'
+        label.textContent = service
+        copy.append(title, label)
+        row.append(copy)
+        if (host) {
+          const play = document.createElement('button')
+          play.className = 'queue-item-button queue-play'
+          play.type = 'button'
+          play.title = 'Включить'
+          play.setAttribute('aria-label', `Включить ${title.textContent}`)
+          play.innerHTML = '<span class="play-icon" aria-hidden="true"></span>'
+          play.addEventListener('click', () => void change('queue', { action: 'play', id }, { close: true }))
+          const remove = document.createElement('button')
+          remove.className = 'queue-item-button'
+          remove.type = 'button'
+          remove.title = 'Убрать из очереди'
+          remove.setAttribute('aria-label', `Убрать из очереди ${title.textContent}`)
+          remove.textContent = '×'
+          remove.addEventListener('click', () => void change('queue', { action: 'remove', id }))
+          row.append(play, remove)
+        }
+        return row
+      }))
+      updateControls()
+    },
+  }
+}

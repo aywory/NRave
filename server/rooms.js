@@ -8,6 +8,7 @@ import { ROOM_FILES_LIMIT } from '../shared/uploads.js'
 import { createLocalFileBucket } from './local-files.js'
 import { MediaError, parseMediaLink, selectMedia } from './media.js'
 import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles } from './room-files.js'
+import { advanceVideoQueue, applyVideoQueueAction, readVideoQueueAction, videoQueueSnapshot } from './video-queue.js'
 import {
   COOKIE_NAME, HOST_GRACE, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
   addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, emptyChat, newRoom,
@@ -78,19 +79,34 @@ function finishStart(room) {
   schedulePlayback(room, 'play', start.position, revision)
 }
 
+function armStartTimeout(room, start) {
+  start.timer = setTimeout(() => {
+    if (room.start !== start) return
+    clearStart(room, START_ERROR)
+    broadcast(room, playbackSnapshot(room))
+  }, Math.max(0, start.expiresAt - playbackTime())).unref()
+}
+
 function startTogether(room, position, observedRevision) {
   const now = playbackTime()
   const start = prepareStart(room, position, observedRevision, now)
   if (!start) return
-  start.timer = setTimeout(() => {
-    clearStart(room, START_ERROR)
-    broadcast(room, playbackSnapshot(room))
-  }, start.expiresAt - now).unref()
+  armStartTimeout(room, start)
   broadcast(room, playbackSnapshot(room, now))
 }
 
 function suggestionMessage(room) {
   return { type: 'suggestion', suggestion: room.suggestion }
+}
+
+function publishQueueChange(room, result) {
+  if (result.sourceChanged) {
+    if (room.start) armStartTimeout(room, room.start)
+    broadcast(room, playbackSnapshot(room))
+    broadcast(room, presence(room))
+  }
+  broadcast(room, { type: 'video-queue', queue: videoQueueSnapshot(room) })
+  if (result.suggestionChanged) broadcast(room, suggestionMessage(room))
 }
 
 function issueInvite(room) {
@@ -227,6 +243,21 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
 
     if (role !== 'host') return sendJson(response, 403, { error: 'Этим действием управляет ведущий.' })
 
+    if (operation === 'queue') {
+      let result
+      try {
+        const command = await readVideoQueueAction(await readJson(request), lookupYoutube)
+        if (getRoom(room.id) !== room) return sendJson(response, 404, { error: 'Комната закрыта.' })
+        result = applyVideoQueueAction(room, command, playbackTime())
+      } catch (error) {
+        if (!(error instanceof MediaError)) throw error
+        return sendJson(response, error.status, { error: error.message })
+      }
+      publishQueueChange(room, result)
+      await discardRoomFiles(bucket, result.files)
+      return sendJson(response, 200, { ok: true })
+    }
+
     if (operation === 'source') {
       const attempt = ++room.sourceRequest
       const input = await readJson(request)
@@ -341,7 +372,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
         const now = playbackTime()
         send(peer, {
           type: 'resumed', id: message.id, clientTime: message.clientTime, serverTime: now,
-          timeline: playbackSnapshot(room, now), presence: presence(room), suggestion: room.suggestion,
+          timeline: playbackSnapshot(room, now), presence: presence(room), suggestion: room.suggestion, queue: videoQueueSnapshot(room),
         })
         send(peer, { type: 'chat-snapshot', chat: chatSnapshot(room) })
       } else if (message.type === 'chat-sync') {
@@ -358,6 +389,12 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
         if (result?.typingChanged) broadcast(room, presence(room))
       } else if (message.mediaVersion !== room.mediaVersion) {
         send(peer, playbackSnapshot(room))
+      } else if (message.type === 'ended' && role === 'host') {
+        const result = advanceVideoQueue(room, message.observedRevision, playbackTime())
+        if (result) {
+          publishQueueChange(room, result)
+          void discardRoomFiles(bucket, result.files)
+        }
       } else if (message.type === 'prepared' && room.start?.id === message.startId) {
         startWaitingFor(room, role, false)
         finishStart(room)

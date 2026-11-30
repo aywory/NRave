@@ -7,7 +7,7 @@ export const HOST_GRACE = 10_000
 const START_TIMEOUT = 14_000
 const RUTUBE_START_TIMEOUT = 60_000
 export const COOKIE_NAME = 'nrave_session'
-export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|replace-guest|close|source|suggestion|socket)$/
+export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|replace-guest|close|source|suggestion|queue|socket)$/
 
 export function sessionCookie(cookies = '') {
   return cookies.match(/(?:^|;\s*)nrave_session=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1] ?? null
@@ -22,7 +22,7 @@ export function roleOf(room, session) {
 export function newRoom(id, host, now, wallTime = now) {
   return {
     id, host, guest: null, invite: null, expiresAt: wallTime + ROOM_LIFETIME,
-    media: DEMO_MEDIA, mediaVersion: 0, sourceRequest: 0, suggestion: null,
+    media: DEMO_MEDIA, mediaVersion: 0, sourceRequest: 0, suggestion: null, videoQueue: [], queueRevision: 0,
     upload: null, file: null,
     chat: emptyChat(0), start: null, startError: null, startSequence: 0,
     active: { revision: 0, playing: false, position: 0, effectiveAt: now, action: 'pause' },

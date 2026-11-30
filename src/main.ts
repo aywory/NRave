@@ -1,9 +1,9 @@
 import { DEMO_DURATION } from '../shared/playback.js'
 import { CHAT_LIMIT } from '../shared/chat.js'
-import { UPLOAD_LIMIT_MIB } from '../shared/uploads.js'
 import { watchAppUpdates } from './app-updates.js'
 import { bindChat } from './chat.js'
-import { RoomPlayer, type PlayerView, type Presence, type Role, type Suggestion } from './sync.js'
+import { bindRoomMedia, mediaToolbarMarkup } from './room-media.js'
+import { RoomPlayer, type PlayerView, type Presence, type Role } from './sync.js'
 import './style.css'
 
 const app = document.querySelector<HTMLDivElement>('#app')!
@@ -41,7 +41,7 @@ function showPrivacy() {
   document.title = 'Конфиденциальность — NRAVE'
   app.innerHTML = `${header()}<main class="shell message-page privacy-page">
     <h1>Конфиденциальность и условия</h1>
-    <p>NRAVE создаёт анонимную сессию в cookie, чтобы браузер мог вернуться на своё место в комнате. Cookie действует два дня с последнего входа. Сервер хранит выбранную ссылку, позицию, роли, последнее предложение и до 80 сообщений. Чат доступен участникам комнаты. Смена гостя очищает чат. Когда ведущий закрывает комнату, сервер удаляет её данные. Через 24 часа комната перестаёт открываться, а данные удаляются при очистке истёкших комнат.</p>
+    <p>NRAVE создаёт анонимную сессию в cookie, чтобы браузер мог вернуться на своё место в комнате. Cookie действует два дня с последнего входа. Сервер хранит выбранную ссылку, позицию, очередь видео, роли, последнее предложение и до 80 сообщений. Чат доступен участникам комнаты. Смена гостя очищает чат. Когда ведущий закрывает комнату, сервер удаляет её данные. Через 24 часа комната перестаёт открываться, а данные удаляются при очистке истёкших комнат.</p>
     <p>При загрузке видео NRAVE хранит временную копию для участников комнаты. Доступ заканчивается при смене видео, закрытии комнаты или через 24 часа с её создания. Истёкшие файлы удаляются при очистке комнат.</p>
     <p>При просмотре браузер обращается к выбранному источнику видео. Плееры YouTube, VK Видео и RUTUBE могут использовать собственные cookie, получать данные подключения и показывать рекламу. NRAVE использует YouTube API Services для проверки возможности встраивания и управления плеером.</p>
     <p>При подключении YouTube вы соглашаетесь с условиями сервиса YouTube и политикой конфиденциальности NRAVE. Согласие хранится в вашем браузере и удаляется вместе с данными сайта. ${youtubeTerms}, ${googlePrivacy}.</p>
@@ -127,6 +127,7 @@ function renderRoom(roomId: string, role: Role) {
   app.innerHTML = `<div class="room-screen" id="room-screen">
     <header class="site-header room-header">
       <div class="shell header-inner">${brand}
+        ${mediaToolbarMarkup(host)}
         <div class="room-tools">
           ${host ? '<button class="button secondary invite-button" id="invite-room" type="button" aria-label="Пригласить друга" title="Пригласить друга"><span class="invite-icon" aria-hidden="true">+</span><span class="invite-label">Пригласить<span class="invite-recipient"> друга</span></span></button>' : ''}
           <div id="room-menu" class="room-menu" data-open="false">
@@ -160,7 +161,7 @@ function renderRoom(roomId: string, role: Role) {
               <input id="seek" aria-label="Перемотка" class="seek" type="range" min="0" max="${DEMO_DURATION}" value="0" step="0.1" disabled />`
               : `<div class="guest-transport"><span class="play-icon" id="guest-transport-icon" aria-hidden="true"></span><span class="sr-only" id="guest-transport-state">На паузе</span></div>
               <progress id="progress" class="progress" value="0" max="${DEMO_DURATION}" aria-label="Позиция видео"></progress>`}
-            <div class="control-tray"><span class="time"><span id="position">00:00</span><span class="time-total" id="duration"> / 01:00</span></span><button class="control-button sound-button" id="sound" type="button" aria-label="Включить звук" title="Включить звук" hidden><span class="speaker-icon" aria-hidden="true"></span></button><button class="control-button" id="source-open" aria-controls="media-picker" aria-expanded="false" type="button">Видео</button></div>
+            <div class="control-tray"><span class="time"><span id="position">00:00</span><span class="time-total" id="duration"> / 01:00</span></span><button class="control-button sound-button" id="sound" type="button" aria-label="Включить звук" title="Включить звук" hidden><span class="speaker-icon" aria-hidden="true"></span></button></div>
           </div>
           <div class="connection-badge" id="connection" role="status"><span class="status-dot" aria-hidden="true"></span><span id="connection-text">Подключаемся</span></div>
           <div class="player-message" id="player-message" hidden><span id="player-message-text" role="status"></span><button class="button secondary" id="player-action" type="button" hidden></button></div>
@@ -168,19 +169,6 @@ function renderRoom(roomId: string, role: Role) {
             <div><strong>Подключить YouTube</strong><p>Плеер обращается к YouTube и может показывать рекламу. Продолжая, вы принимаете условия YouTube и политику NRAVE.</p><p>${youtubeTerms} · ${googlePrivacy} · <a href="/privacy" target="_blank" rel="noopener">Политика NRAVE</a></p></div>
             <button class="button primary" id="allow-youtube" type="button">Подключить YouTube</button>
           </div>
-        </section>
-        <section class="media-picker" id="media-picker" aria-label="Выбор видео" hidden>
-          <form id="media-form">
-            <label for="media-url">${host ? 'Ссылка на видео' : 'Предложить видео'}</label>
-            <div class="media-picker-row"><input id="media-url" name="url" type="url" inputmode="url" maxlength="2048" required placeholder="https://…" autocomplete="off" /><button id="media-submit" class="button primary" type="submit">${host ? 'Открыть видео' : 'Отправить ведущему'}</button></div>
-          </form>
-          <div class="media-picker-footer"><span>YouTube, VK Видео, RUTUBE, MP4 или WebM</span><a id="original-link" href="#" target="_blank" rel="noopener" hidden>Открыть источник</a>${host ? '<button id="demo-reset" class="text-button" type="button" hidden>Вернуть тестовое видео</button>' : ''}</div>
-          ${host ? `<div class="upload-controls"><input id="media-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" aria-label="Файл с компьютера" hidden />
-            <button id="choose-file" class="button secondary" type="button">Файл с компьютера</button><span id="upload-limit">MP4 или WebM до ${UPLOAD_LIMIT_MIB} МиБ</span>
-            <progress id="upload-progress" max="100" value="0" aria-label="Загрузка файла" hidden></progress>
-            <button id="cancel-upload" class="text-button" type="button" hidden>Отменить загрузку</button></div>` : ''}
-          <p id="media-feedback" class="media-feedback" role="status" hidden></p>
-          ${host ? '<div id="source-suggestion" class="source-suggestion" hidden><div><strong>Гость предложил видео</strong><span id="suggestion-title"></span></div><div class="suggestion-actions"><button id="open-suggestion" class="button secondary" type="button">Открыть</button><button id="dismiss-suggestion" class="text-button" type="button">Отклонить</button></div></div>' : ''}
         </section>
         </div>
         <section class="chat-panel" id="chat-panel" aria-labelledby="chat-title">
@@ -194,7 +182,7 @@ function renderRoom(roomId: string, role: Role) {
               <div id="chat-scrollbar" class="chat-scrollbar" aria-hidden="true" hidden><span class="chat-scroll-thumb"></span></div>
               <button id="chat-new" class="button secondary chat-new" type="button" hidden>Новые сообщения</button>
             </div>
-            <span id="chat-typing" class="chat-typing" role="status" hidden></span>
+            <span id="chat-typing" class="chat-typing" role="status" hidden>Печатает…</span>
           </div>
           <p id="chat-feedback" class="chat-feedback" role="status" hidden></p>
           <form id="chat-form" class="chat-form">
@@ -222,11 +210,11 @@ function renderRoom(roomId: string, role: Role) {
   const position = element('position')
   const totalTime = element('duration')
   const mediaTitle = element('media-title')
-  const original = element<HTMLAnchorElement>('original-link')
   const sound = element<HTMLButtonElement>('sound')
   const playerMessage = element('player-message')
   const playerMessageText = element('player-message-text')
   const playerAction = element<HTMLButtonElement>('player-action')
+  const media = bindRoomMedia(element('media-toolbar'), roomId, role, post, messageOf)
   const chat = bindChat(element('chat-panel'), roomId, role,
     (text, replyTo, retryId) => player.sendChat(text, replyTo, retryId), (typing) => player.sendTyping(typing),
     (sequence, reaction) => player.sendReaction(sequence, reaction))
@@ -235,7 +223,6 @@ function renderRoom(roomId: string, role: Role) {
     replaced: 'Комната в другой вкладке', closed: 'Комната закрыта', removed: 'Доступ завершён',
   }
   let view: PlayerView
-  let mediaUrl = ''
   let dragging = false
   let actionForMessage: (() => void) | undefined
 
@@ -288,15 +275,9 @@ function renderRoom(roomId: string, role: Role) {
         stage.removeAttribute('aria-label')
       }
     }
-    if (mediaUrl !== view.media.url) {
-      mediaUrl = view.media.url
-      if (!demo) original.href = mediaUrl
-    }
-    original.hidden = demo || terminal || view.media.url.startsWith('/')
+    media.setMedia(view.media, terminal)
     sound.hidden = demo || !view.ready || terminal
-    element<HTMLButtonElement>('source-open').disabled = terminal
     if (terminal) {
-      element('media-picker').hidden = true
       element('chat-panel').dataset.peerOnline = 'false'
     }
     const soundLabel = view.muted ? 'Включить звук' : 'Выключить звук'
@@ -304,7 +285,6 @@ function renderRoom(roomId: string, role: Role) {
     sound.title = soundLabel
     sound.setAttribute('aria-pressed', String(!view.muted))
     element('youtube-consent').hidden = !view.consentNeeded
-    if (host) element('demo-reset').hidden = demo
 
     let notice = ''
     let buttonLabel = ''
@@ -346,19 +326,19 @@ function renderRoom(roomId: string, role: Role) {
     playerAction.hidden = !actionForMessage
   }
 
-  const updateSuggestion = bindMediaPicker(roomId, role)
   const player = new RoomPlayer(stage, roomId, role, renderView, (presence) => {
     renderPresence(presence, role)
+    chat.setPeerName(!host || presence.guestJoined ? presence.guestEpoch : null)
     chat.setPeerTyping((host ? presence.guest : presence.host).typingFor ?? 0, presence.guestEpoch)
-  }, updateSuggestion, chat.receive)
+  }, media.setSuggestion, media.setQueue, chat.receive)
   const screen = element('room-screen')
   fitMobileRoom(screen)
   const chatInput = element<HTMLTextAreaElement>('chat-input')
   const roomMenu = element('room-menu')
   const dismissRoomMenu = bindRoomMenu(roomMenu)
   watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
-    && roomMenu.dataset.open !== 'true' && !chatInput.value && !screen.querySelector(
-      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #media-picker:not([hidden]), #invite-dialog:not([hidden]), #cancel-upload:not([hidden])',
+    && roomMenu.dataset.open !== 'true' && !media.hasDraft() && !chatInput.value && !screen.querySelector(
+      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #invite-dialog:not([hidden])',
     ))
   screen.addEventListener('click', (event) => {
     if (event.isTrusted && view.needsActivation && stage.hasAttribute('data-tap-to-play')) player.resumeFromGesture()
@@ -458,117 +438,6 @@ function fitMobileRoom(screen: HTMLElement) {
   screen.addEventListener('focusin', resize)
   screen.addEventListener('focusout', resize)
   resize()
-}
-
-function bindMediaPicker(roomId: string, role: Role) {
-  const form = element<HTMLFormElement>('media-form')
-  const url = element<HTMLInputElement>('media-url')
-  const submit = element<HTMLButtonElement>('media-submit')
-  const feedback = element('media-feedback')
-  const picker = element('media-picker')
-  const toggle = element('source-open')
-  const choose = role === 'host' ? element<HTMLButtonElement>('choose-file') : null
-  let pending = false
-  let suggestion: Suggestion | null = null
-  const endpoint = `/api/rooms/${roomId}`
-  function setPicker(open: boolean) {
-    picker.hidden = !open
-    toggle.setAttribute('aria-expanded', String(open))
-  }
-  toggle.addEventListener('click', () => setPicker(Boolean(picker.hidden)))
-
-  function setPending(value: boolean) {
-    pending = value
-    submit.disabled = value
-    if (choose) choose.disabled = value
-  }
-
-  async function change(operation: 'source' | 'suggestion', body: object, success: string) {
-    if (pending) return
-    setPending(true)
-    feedback.textContent = 'Проверяем ссылку…'
-    feedback.hidden = false
-    feedback.classList.remove('error-text')
-    try {
-      await post(`${endpoint}/${operation}`, body)
-      url.value = ''
-      feedback.textContent = success
-      feedback.hidden = !success
-      if (operation === 'source') setPicker(false)
-    } catch (failure) {
-      feedback.classList.add('error-text')
-      feedback.textContent = messageOf(failure)
-    } finally {
-      setPending(false)
-    }
-  }
-
-  form.addEventListener('submit', (event) => {
-    event.preventDefault()
-    if (role === 'host') void change('source', { url: url.value }, '')
-    else void change('suggestion', { url: url.value }, 'Предложение отправлено.')
-  })
-  if (choose) {
-    const file = element<HTMLInputElement>('media-file')
-    const progress = element<HTMLProgressElement>('upload-progress')
-    const cancel = element<HTMLButtonElement>('cancel-upload')
-    const limit = element('upload-limit')
-    let upload: AbortController | null = null
-    choose.addEventListener('click', () => file.click())
-    cancel.addEventListener('click', () => upload?.abort())
-    window.addEventListener('pagehide', () => upload?.abort())
-    file.addEventListener('change', async () => {
-      const selected = file.files?.[0]
-      file.value = ''
-      if (!selected || pending) return
-      const controller = new AbortController()
-      upload = controller
-      setPending(true)
-      limit.hidden = true
-      progress.value = 0
-      progress.hidden = false
-      cancel.hidden = false
-      feedback.hidden = false
-      feedback.classList.remove('error-text')
-      feedback.textContent = 'Загружаем видео…'
-      try {
-        const { uploadVideo } = await import('./upload.js')
-        await uploadVideo(endpoint, selected, controller.signal, (fraction) => {
-          const percent = Math.floor(fraction * 100)
-          progress.value = percent
-          const label = percent < 100 ? 'Загружаем видео… ' + percent + '%' : 'Готовим видео для комнаты…'
-          if (feedback.textContent !== label) feedback.textContent = label
-        })
-        url.value = ''
-        feedback.hidden = true
-        setPicker(false)
-      } catch (error) {
-        if (!controller.signal.aborted) feedback.classList.add('error-text')
-        feedback.textContent = controller.signal.aborted ? 'Загрузка отменена.'
-          : error instanceof Error && error.name === 'UploadError' ? error.message : messageOf(error)
-      } finally {
-        upload = null
-        setPending(false)
-        cancel.hidden = true
-        progress.hidden = true
-        limit.hidden = false
-      }
-    })
-    element('demo-reset').addEventListener('click', () => void change('source', { demo: true }, ''))
-    element('open-suggestion').addEventListener('click', () => {
-      if (suggestion) void change('source', { url: suggestion.url }, '')
-    })
-    element('dismiss-suggestion').addEventListener('click', () => {
-      if (suggestion) void change('suggestion', { url: suggestion.url }, '')
-    })
-  }
-  return (value: Suggestion | null) => {
-    if (role !== 'host') return
-    suggestion = value
-    element('source-suggestion').hidden = !value
-    element('suggestion-title').textContent = value?.title ?? ''
-    toggle.textContent = value ? 'Предложение' : 'Видео'
-  }
 }
 
 function bindInvite(roomId: string, dismissRoomMenu: () => void) {
