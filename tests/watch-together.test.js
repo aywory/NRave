@@ -1074,7 +1074,7 @@ async function readyForSource(page, provider) {
     const ready = view?.dataset.provider === provider && host?.textContent === 'Готов к просмотру'
       && guest?.textContent === 'Готов к просмотру'
     return ready
-  }, provider, { timeout: 25_000 }).catch(async (error) => {
+  }, provider, { timeout: provider === 'rutube' ? 45_000 : 25_000 }).catch(async (error) => {
     const text = await page.locator('#player-message-text').textContent()
     throw new Error(text || error.message)
   })
@@ -1197,6 +1197,112 @@ function sampleYoutubeMetadata(endpoint, options) {
     contentDetails: { duration: 'PT22M24S' }, snippet: { title: 'YouTube IFrame API example', liveBroadcastContent: 'none' },
   }] })
 }
+
+test('RUTUBE продолжает синхронизацию после рекламных событий', { timeout: 40_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  const [chrome, gecko] = await Promise.all([chromium.launch(), firefox.launch()])
+  const [host, guest] = await Promise.all([chrome.newPage(), gecko.newPage()])
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([chrome.close(), gecko.close(), app.close?.()]))
+  const pages = [host, guest]
+  await guest.addInitScript(() => {
+    if (window !== window.parent) return
+    const timeout = window.setTimeout.bind(window)
+    window.setTimeout = (callback, delay, ...args) => timeout(callback, delay === 18_000 ? 100 : delay, ...args)
+  })
+  await Promise.all(pages.map((page) => page.route(`https://rutube.ru/play/embed/${SAMPLE_RUTUBE_ID}**`, (route) => route.fulfill({
+    contentType: 'text/html',
+    body: `<!doctype html><script>
+      const origin = ${JSON.stringify(app.origin)}
+      const videoId = ${JSON.stringify(SAMPLE_RUTUBE_ID)}
+      let position = 0, startedAt = 0, playing = false, seeks = 0
+      const time = () => position + (playing ? (performance.now() - startedAt) / 1000 : 0)
+      const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
+      const stamp = () => send('player:currentTime', { time: time(), duration: 60, videoId })
+      const change = state => send('player:changeState', { state })
+      const setPlaying = value => {
+        position = time()
+        startedAt = performance.now()
+        playing = value
+        stamp()
+        change(value ? 'playing' : 'pause')
+      }
+      window.rutube = {
+        get playing() { return playing },
+        get seeks() { return seeks },
+        time,
+        pause: () => setPlaying(false),
+        announceAd: () => change('advert'),
+        startAd() {
+          position = time()
+          playing = false
+          send('player:rollState', { state: 'play' })
+          send('player:currentTime', { time: 7, duration: 15, videoId: 'advert' })
+        },
+        finishAd() {
+          send('player:rollState', { state: 'complete' })
+          setPlaying(true)
+        },
+      }
+      addEventListener('message', ({ source, origin: sender, data }) => {
+        if (source !== parent || sender !== origin) return
+        const command = JSON.parse(data)
+        if (command.type === 'player:play') setPlaying(true)
+        if (command.type === 'player:pause') setPlaying(false)
+        if (command.type === 'player:setCurrentTime') {
+          position = command.data.time
+          startedAt = performance.now()
+          if (playing) change('advert')
+          change('seeking')
+          setTimeout(() => { stamp(); change('seeked'); seeks += 1 }, 80)
+        }
+      })
+      setTimeout(() => {
+        send('player:ready', { videoId })
+        send('player:durationChange', { duration: 60 })
+      }, 500)
+      setInterval(() => { if (playing) stamp() }, 250)
+    </script>`,
+  }))))
+  await openRoom(host, guest, app.origin, false)
+  const ready = Promise.all(pages.map((page) => readyForSource(page, 'rutube')))
+  const warning = guest.getByText('Плеер RUTUBE пока не ответил.', { exact: false })
+  const [frames] = await Promise.all([
+    ready,
+    warning.waitFor({ state: 'visible', timeout: 12_000 }),
+    openSource(host, guest, { link: `https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/` }),
+  ])
+  const [hostFrame, guestFrame] = frames
+  async function startPlayback() {
+    await host.getByRole('button', { name: 'Воспроизвести', exact: true }).click()
+    await guest.waitForFunction(() => document.querySelector('#guest-transport-state')?.textContent === 'Идёт просмотр'
+      && document.querySelector('#player-stage')?.getAttribute('aria-busy') === 'false')
+  }
+  const adNotice = guest.getByText('Идёт реклама. После неё плеер вернётся к общей позиции.')
+
+  await startPlayback()
+  const seeks = await hostFrame.evaluate(() => window.rutube.seeks)
+  await seekTo(host, 18)
+  await hostFrame.waitForFunction((seeks) => window.rutube.seeks > seeks, seeks)
+  await hostFrame.evaluate(() => window.rutube.pause())
+  await guestFrame.waitForFunction((maxGap) => !window.rutube.playing && Math.abs(window.rutube.time() - 18) < maxGap,
+    MAX_GAP_SECONDS, { timeout: 2000 })
+  await adNotice.waitFor({ state: 'hidden' })
+
+  await startPlayback()
+  await guestFrame.evaluate(() => window.rutube.announceAd())
+  await adNotice.waitFor({ state: 'visible' })
+  await adNotice.waitFor({ state: 'hidden', timeout: 2500 })
+  await guestFrame.evaluate(() => window.rutube.startAd())
+  await adNotice.waitFor({ state: 'visible' })
+  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await seekTo(host, 27)
+  await hostFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 27)
+  await guestFrame.evaluate(() => window.rutube.finishAd())
+  await guestFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 27, undefined, { timeout: 2000 })
+  await adNotice.waitFor({ state: 'hidden' })
+})
 
 test('Приглашение и синхронизация в двух браузерах', { timeout: process.env.NRAVE_TEST_ORIGIN ? 220_000 : 135_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN

@@ -443,17 +443,21 @@ export class RoomPlayer {
     placeholder.textContent = this.media.provider === 'youtube' && !this.youtubeConsent ? 'YouTube' : 'Загружаем видео…'
     this.stage.replaceChildren(placeholder)
     if (this.media.provider === 'youtube' && !this.youtubeConsent) return
-    this.player = mountPlayer(this.stage, this.media, this.media.provider === 'demo' || this.muted, (event) => {
-      if (epoch === this.playerEpoch) this.handlePlayerEvent(event)
+    this.player = mountPlayer(this.stage, this.media, this.media.provider === 'demo' || this.muted, (event, nativeControl) => {
+      if (epoch === this.playerEpoch) this.handlePlayerEvent(event, nativeControl)
     })
   }
 
-  private handlePlayerEvent(event?: PlayerEvent) {
+  private handlePlayerEvent(event?: PlayerEvent, nativeControl = false) {
+    if (event === 'resync') {
+      this.reconcile(true)
+      return
+    }
     const now = performance.now()
     const state = this.timeline?.pending.at(-1) ?? this.timeline?.active
     const afterAutoplayBlock = event === 'activated'
     if (this.connection === 'connected' && !document.hidden && state && !this.timeline?.start && this.player && event && event !== 'update'
-      && (afterAutoplayBlock || now > this.ignorePlayerEventsUntil)) {
+      && (afterAutoplayBlock || nativeControl || now > this.ignorePlayerEventsUntil)) {
       const reading = this.player.read()
       const duration = this.confirmedDuration ?? reading.duration
       const position = positionAt(state, this.serverTime(), duration)
