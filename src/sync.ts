@@ -1,4 +1,4 @@
-import { DEMO_MEDIA, MAX_DURATION, otherRole, positionAt, type MediaSource, type PlaybackIssue, type PlaybackStart, type PlaybackTimeline, type RoomRole } from '../shared/playback.js'
+import { DEMO_MEDIA, MAX_DURATION, otherRole, positionAt, type MediaSource, type PlaybackIssue, type PlaybackStart, type PlaybackState, type PlaybackTimeline, type RoomRole } from '../shared/playback.js'
 import { CHAT_LIMIT, type ChatCursor, type ChatEntry, type ChatReaction, type ChatReactions, type ChatSnapshot } from '../shared/chat.js'
 import type { VideoQueue } from '../shared/video-queue.js'
 import { mountPlayer, type Player, type PlayerEvent, type Reading } from './players.js'
@@ -44,6 +44,8 @@ export type PlayerView = {
 
 type ClockSample = { rtt: number; offset: number; receivedAt: number }
 type Preparation = { id: number; phase: 'starting' | 'pausing' | 'ready'; attemptedAt: number }
+type RutubeCorrection = { revision: number; startedAt: number; attempts: number; alignedAt: number | null }
+type RutubeSample = { position: number; revision: number; controlVersion: number; moving: boolean }
 
 const RATE_ADJUST_DRIFT = 0.20
 const RATE_SETTLED_DRIFT = 0.08
@@ -51,8 +53,9 @@ const CATCH_UP_DRIFT = 0.84
 const CATCH_UP_DELAY_MS = 400
 const SEEK_COOLDOWN_MS = 2800
 const SEEK_BUFFER_MARGIN = 0.25
-const RUTUBE_COLD_SEEK_DRIFT = 4
-const RUTUBE_COLD_SEEK_COOLDOWN_MS = 12_000
+const RUTUBE_RECOVERY_DRIFT = 4
+const RUTUBE_CORRECTION_INTERVAL_MS = 6200
+const RUTUBE_LOADING_DELAY_MS = 500
 const RESUME_BUFFER_WAIT_MS = 2400
 const PEER_POSITION_INTERVAL_MS = 800
 
@@ -93,6 +96,10 @@ export class RoomPlayer {
   private lastSeekAt = -Infinity
   private rutubeSeekRetryRevision = -1
   private rutubeRestartRevision = -1
+  private rutubeCorrection: RutubeCorrection | null = null
+  private lastRutubeCorrectionAt = -Infinity
+  private rutubeLoadingSince: number | null = null
+  private lastRutubeSample: RutubeSample | null = null
   private lastMessage = 0
   private lastReadySent: string | null = null
   private lastPositionSent: number | null = null
@@ -328,12 +335,19 @@ export class RoomPlayer {
 
   private applyTimeline(timeline: PlaybackTimeline) {
     const newest = timeline.pending.at(-1) ?? timeline.active
+    const previous = this.timeline?.pending.at(-1) ?? this.timeline?.active
     const controlVersion = timeline.control?.version ?? 0
     if (timeline.mediaVersion < this.mediaVersion || newest.revision < this.appliedRevision || controlVersion < this.controlVersion) return
     if (controlVersion !== this.controlVersion) {
       this.nativeRequest = null
       this.endedRevision = -1
       this.reportedDuration = false
+      this.rutubeCorrection = null
+    }
+    if (timeline.media.provider === 'rutube' && newest.advancing !== undefined && previous?.revision === newest.revision) {
+      const now = this.serverTime()
+      const change = positionAt(newest, now, timeline.media.duration) - positionAt(previous, now, timeline.media.duration)
+      if (Math.abs(change) > RUTUBE_RECOVERY_DRIFT) this.rutubeCorrection = null
     }
     this.timeline = timeline
     this.confirmedDuration = timeline.media.duration
@@ -490,6 +504,9 @@ export class RoomPlayer {
     this.resumeSeekRevision = null
     this.driftStartedAt = null
     this.lastSeekAt = -Infinity
+    this.rutubeCorrection = null
+    this.lastRutubeCorrectionAt = -Infinity
+    this.rutubeLoadingSince = null
     this.lastPlayAttempt = -Infinity
     this.ignorePlayerEventsUntil = performance.now() + 900
     this.stage.dataset.provider = this.media.provider
@@ -643,24 +660,52 @@ export class RoomPlayer {
     this.driftStartedAt = needsSeek ? this.driftStartedAt ?? now : null
     const bufferedAhead = reading.bufferedAhead
     // Let the decoder keep playing until the destination has data to continue from.
-    const canSeekWithinBuffer = reading.bufferedRanges?.some(({ start, end }) => position >= start && position + SEEK_BUFFER_MARGIN <= end)
-      ?? (bufferedAhead === undefined || bufferedAhead >= drift + SEEK_BUFFER_MARGIN)
-    if (this.driftStartedAt !== null && reading.seekable && now - this.lastSeekAt >= SEEK_COOLDOWN_MS) {
-      const driftAge = now - this.driftStartedAt
-      const bufferedSeek = canSeekWithinBuffer && driftAge >= CATCH_UP_DELAY_MS
-      // A large gap can put the room beyond the entire buffer. Reload that segment sparingly.
-      const coldSeek = reading.bufferedRanges !== undefined && drift >= RUTUBE_COLD_SEEK_DRIFT && driftAge >= SEEK_COOLDOWN_MS
-        && now - this.lastSeekAt >= RUTUBE_COLD_SEEK_COOLDOWN_MS
-      if (bufferedSeek || coldSeek) {
-        this.seekPlayer(player, position, true, now)
-        return
-      }
+    const canSeekWithinBuffer = bufferedAhead === undefined || bufferedAhead >= drift + SEEK_BUFFER_MARGIN
+    if (this.driftStartedAt !== null && now - this.driftStartedAt >= CATCH_UP_DELAY_MS && canSeekWithinBuffer
+      && reading.seekable && now - this.lastSeekAt >= SEEK_COOLDOWN_MS) {
+      this.seekPlayer(player, position, true, now)
+      return
     }
     if (!player.setRate) return
     const rate = reading.rate ?? 1
     const slowDown = drift < -(rate < 1 ? RATE_SETTLED_DRIFT : RATE_ADJUST_DRIFT)
     const speedUp = drift > (rate > 1 ? RATE_SETTLED_DRIFT : RATE_ADJUST_DRIFT) && (bufferedAhead ?? 0) >= 0.5
     player.setRate(slowDown ? 0.95 : speedUp ? 1.05 : 1)
+  }
+
+  private correctRutubeDrift(player: Player, reading: Reading, state: PlaybackState, position: number, playing: boolean, now: number) {
+    const correction = this.rutubeCorrection
+    if (this.role === this.controller || state.advancing === undefined || (playing && !state.advancing)
+      || !reading.seekable || reading.seekPending || reading.mode === 'buffering') {
+      if (correction) correction.alignedAt = null
+      return
+    }
+    const gap = Math.abs(position - reading.position)
+    if (gap <= (playing ? 0.85 : 0.55)) {
+      if (correction && (!playing || reading.mode === 'playing')) {
+        correction.alignedAt ??= now
+        if (now - correction.alignedAt >= 1400) this.rutubeCorrection = null
+      }
+      return
+    }
+    const attempt = correction?.revision === state.revision
+      ? correction : (this.rutubeCorrection = { revision: state.revision, startedAt: now, attempts: 0, alignedAt: null })
+    attempt.alignedAt = null
+    const largeGap = gap >= RUTUBE_RECOVERY_DRIFT
+    if (attempt.attempts >= 2 || now - attempt.startedAt < 650
+      || now - this.lastSeekAt < (attempt.attempts ? RUTUBE_CORRECTION_INTERVAL_MS : 1700)
+      || (playing && reading.mode !== 'playing' && !largeGap)) return
+
+    // The leader keeps playing while the guest's seek is applied, even after a rewind.
+    const lead = playing ? Math.min(gap, 0.85) : 0
+    const target = Math.min(position + lead, reading.duration ?? this.confirmedDuration ?? MAX_DURATION)
+    const buffered = reading.bufferedRanges?.some(({ start, end }) => target >= start && target + SEEK_BUFFER_MARGIN <= end)
+    if (buffered === false && !largeGap && now - attempt.startedAt < 4000) return
+
+    // Large playback delays are recovered without continuously restarting the decoder.
+    attempt.attempts += 1
+    this.lastRutubeCorrectionAt = now
+    this.seekPlayer(player, target, playing, now)
   }
 
   private reconcile(force = false, gesture = false) {
@@ -715,7 +760,7 @@ export class RoomPlayer {
       const position = positionAt(state, now, duration)
       const playing = state.playing && (duration === null || position < duration)
       const nativeVideo = Boolean(player.setRate)
-      const seekAcknowledgement = reading.seekPending !== undefined
+      const rutube = reading.seekPending !== undefined
       const seekGap = Math.abs(position - reading.position)
       if (this.resumeSeekRevision !== null) {
         if (!playing || this.resumeSeekRevision !== state.revision || force) this.resumeSeekRevision = null
@@ -724,11 +769,12 @@ export class RoomPlayer {
           return
         }
       }
-      if (state.revision !== this.appliedRevision || force) {
+      if (state.revision !== this.appliedRevision || (force && !rutube)) {
         this.driftStartedAt = null
         const starting = playing && (state.action === 'play' || this.appliedRevision < 0) && !force
         const seekTolerance = nativeVideo ? (starting ? 0.12 : 0.025)
-          : state.action === 'seek' ? 0.05 : seekAcknowledgement ? 0.45 : force ? 0.05 : 0.18
+          : rutube && (this.role === this.controller || state.action !== 'seek') ? 0.45
+            : state.action === 'seek' || force ? 0.05 : 0.18
         const needsSeek = seekGap > seekTolerance
         const newCommand = this.appliedRevision >= 0 && state.revision > this.appliedRevision
         // Apply the latest room position once the iframe has replied to the previous seek.
@@ -736,7 +782,7 @@ export class RoomPlayer {
         const resumeBeforePlaying = playing && nativeVideo && this.appliedRevision < 0 && reading.mode !== 'playing' && !gesture
         if (!needsSeek || canSeek) this.appliedRevision = state.revision
         if (!playing && (reading.mode === 'playing' || reading.mode === 'buffering' || reading.playPending
-          || (seekAcknowledgement && newCommand && state.action === 'pause'))) {
+          || (rutube && newCommand && state.action === 'pause'))) {
           this.expectPlayerEvents()
           player.pause()
         }
@@ -748,27 +794,30 @@ export class RoomPlayer {
             return
           }
         } else player.setRate?.(1)
-      } else if (playing && reading.mode === 'playing' && !reading.seekPending) {
-        this.correctDrift(player, reading, position, observedAt)
-      } else if (reading.seekPending === false && reading.seekable && (reading.mode === 'paused' || reading.mode === 'ended')
-        && (playing ? reading.seekUnconfirmed && seekGap > RUTUBE_COLD_SEEK_DRIFT : seekGap > 0.65)
-        && observedAt - this.lastSeekAt >= SEEK_COOLDOWN_MS) {
+      } else if (rutube && reading.seekUnconfirmed && !reading.seekPending && reading.mode !== 'buffering'
+        && this.lastSeekAt !== this.lastRutubeCorrectionAt && seekGap > 0.65 && observedAt - this.lastSeekAt >= SEEK_COOLDOWN_MS
+        && (this.rutubeSeekRetryRevision !== state.revision
+          || (seekGap > RUTUBE_RECOVERY_DRIFT && this.rutubeRestartRevision !== state.revision))) {
         if (this.rutubeSeekRetryRevision !== state.revision) {
           this.rutubeSeekRetryRevision = state.revision
           this.seekPlayer(player, position, playing, observedAt)
-        } else if (reading.seekUnconfirmed && seekGap > RUTUBE_COLD_SEEK_DRIFT && this.rutubeRestartRevision !== state.revision) {
+        } else {
           this.rutubeRestartRevision = state.revision
           this.openPlayer()
           this.emitView()
           return
         }
+      } else if (rutube) {
+        this.correctRutubeDrift(player, reading, state, position, playing, observedAt)
+      } else if (playing && reading.mode === 'playing') {
+        this.correctDrift(player, reading, position, observedAt)
       } else {
         this.driftStartedAt = null
         player.setRate?.(1)
       }
       const playAllowed = nativeVideo || (document.visibilityState === 'visible' && this.stageInView())
       const canStart = (reading.mode !== 'buffering' || (gesture && nativeVideo && reading.needsActivation))
-        && (!seekAcknowledgement || !player.read().seekPending)
+        && (!rutube || !player.read().seekPending)
       const retryMuted = reading.needsActivation && !this.muted && !gesture
       if (playing && (gesture || playAllowed) && (gesture || !reading.needsActivation || retryMuted) && reading.mode !== 'playing'
         && canStart && (gesture || observedAt - this.lastPlayAttempt > 650)) {
@@ -802,8 +851,12 @@ export class RoomPlayer {
     const preparing = Boolean(this.timeline?.start)
     const playing = preparing || Boolean(latest?.playing && (duration === null || positionAt(latest, Math.max(latest.effectiveAt, this.serverTime()), duration) < duration))
     const ready = Boolean(reading?.ready && !reading.error)
-    const rutubeStarting = this.media.provider === 'rutube' && playing && reading?.mode === 'paused' && !reading.needsActivation
-    const buffering = this.resumeSeekRevision !== null || reading?.mode === 'buffering' || reading?.seekPending === true || rutubeStarting
+    const now = performance.now()
+    const rutube = this.media.provider === 'rutube'
+    const rutubeStarting = rutube && playing && reading?.mode === 'paused' && !reading.needsActivation
+    const rawBuffering = this.resumeSeekRevision !== null || reading?.mode === 'buffering' || rutubeStarting
+    this.rutubeLoadingSince = rutube && rawBuffering ? this.rutubeLoadingSince ?? now : null
+    const buffering = rawBuffering && (!rutube || now - (this.rutubeLoadingSince ?? now) >= RUTUBE_LOADING_DELAY_MS)
     const advertising = reading?.mode === 'ad'
     const consentNeeded = this.media.provider === 'youtube' && !this.youtubeConsent
     const available = ready && !document.hidden && !reading?.needsActivation && !advertising && !buffering
@@ -816,14 +869,23 @@ export class RoomPlayer {
     const reported = reading?.reportedPosition === undefined ? reading?.position : reading.reportedPosition
     const position = ready && !document.hidden && !advertising && !preparing && typeof reported === 'number' && Number.isFinite(reported)
       ? Math.max(0, Math.min(MAX_DURATION, Math.floor(reported))) : null
-    const now = performance.now()
     const newPosition = position !== this.lastPositionSent && (position === null || this.lastPositionSent === null
       || now - this.lastPositionSentAt >= PEER_POSITION_INTERVAL_MS)
-    if (this.connection === 'connected' && (this.lastReadySent !== readiness || newPosition)
-      && this.send({ type: 'ready', ready: available, issue, position, mediaVersion: this.mediaVersion, rtt: this.roundTripTime() })) {
+    const playback = rutube && ready && reading && this.role === this.controller && !document.hidden
+      && latest && latest.revision === this.appliedRevision && !reading.seekPending && !reading.seekUnconfirmed
+      && !this.nativeRequest && typeof reported === 'number'
+      ? { position: reading.mode === 'playing' ? reading.position : reported, revision: latest.revision,
+          controlVersion: this.controlVersion, moving: reading.mode === 'playing' } : null
+    const sampleChanged = playback && (this.lastRutubeSample?.revision !== playback.revision
+      || this.lastRutubeSample.controlVersion !== playback.controlVersion || this.lastRutubeSample.moving !== playback.moving)
+    const sampleDue = playback && now - this.lastPositionSentAt >= PEER_POSITION_INTERVAL_MS
+      && (playback.moving || latest?.advancing === undefined || Math.abs(playback.position - latest.position) > 0.25)
+    if (this.connection === 'connected' && (this.lastReadySent !== readiness || newPosition || sampleChanged || sampleDue)
+      && this.send({ type: 'ready', ready: available, issue, position, playback, mediaVersion: this.mediaVersion, rtt: this.roundTripTime() })) {
       this.lastReadySent = readiness
       this.lastPositionSent = position
       this.lastPositionSentAt = now
+      this.lastRutubeSample = playback
     }
     const peer = this.members?.mediaVersion === this.mediaVersion ? this.members[otherRole(this.role)] : undefined
     this.onView({

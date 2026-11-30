@@ -7,7 +7,7 @@ import {
   CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
   addChatMessage, canStartPlayback, changeSource, chatUpdatesSince, clearStart, controlsPlayback, emptyChat, newRoom,
   playbackSnapshot, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
-  updateChatReaction, updateChatTyping, updatePlayerReadiness, waitForPeer,
+  observeRutubePlayback, updateChatReaction, updateChatTyping, updatePlayerReadiness, waitForPeer,
 } from './room-state.js'
 
 const POLL_INTERVAL = 240
@@ -360,7 +360,8 @@ async function openSocket(db, bucket, id, session) {
       if (message.type === 'ready') {
         const changed = updatePlayerReadiness(peer, message, time)
         if (changed && Number.isFinite(message.rtt)) peer.rtt = Math.min(1500, Math.max(0, message.rtt))
-        return { changed: touch || changed }
+        const playbackChanged = observeRutubePlayback(room, role, message.playback, time)
+        return { changed: touch || changed || playbackChanged }
       } else if (message.type === 'wait-for-peer') {
         return { changed: waitForPeer(room, role, time, leadTime(room)) || touch }
       } else if (message.type === 'prepared' && room.start?.id === message.startId) {

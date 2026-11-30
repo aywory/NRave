@@ -5,8 +5,9 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { chromium, firefox, devices, webkit } from 'playwright'
 import { startServer } from '../server/index.js'
 import { parseMediaLink, publicVideoTitle, selectMedia, youtubeMetadataLookup } from '../server/media.js'
-import { addChatMessage, chatUpdatesSince, emptyChat, newRoom, presence, updateChatReaction, updateChatTyping } from '../server/room-state.js'
+import { addChatMessage, changeSource, chatUpdatesSince, emptyChat, newRoom, observeRutubePlayback, presence, stagePlayback, updateChatReaction, updateChatTyping } from '../server/room-state.js'
 import siteWorker from '../server/worker.js'
+import { positionAt } from '../shared/playback.js'
 import { UPLOAD_PART_BYTES } from '../shared/uploads.js'
 
 const MAX_GAP_SECONDS = 1
@@ -22,6 +23,28 @@ const LIVE_SOURCES = {
   'vk-sdk': { link: 'https://vkvideo.ru/video-10_20', provider: 'vk', fixture: true },
   rutube: { link: process.env.NRAVE_TEST_RUTUBE_URL ?? `https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`, provider: 'rutube' },
 }
+
+test('Часы RUTUBE учитывают фактическую позицию ведущего и сохраняют новые команды', () => {
+  const room = newRoom('test-room', 'host', 0)
+  const { media } = parseMediaLink(`https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`)
+  room.peers = { host: { ready: true, rtt: 100 }, guest: { ready: true, rtt: 100 } }
+  changeSource(room, { media, position: 484 }, 0)
+  stagePlayback(room, 'play', undefined, undefined, 0, 200)
+  const sample = { position: 484, revision: 2, controlVersion: 0, moving: true }
+  assert.equal(observeRutubePlayback(room, 'guest', sample, 4000), false)
+  assert.equal(observeRutubePlayback(room, 'host', { ...sample, revision: 1 }, 4000), false)
+  observeRutubePlayback(room, 'host', sample, 4000)
+  assert.equal(room.active.advancing, undefined)
+  observeRutubePlayback(room, 'host', { ...sample, position: 484.8 }, 4800)
+  assert.equal(room.active.advancing, true)
+  assert.ok(Math.abs(positionAt(room.active, 4800, null) - 484.8) < 0.1)
+  observeRutubePlayback(room, 'host', { ...sample, position: 485, moving: false }, 5100)
+  assert.equal(room.active.playing, true)
+  assert.equal(positionAt(room.active, 6000, null), 485)
+  stagePlayback(room, 'seek', 1580, undefined, 6000, 200)
+  assert.equal(observeRutubePlayback(room, 'host', { ...sample, position: 485 }, 6050), false)
+  assert.equal(room.pending[0].position, 1580)
+})
 
 test('Распознавание ссылок и проверка метаданных', async () => {
   const youtube = parseMediaLink('https://youtu.be/M7lc1UVf-VE?t=1m4s')
@@ -1232,6 +1255,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
       let staleNextSeek = false, ignoreNextSeek = false
       let waitForSeek = false
       let deferSeek = false, seeking = false
+      let seekDelay = 0
       let falsePauseUntil = 0
       const time = () => position + (playing ? (performance.now() - startedAt) / 1000 : 0)
       const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
@@ -1259,6 +1283,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
         time,
         deferNextPlay: () => { deferPlay = true },
         deferNextSeek: () => { deferSeek = true },
+        delaySeeks: value => { seekDelay = value },
         falselyAcknowledgePause: () => { falsePauseUntil = performance.now() + 1000 },
         ignoreSeek: () => { ignoreNextSeek = true },
         stopUntilSeekIsRetried() {
@@ -1341,20 +1366,24 @@ test('RUTUBE запускается с таймкода, сохраняет си
             }, 1120)
             return
           }
-          position = command.data.time
-          if (roundsPausedSeek && !playing && position === start) position += 0.48
-          startedAt = performance.now()
-          const delay = deferSeek ? 900 : 80
-          if (playing && !deferSeek) change('advert')
-          deferSeek = false
-          seeking = true
-          change('seeking')
-          setTimeout(() => {
-            seeking = false
-            stamp()
-            change('seeked')
-            seeks += 1
-          }, delay)
+          const seek = () => {
+            position = command.data.time
+            if (roundsPausedSeek && !playing && position === start) position += 0.48
+            startedAt = performance.now()
+            const delay = deferSeek ? 900 : 80
+            if (playing && !deferSeek) change('advert')
+            deferSeek = false
+            seeking = true
+            change('seeking')
+            setTimeout(() => {
+              seeking = false
+              stamp()
+              change('seeked')
+              seeks += 1
+            }, delay)
+          }
+          if (seekDelay) setTimeout(seek, seekDelay)
+          else seek()
         }
       })
       setInterval(() => { if (playing) stamp() }, 250)
@@ -1522,6 +1551,40 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await waitForSharedPlayback()
   await Promise.all(queuedFrames.map((frame) => frame.waitForFunction(
     () => window.rutube.playing && window.rutube.time() >= 45, undefined, { timeout: 3000 })))
+  const initialSeeks = await Promise.all(queuedFrames.map((frame, index) => frame.evaluate((delay) => {
+    window.rutube.delaySeeks(delay)
+    return window.rutube.seeks
+  }, 1160 + index * 120)))
+  await seekTo(host, 1580)
+  await Promise.all(queuedFrames.map((frame) => frame.waitForFunction(
+    () => window.rutube.time() >= 1580 && !window.rutube.seeking, undefined, { timeout: 5500 })))
+  for (let sample = 0; sample < 10; sample += 1) {
+    await wait(650)
+    const times = await Promise.all(queuedFrames.map((frame) => frame.evaluate(() => window.rutube.time())))
+    assert.ok(Math.abs(times[0] - times[1]) < MAX_GAP_SECONDS, 'RUTUBE остаётся синхронным при медленной перемотке')
+  }
+  const finalSeeks = await Promise.all(queuedFrames.map((frame) => frame.evaluate(() => window.rutube.seeks)))
+  assert.equal(finalSeeks[0], initialSeeks[0] + 1, 'Ведущий выполняет одну ручную перемотку')
+  assert.ok(finalSeeks[1] <= initialSeeks[1] + 2, 'Гость не повторяет перемотку циклически')
+
+  await host.evaluate(() => {
+    const original = WebSocket.prototype.send
+    WebSocket.prototype.send = function (data) {
+      if (typeof data === 'string' && JSON.parse(data).action === 'seek') {
+        WebSocket.prototype.send = original
+        window.droppedRutubeSeek = true
+        return
+      }
+      return original.call(this, data)
+    }
+  })
+  await queuedFrames[0].evaluate(() => window.rutube.seekFromPlayer(484))
+  await host.waitForFunction(() => window.droppedRutubeSeek, undefined, { timeout: 2500 })
+  await queuedFrames[1].waitForFunction(() => window.rutube.time() >= 484 && window.rutube.time() < 492
+    && !window.rutube.seeking, undefined, { timeout: 7500 })
+  const finalTimes = await Promise.all(queuedFrames.map((frame) => frame.evaluate(() => window.rutube.time())))
+  assert.ok(Math.abs(finalTimes[0] - finalTimes[1]) < MAX_GAP_SECONDS,
+    `Перемотка по показаниям ведущего: ${finalTimes.map((time) => time.toFixed(2)).join(' и ')}`)
 })
 
 test('Ожидание загрузки и передача управления в двух браузерах', { timeout: 65_000 }, async (t) => {

@@ -384,6 +384,7 @@ function renderRoom(roomId: string, role: Role) {
   }
   let view: PlayerView
   let dragging = false
+  let seekDraft: number | null = null
   let presence: Presence | undefined
   let presenceAt = 0
   let actionForMessage: (() => void) | undefined
@@ -431,8 +432,11 @@ function renderRoom(roomId: string, role: Role) {
     const ownsControls = view.controller === role
     transport.hidden = seek.hidden = !ownsControls
     progress.hidden = passive.hidden = ownsControls
-    if (!ownsControls) dragging = false
-    if (!dragging) {
+    if (!ownsControls) {
+      dragging = false
+      seekDraft = null
+    }
+    if (!dragging && seekDraft === null) {
       position.textContent = formatTime(view.position)
       seek.max = String(view.duration ?? 1)
       seek.value = String(view.position)
@@ -551,14 +555,24 @@ function renderRoom(roomId: string, role: Role) {
   })
   transport.addEventListener('click', () => player.control(view.playing ? 'pause' : 'play'))
   seek.addEventListener('pointerdown', () => { dragging = true })
-  for (const event of ['pointerup', 'pointercancel', 'blur']) {
-    seek.addEventListener(event, () => { dragging = false })
+  seek.addEventListener('pointerup', () => { dragging = false })
+  for (const event of ['pointercancel', 'blur']) {
+    seek.addEventListener(event, () => {
+      dragging = false
+      seekDraft = null
+    })
   }
   seek.addEventListener('input', () => {
-    position.textContent = formatTime(seek.valueAsNumber)
+    seekDraft = seek.valueAsNumber
+    position.textContent = formatTime(seekDraft)
     updateSeekFill(seek)
   })
-  seek.addEventListener('change', () => player.control('seek', seek.valueAsNumber))
+  seek.addEventListener('change', () => {
+    const selected = seekDraft ?? seek.valueAsNumber
+    seekDraft = null
+    dragging = false
+    player.control('seek', selected)
+  })
   if (host) bindInvite(roomId, dismissRoomMenu)
 }
 

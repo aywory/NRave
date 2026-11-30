@@ -89,6 +89,33 @@ export function updatePlayerReadiness(peer, { ready, issue, position }, now) {
   return true
 }
 
+export function observeRutubePlayback(room, role, sample, now) {
+  if (room.media.provider !== 'rutube' || !sample || !controlsPlayback(room, role, sample.controlVersion)
+    || !Number.isFinite(sample.position) || sample.position < 0 || sample.position > MAX_DURATION
+    || typeof sample.moving !== 'boolean') return false
+  playbackSnapshot(room, now)
+  const state = room.active
+  const peer = room.peers[role]
+  if (!peer || room.pending.length || sample.revision !== state.revision || (sample.moving && !state.playing)) return false
+
+  const duration = room.media.duration
+  const position = clampPosition(sample.position, duration)
+  const observedAt = Math.max(state.effectiveAt, now - Math.min(peer.rtt ?? 0, 650) / 2)
+  const gap = Math.abs(positionAt(state, observedAt, duration) - position)
+  if (state.advancing === sample.moving && gap < 0.15) return false
+
+  const previous = peer.rutubeSample
+  peer.rutubeSample = { position, at: now, revision: sample.revision, controlVersion: sample.controlVersion }
+  // Confirm a discontinuity before replacing the room clock with a potentially stale iframe reading.
+  const elapsed = previous ? (now - previous.at) / 1000 : Infinity
+  const advance = previous ? position - previous.position : Infinity
+  if (gap > 3 && !(previous?.revision === sample.revision && previous.controlVersion === sample.controlVersion
+    && elapsed <= 3 && advance >= -0.35 && advance <= elapsed + 0.5)) return true
+
+  room.active = { ...state, position, effectiveAt: observedAt, advancing: sample.moving }
+  return true
+}
+
 export function waitForPeer(room, role, now, lead, wallTime = now) {
   if (room.waitingFor || room.start || !room.peers[role]?.ready) return false
   const other = otherRole(role)

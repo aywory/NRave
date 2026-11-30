@@ -13,7 +13,7 @@ import {
   CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
   addChatMessage, canStartPlayback, changeSource, chatSnapshot, chatUpdatesSince, clearStart, controlsPlayback, emptyChat, newRoom,
   playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
-  updateChatReaction, updateChatTyping, updatePlayerReadiness, waitForPeer,
+  observeRutubePlayback, updateChatReaction, updateChatTyping, updatePlayerReadiness, waitForPeer,
 } from './room-state.js'
 
 function playbackTime() {
@@ -429,6 +429,9 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
         finishStart(room)
       } else if (message.type === 'ready') {
         if (updatePlayerReadiness(peer, message, Date.now())) broadcast(room, presence(room))
+        const active = room.active
+        observeRutubePlayback(room, role, message.playback, playbackTime())
+        if (room.active !== active) broadcast(room, playbackSnapshot(room))
       } else if (message.type === 'wait-for-peer') {
         if (waitForPeer(room, role, playbackTime(), playbackLead(room), Date.now())) broadcast(room, playbackSnapshot(room))
       } else if (message.type === 'duration' && (role === 'host' || controlsPlayback(room, role, message.controlVersion)) && room.media.duration === null) {
