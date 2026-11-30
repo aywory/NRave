@@ -8,6 +8,31 @@ import './style.css'
 
 const app = document.querySelector<HTMLDivElement>('#app')!
 const brand = `<a class="brand" href="/" aria-label="NRAVE, главная"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">NRAVE</span></a>`
+const themeStorageKey = 'nrave-theme'
+const themes = [
+  { id: 'graphite', name: 'Графит' },
+  { id: 'night', name: 'Ночной эфир' },
+  { id: 'cinema', name: 'Кинозал' },
+] as const
+
+function applyTheme(preference: string | null) {
+  const theme = themes.find(({ id }) => id === preference) ?? themes[0]
+  const root = document.documentElement
+  root.dataset.theme = theme.id
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', getComputedStyle(root).getPropertyValue('--page').trim())
+  return theme.id
+}
+
+function themePickerMarkup() {
+  const current = document.documentElement.dataset.theme
+  return `<div class="theme-picker" id="theme-picker" role="radiogroup" aria-label="Тема оформления" hidden>
+    ${themes.map(({ id, name }) => `<label class="theme-option">
+      <input class="sr-only" type="radio" name="nrave-theme" value="${id}" ${id === current ? 'checked' : ''} />
+      <span class="theme-swatch" data-theme="${id}" aria-hidden="true"></span>
+      <span>${name}</span><span class="theme-check" aria-hidden="true"></span>
+    </label>`).join('')}
+  </div>`
+}
 
 class ApiError extends Error {}
 
@@ -95,6 +120,12 @@ function formatTime(seconds: number) {
   return `${hours ? `${hours}:` : ''}${String(minutes).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
 }
 
+function updateSeekFill(slider: HTMLInputElement) {
+  const duration = Number(slider.max)
+  const fill = duration > 0 ? slider.valueAsNumber / duration * 100 : 0
+  slider.style.setProperty('--seek-fill', `${fill}%`)
+}
+
 function memberStatus(online: boolean, ready: boolean, fallback: string) {
   if (!online) return fallback
   return ready ? 'Готов к просмотру' : 'Подключён · загружает видео'
@@ -139,9 +170,11 @@ function renderRoom(roomId: string, role: Role) {
                   ${host ? `<button id="replace-guest" type="button" aria-label="Сменить гостя" title="Сменить гостя" hidden><span class="room-menu-icon" aria-hidden="true">⇄</span><span class="room-menu-label">Сменить гостя</span></button>
                   <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
                   <a href="/privacy" target="_blank" rel="noopener" aria-label="Конфиденциальность" title="Конфиденциальность"><span class="room-menu-icon" aria-hidden="true">ⓘ</span><span class="room-menu-label">Конфиденциальность</span></a>
+                  <button id="theme-toggle" type="button" aria-label="Сменить тему" title="Сменить тему" aria-expanded="false" aria-controls="theme-picker"><span class="theme-icon" aria-hidden="true"></span></button>
                 </div>
               </div>
             </div>
+            ${themePickerMarkup()}
           </div>
         </div>
       </div>
@@ -243,6 +276,7 @@ function renderRoom(roomId: string, role: Role) {
       if (seek) {
         seek.max = String(view.duration ?? 1)
         seek.value = String(view.position)
+        updateSeekFill(seek)
       }
     }
     totalTime.textContent = view.duration === null ? '' : ` / ${formatTime(view.duration)}`
@@ -361,7 +395,10 @@ function renderRoom(roomId: string, role: Role) {
     for (const event of ['pointerup', 'pointercancel', 'blur']) {
       seek.addEventListener(event, () => { dragging = false })
     }
-    seek.addEventListener('input', () => { position.textContent = formatTime(seek.valueAsNumber) })
+    seek.addEventListener('input', () => {
+      position.textContent = formatTime(seek.valueAsNumber)
+      updateSeekFill(seek)
+    })
     seek.addEventListener('change', () => player.control('seek', seek.valueAsNumber))
     bindInvite(roomId, dismissRoomMenu)
   }
@@ -370,21 +407,44 @@ function renderRoom(roomId: string, role: Role) {
 function bindRoomMenu(menu: HTMLElement) {
   const toggle = element<HTMLButtonElement>('room-menu-toggle')
   const panel = element('room-menu-panel')
+  const themeToggle = element<HTMLButtonElement>('theme-toggle')
+  const themePicker = element('theme-picker')
+
+  function setThemePickerOpen(open: boolean) {
+    if (!open && themePicker.contains(document.activeElement)) themeToggle.focus({ preventScroll: true })
+    themePicker.hidden = !open
+    themeToggle.setAttribute('aria-expanded', String(open))
+    if (open) themePicker.querySelector<HTMLInputElement>('input:checked')?.focus({ preventScroll: true })
+  }
 
   function setOpen(open: boolean) {
-    if (!open && panel.contains(document.activeElement)) toggle.focus({ preventScroll: true })
+    if (!open) {
+      if (panel.contains(document.activeElement) || themePicker.contains(document.activeElement)) toggle.focus({ preventScroll: true })
+      setThemePickerOpen(false)
+    }
     panel.inert = !open
     menu.dataset.open = String(open)
     toggle.setAttribute('aria-expanded', String(open))
   }
 
   toggle.addEventListener('click', () => setOpen(menu.dataset.open !== 'true'))
+  themeToggle.addEventListener('click', () => setThemePickerOpen(Boolean(themePicker.hidden)))
+  themePicker.addEventListener('change', ({ target }) => {
+    if (!(target instanceof HTMLInputElement)) return
+    const theme = applyTheme(target.value)
+    try { localStorage.setItem(themeStorageKey, theme) } catch { /* The selection still applies to this page. */ }
+  })
   document.addEventListener('click', (event) => {
     if (menu.dataset.open === 'true' && event.target instanceof Node && !menu.contains(event.target)) setOpen(false)
   })
   menu.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || menu.dataset.open !== 'true') return
     event.preventDefault()
+    if (!themePicker.hidden) {
+      themeToggle.focus({ preventScroll: true })
+      setThemePickerOpen(false)
+      return
+    }
     setOpen(false)
   })
   panel.addEventListener('click', (event) => {
@@ -558,6 +618,10 @@ async function enterRoom(roomId: string) {
     showRoomError(messageOf(failure))
   }
 }
+
+let savedTheme: string | null = null
+try { savedTheme = localStorage.getItem(themeStorageKey) } catch { /* Use the default when storage is unavailable. */ }
+applyTheme(savedTheme)
 
 const route = location.pathname.match(/^\/r\/([A-Za-z0-9_-]{16})\/?$/)
 if (route) {
