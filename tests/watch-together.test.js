@@ -1257,6 +1257,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
       let deferSeek = false, seeking = false
       let seekDelay = 0
       let falsePauseUntil = 0
+      let falseSeekAck = false
       const time = () => position + (playing ? (performance.now() - startedAt) / 1000 : 0)
       const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
       const stamp = () => send('player:currentTime', reportsMetadata ? { time: time(), duration, videoId } : { time: time() })
@@ -1285,6 +1286,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
         deferNextSeek: () => { deferSeek = true },
         delaySeeks: value => { seekDelay = value },
         falselyAcknowledgePause: () => { falsePauseUntil = performance.now() + 1000 },
+        falselyAcknowledgeSeek: () => { falseSeekAck = true },
         ignoreSeek: () => { ignoreNextSeek = true },
         stopUntilSeekIsRetried() {
           position = time()
@@ -1294,6 +1296,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
         buffer(start, end) {
           send('player:buffering', { range: [{ start, end }] })
         },
+        play: () => setPlaying(true),
         pause: () => setPlaying(false),
         pauseSilently() {
           position = time()
@@ -1340,11 +1343,17 @@ test('RUTUBE запускается с таймкода, сохраняет си
             return
           }
           pendingPlay = deferPlay = false
-          setPlaying(false)
+          if (playing) setPlaying(false)
         }
         if (command.type === 'player:mute') muted = true
         if (command.type === 'player:unMute') muted = false
         if (command.type === 'player:setCurrentTime') {
+          if (falseSeekAck) {
+            change('seeking')
+            send('player:currentTime', { time: command.data.time, duration, videoId })
+            change('seeked')
+            return
+          }
           if (ignoreNextSeek) {
             ignoreNextSeek = false
             return
@@ -1585,6 +1594,19 @@ test('RUTUBE запускается с таймкода, сохраняет си
   const finalTimes = await Promise.all(queuedFrames.map((frame) => frame.evaluate(() => window.rutube.time())))
   assert.ok(Math.abs(finalTimes[0] - finalTimes[1]) < MAX_GAP_SECONDS,
     `Перемотка по показаниям ведущего: ${finalTimes.map((time) => time.toFixed(2)).join(' и ')}`)
+
+  await Promise.all(queuedFrames.map((frame) => frame.evaluate(() => window.rutube.falselyAcknowledgeSeek())))
+  await seekTo(host, 2110)
+  const recovered = await Promise.all(pages.map((page) => loadPlayerAt(page, 2110)))
+  await Promise.all(recovered.map((frame) => frame.waitForFunction(
+    () => window.rutube.playing && window.rutube.time() >= 2110 && window.rutube.time() < 2116, undefined, { timeout: 4000 })))
+  const afterFalseAck = await Promise.all(recovered.map((frame) => frame.evaluate(() => window.rutube.time())))
+  assert.ok(Math.abs(afterFalseAck[0] - afterFalseAck[1]) < MAX_GAP_SECONDS,
+    'Оба плеера восстанавливаются на выбранном таймкоде после ложного подтверждения перемотки')
+  await recovered[0].evaluate(() => window.rutube.pause())
+  await recovered[1].waitForFunction(() => !window.rutube.playing, undefined, { timeout: 2500 })
+  await recovered[0].evaluate(() => window.rutube.play())
+  await recovered[1].waitForFunction(() => window.rutube.playing, undefined, { timeout: 2500 })
 })
 
 test('Ожидание загрузки и передача управления в двух браузерах', { timeout: 65_000 }, async (t) => {
