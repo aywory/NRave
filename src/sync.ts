@@ -495,7 +495,7 @@ export class RoomPlayer {
     return performance.now() + (best?.offset ?? 0)
   }
 
-  private openPlayer(recoveringSeek = false) {
+  private openPlayer(recoveringPlayback = false) {
     const epoch = ++this.playerEpoch
     this.player?.destroy()
     this.player = null
@@ -520,7 +520,7 @@ export class RoomPlayer {
     const now = this.serverTime()
     const current = this.timeline?.pending.filter((state) => state.effectiveAt <= now).at(-1) ?? this.timeline?.active
     const startPosition = this.media.provider === 'rutube' && current ? positionAt(current, now, this.confirmedDuration) : undefined
-    if (recoveringSeek && current && startPosition !== undefined) {
+    if (recoveringPlayback && current && startPosition !== undefined) {
       this.rutubeStartup = { revision: current.revision, position: Math.floor(startPosition), startedAt: performance.now() }
     }
     this.player = mountPlayer(this.stage, this.media, this.media.provider === 'demo' || this.muted, (event, nativeControl) => {
@@ -767,6 +767,13 @@ export class RoomPlayer {
       const nativeVideo = Boolean(player.setRate)
       const rutube = reading.seekPending !== undefined
       const seekGap = Math.abs(position - reading.position)
+      if (!playing && reading.pauseFailed && !(this.timeline.pending.at(-1) ?? state).playing
+        && this.rutubeRestartRevision !== state.revision) {
+        this.rutubeRestartRevision = state.revision
+        this.openPlayer(true)
+        this.emitView()
+        return
+      }
       const startup = this.rutubeStartup
       if (startup) {
         // Wait for the embed to apply its start time before sending it another seek.

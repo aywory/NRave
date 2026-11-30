@@ -15,6 +15,7 @@ export type Reading = {
   error: string | null
   needsActivation: boolean
   playPending?: boolean
+  pauseFailed?: boolean
   seekPending?: boolean
   seekUnconfirmed?: boolean
   seekReverted?: boolean
@@ -437,7 +438,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
   let pauseDuringAnnouncement = false
   let desiredMute = muted
   let playRequestedAt: number | null = null
-  let pauseRequest: { sentAt: number; confirmed: boolean } | null = null
+  let pauseRequest: { startedAt: number | null; sentAt: number; confirmed: boolean } | null = null
   type SeekRequest = {
     target: number
     from: number | null
@@ -737,8 +738,10 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         if (nativeSeek) clearSeek()
         else followSeek(moving)
         if (moving) {
+          // An advancing content clock can contradict a pause acknowledgement.
+          if (pauseRequest && previouslyMoving) pauseRequest.confirmed = false
           const resumed = (playRequestedAt !== null && lastAdvanceAt >= playRequestedAt)
-            || (playback === 'paused' && previouslyMoving && !applyingSeek(receivedAt))
+            || (playback === 'paused' && previouslyMoving && (pauseRequest !== null || !applyingSeek(receivedAt)))
           lastAdvanceAt = receivedAt
           buffering = false
           // Some embeds stop reporting buffer ranges once playback resumes.
@@ -789,6 +792,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         startAdvert('playing')
         break
       case 'player:adEnd':
+      case 'player:adError':
         endAdvert()
         break
       case 'player:rollState':
@@ -820,6 +824,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       return {
         ready, seekable: ready, position: currentPosition(), reportedPosition, duration, mode,
         error: error ?? loadWarning, needsActivation: needsActivation(), playPending: playRequestedAt !== null,
+        pauseFailed: Boolean(pauseRequest?.startedAt != null && !pauseRequest.confirmed && now - pauseRequest.startedAt >= 1200),
         seekPending: Boolean(seekRequest && (seekConfirmationTimer || now - seekRequest.sentAt < 1600)),
         seekUnconfirmed: seekRequest !== null,
         seekReverted: Boolean(seekRequest?.revertedAt != null && now - seekRequest.revertedAt >= 220
@@ -836,8 +841,10 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       const now = performance.now()
       if (pauseRequest && now - pauseRequest.sentAt < 450) return
       // If the provider already paused itself, a second pause would mask a native resume.
-      if (contentReady && playback === 'paused' && !buffering && !advert && playRequestedAt === null && !pauseRequest) return
-      pauseRequest = { sentAt: now, confirmed: false }
+      if (contentReady && playback === 'paused' && !buffering && !advert && playRequestedAt === null
+        && (!pauseRequest || pauseRequest.confirmed)) return
+      const active = playback === 'playing' || playRequestedAt !== null
+      pauseRequest = { startedAt: pauseRequest?.startedAt ?? (active ? now : null), sentAt: now, confirmed: false }
       playRequestedAt = null
       send('player:pause')
     },

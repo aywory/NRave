@@ -1285,7 +1285,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
         deferNextPlay: () => { deferPlay = true },
         deferNextSeek: () => { deferSeek = true },
         delaySeeks: value => { seekDelay = value },
-        falselyAcknowledgePause: () => { falsePauseUntil = performance.now() + 1000 },
+        falselyAcknowledgePause: (ms = 1000) => { falsePauseUntil = performance.now() + ms },
         falselyAcknowledgeSeek: () => { falseSeekAck = true },
         ignoreSeek: () => { ignoreNextSeek = true },
         stopUntilSeekIsRetried() {
@@ -1328,6 +1328,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
           send('player:rollState', { state: 'complete' })
           if (resume) setPlaying(true)
         },
+        failAd() { send('player:adError', { videoId }) },
       }
       addEventListener('message', ({ source, origin: sender, data }) => {
         if (source !== parent || sender !== origin) return
@@ -1607,6 +1608,27 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await recovered[1].waitForFunction(() => !window.rutube.playing, undefined, { timeout: 2500 })
   await recovered[0].evaluate(() => window.rutube.play())
   await recovered[1].waitForFunction(() => window.rutube.playing, undefined, { timeout: 2500 })
+
+  await recovered[1].evaluate(() => window.rutube.falselyAcknowledgePause(Infinity))
+  const pausedAt = await recovered[0].evaluate(() => {
+    window.rutube.pause()
+    return window.rutube.time()
+  })
+  const stoppedGuest = await loadPlayerAt(guest, Math.floor(pausedAt))
+  await stoppedGuest.waitForFunction((position) => !window.rutube.playing && Math.abs(window.rutube.time() - position) < 1,
+    pausedAt, { timeout: 3000 })
+  await play.click()
+  await stoppedGuest.waitForFunction(() => window.rutube.playing, undefined, { timeout: 3000 })
+  await stoppedGuest.evaluate(() => window.rutube.startAd())
+  await adNotice.waitFor({ state: 'visible', timeout: 3000 })
+  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await stoppedGuest.evaluate(() => window.rutube.failAd())
+  await adNotice.waitFor({ state: 'hidden', timeout: 3000 })
+  const pausedTimes = await Promise.all([recovered[0], stoppedGuest].map((frame) => frame.evaluate(() => {
+    if (window.rutube.playing) throw new Error('Плеер продолжил воспроизведение после команды паузы')
+    return window.rutube.time()
+  })))
+  assert.ok(Math.abs(pausedTimes[0] - pausedTimes[1]) < MAX_GAP_SECONDS)
 })
 
 test('Ожидание загрузки и передача управления в двух браузерах', { timeout: 65_000 }, async (t) => {
