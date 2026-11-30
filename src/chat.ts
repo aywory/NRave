@@ -165,9 +165,9 @@ export function bindChat(
 
   function placeActions() {
     if (!openActions) return
-    const anchor = openActions.trigger.getBoundingClientRect()
+    const anchor = openActions.trigger.parentElement?.getBoundingClientRect()
     const history = log.getBoundingClientRect()
-    if (!openActions.trigger.isConnected || anchor.bottom <= history.top || anchor.top >= history.bottom) {
+    if (!anchor || !openActions.trigger.isConnected || anchor.bottom <= history.top || anchor.top >= history.bottom) {
       closeActions()
       return
     }
@@ -252,9 +252,11 @@ export function bindChat(
     const own = entry.role === role
     row.className = own ? 'message-own' : 'message-peer'
     row.dataset.sequence = String(entry.sequence)
+    const frame = document.createElement('div')
+    frame.className = 'message-bubble'
     const body = document.createElement('button')
     body.type = 'button'
-    body.className = 'message-bubble'
+    body.className = 'message-content'
     body.setAttribute('aria-controls', actions.id)
     body.setAttribute('aria-expanded', 'false')
     body.addEventListener('click', (event) => {
@@ -265,23 +267,10 @@ export function bindChat(
       event.preventDefault()
       showActions(body, entry, false)
     })
-    const meta = document.createElement('span')
-    meta.className = 'message-meta'
     const speaker = document.createElement('span')
     speaker.className = 'message-author'
-    speaker.textContent = own ? `${names[entry.role]} · ты` : names[entry.role]
-    meta.append(speaker)
-    if (entry.sentAt !== undefined) {
-      const date = new Date(entry.sentAt)
-      if (Number.isFinite(date.getTime())) {
-        const stamp = document.createElement('time')
-        stamp.className = 'message-time'
-        stamp.dateTime = date.toISOString()
-        stamp.textContent = messageClock.format(date)
-        meta.append(stamp)
-      }
-    }
-    body.append(meta)
+    speaker.textContent = names[entry.role]
+    body.append(speaker)
     if (entry.reply) {
       const quote = document.createElement('span')
       quote.className = 'message-quote'
@@ -296,9 +285,23 @@ export function bindChat(
     text.className = 'message-text'
     text.textContent = entry.text
     body.append(text)
+    const footer = document.createElement('div')
+    footer.className = 'message-footer'
     const chips = document.createElement('div')
     chips.className = 'message-reactions'
-    row.append(body, chips)
+    footer.append(chips)
+    if (entry.sentAt !== undefined) {
+      const date = new Date(entry.sentAt)
+      if (Number.isFinite(date.getTime())) {
+        const stamp = document.createElement('time')
+        stamp.className = 'message-time'
+        stamp.dateTime = date.toISOString()
+        stamp.textContent = messageClock.format(date)
+        footer.append(stamp)
+      }
+    }
+    frame.append(body, footer)
+    row.append(frame)
     const message = { entry, chips, trigger: body }
     messages.set(entry.sequence, message)
     renderReactions(message)

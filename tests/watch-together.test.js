@@ -322,6 +322,26 @@ function chatRow(page, text) {
 
 const chatAuthor = (page, text) => chatRow(page, text).locator('.message-author')
 
+async function assertMessageFooter(row, reactionCount = 0) {
+  assert.ok(await row.evaluate((message, reactionCount) => {
+    const bubble = message.querySelector('.message-bubble')
+    const time = bubble?.querySelector('time')
+    const text = bubble?.querySelector('.message-text')
+    if (!time || !text) return false
+    const frame = bubble.getBoundingClientRect()
+    const stamp = time.getBoundingClientRect()
+    const textBottom = text.getBoundingClientRect().bottom
+    const chips = Array.from(bubble.querySelectorAll('.message-reactions button'))
+    return stamp.top >= textBottom && frame.bottom - stamp.bottom > 0 && frame.bottom - stamp.bottom < 9
+      && frame.right - stamp.right > 0 && frame.right - stamp.right < 13
+      && chips.length === reactionCount && chips.every((chip) => {
+        const box = chip.getBoundingClientRect()
+        return !chip.parentElement.closest('button') && box.top >= textBottom && box.left > frame.left
+          && box.right < stamp.left && Math.abs(box.bottom - stamp.bottom) < 1
+      })
+  }, reactionCount), 'Время и реакции помещаются в рамку под текстом')
+}
+
 async function sendChat(page, text, shortcut = false) {
   const input = page.getByRole('textbox', { name: 'Сообщение' })
   await input.fill(text)
@@ -407,7 +427,9 @@ test('Чат догоняет сообщения без перезагрузки
   assert.equal(await chatMessage(guest, missed).count(), 1)
   const hostName = await chatAuthor(guest, missed).textContent()
   assert.match(hostName, /^\S+ \S+$/u)
-  assert.equal(await chatAuthor(host, missed).textContent(), `${hostName} · ты`)
+  assert.equal(await chatAuthor(host, missed).textContent(), hostName)
+  assert.ok(await chatRow(host, missed).evaluate((row) => row.classList.contains('message-own')))
+  assert.ok(await chatRow(guest, missed).evaluate((row) => row.classList.contains('message-peer')))
   const hostTime = chatRow(host, missed).locator('time')
   const guestTime = chatRow(guest, missed).locator('time')
   const sentAt = await hostTime.getAttribute('datetime')
@@ -415,6 +437,7 @@ test('Чат догоняет сообщения без перезагрузки
   assert.equal(await guestTime.getAttribute('datetime'), sentAt)
   assert.match(await guestTime.textContent(), /^\d{2}:\d{2}$/)
   assert.notEqual(await hostTime.textContent(), await guestTime.textContent(), 'Каждый видит местное время одного сообщения')
+  await assertMessageFooter(chatRow(host, missed))
 
   const background = 'Сообщение в свёрнутую вкладку'
   await setHidden(guest, true)
@@ -452,6 +475,8 @@ test('Чат догоняет сообщения без перезагрузки
   await guestMenu.getByRole('button', { name: 'Сердце', exact: true }).click()
   await chip(host, 'heart').waitFor({ timeout: 6500 })
   await chip(guest, 'heart').waitFor({ timeout: 6500 })
+  await assertMessageFooter(chatRow(host, missed), 1)
+  await assertMessageFooter(chatRow(guest, missed), 1)
   assert.equal(await chip(guest, 'heart').getAttribute('aria-pressed'), 'true')
   await chatMessage(host, missed).click({ button: 'right' })
   await hostMenu.waitFor({ state: 'visible' })
@@ -493,15 +518,16 @@ test('Чат догоняет сообщения без перезагрузки
   const guestName = await chatAuthor(host, reply).textContent()
   assert.match(guestName, /^\S+ \S+$/u)
   assert.notEqual(guestName, hostName)
-  assert.equal(await chatAuthor(guest, reply).textContent(), `${guestName} · ты`)
+  assert.equal(await chatAuthor(guest, reply).textContent(), guestName)
   assert.equal(navigations, 0, 'Сообщения восстанавливаются в открытой странице')
 
   await guest.reload()
   assert.equal(await chatAuthor(guest, missed).textContent(), hostName)
-  assert.equal(await chatAuthor(guest, reply).textContent(), `${guestName} · ты`)
+  assert.equal(await chatAuthor(guest, reply).textContent(), guestName)
   assert.equal(await chatRow(guest, reply).locator('.message-quote span').textContent(), missed)
   assert.equal(await chip(guest, 'heart').getAttribute('aria-pressed'), 'false')
   assert.equal(await chip(guest, 'poop').getAttribute('aria-pressed'), 'true')
+  await assertMessageFooter(chatRow(guest, missed), 2)
   assert.equal(await guest.locator('.message-arriving').count(), 0, 'История появляется сразу после открытия комнаты')
 
   for (const index of [1, 2, 3]) {
@@ -1260,6 +1286,13 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     t.after(() => browser.close())
     await openRoom(host, guest, app.origin, false)
 
+    // The video notice can change the chat size while the demo is still loading.
+    await Promise.all([host, guest].map((page) => page.waitForFunction(() => {
+      const video = document.querySelector('#room-video')
+      const notice = document.querySelector('#player-message')
+      const retry = document.querySelector('#player-action')
+      return video && (notice.hidden || (!retry.hidden && retry.textContent === 'Повторить загрузку'))
+    }, undefined, { timeout: 15_000 })))
     const hostToggle = await openRoomMenuInPlace(host)
     await hostToggle.tap()
     const guestToggle = await openRoomMenuInPlace(guest)
@@ -1297,6 +1330,8 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     }), 'Меню реакций помещается в чат на телефоне')
     await menu.getByRole('button', { name: 'Смех', exact: true }).tap()
     await chatRow(host, question).locator('[data-reaction="laugh"]').waitFor()
+    await chatRow(guest, question).locator('[data-reaction="laugh"]').waitFor()
+    await assertMessageFooter(chatRow(guest, question), 1)
     await chatMessage(guest, question).tap()
     await guest.getByRole('button', { name: 'Ответить', exact: true }).tap()
     await setKeyboardViewport(guest, 324, 24)
