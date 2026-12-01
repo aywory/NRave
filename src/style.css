@@ -1008,9 +1008,9 @@ h1, h2, p, figure { margin: 0; }
     from { opacity: 0; transform: translateY(-4px); }
     to { opacity: 1; transform: translateY(0); }
   }
-  .message-arriving .message-bubble { animation: message-enter 190ms cubic-bezier(.22, 1, .36, 1); }
+  .message-arriving .message-bubble { animation: message-enter 280ms ease-out; }
   @keyframes message-enter {
-    from { opacity: .15; transform: translateY(7px); }
+    from { opacity: 0; transform: translateY(6px); }
     to { opacity: 1; transform: translateY(0); }
   }
 }
