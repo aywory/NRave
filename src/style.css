@@ -1015,6 +1015,14 @@ h1, h2, p, figure { margin: 0; }
   }
 }
 
+@media (prefers-reduced-motion: reduce) and (hover: hover) and (pointer: fine) {
+  .message-arriving .message-bubble { animation: message-fade 340ms ease-out; }
+  @keyframes message-fade {
+    from { opacity: .18; }
+    to { opacity: 1; }
+  }
+}
+
 @media (min-width: 761px) and (min-height: 521px) {
   .room-screen .shell { width: calc(100% - clamp(20px, 2vw, 40px)); }
   .room-layout { grid-template-columns: minmax(0, 1fr) clamp(256px, 26vw, 400px); gap: 12px; padding-block: 12px; }

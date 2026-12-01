@@ -557,7 +557,7 @@ export function bindChat(
           const atBottom = followTail || isAtBottom() || entry.role === role
           lastSequence = entry.sequence
           const row = bubble(entry)
-          if (!reducedMotion.matches) row.classList.add('message-arriving')
+          row.classList.add('message-arriving')
           list.append(row)
           const oldest = list.firstElementChild as HTMLElement | null
           if (list.childElementCount > CHAT_HISTORY && oldest) {

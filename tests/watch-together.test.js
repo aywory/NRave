@@ -656,10 +656,14 @@ test('Чат догоняет сообщения без перезагрузки
   })
 
   await guest.emulateMedia({ reducedMotion: 'reduce' })
-  const stationary = 'Сообщение без анимации'
+  const stationary = 'Сообщение плавно появляется на месте'
   await sendChat(host, stationary)
   await chatMessage(guest, stationary).waitFor()
-  assert.equal(await chatRow(guest, stationary).locator('.message-bubble').evaluate((bubble) => getComputedStyle(bubble).animationName), 'none')
+  const stationaryAppearance = await chatRow(guest, stationary).locator('.message-bubble').evaluate((bubble) => {
+    const style = getComputedStyle(bubble)
+    return { animation: style.animationName, transform: style.transform }
+  })
+  assert.deepEqual(stationaryAppearance, { animation: 'message-fade', transform: 'none' })
 
   await input.fill('Вот  кадр')
   await input.evaluate((field) => field.setSelectionRange(4, 4))
