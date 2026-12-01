@@ -22,7 +22,6 @@ type ServerMessage = (PlaybackTimeline & { type: 'timeline' }) | Presence | Chat
 export type PlayerView = {
   connection: Connection
   media: MediaSource
-  duration: number | null
   position: number
   peerPosition: number | null
   playing: boolean
@@ -38,7 +37,6 @@ export type PlayerView = {
   advertising: boolean
   needsActivation: boolean
   consentNeeded: boolean
-  muted: boolean
   error: string | null
 }
 
@@ -152,17 +150,9 @@ export class RoomPlayer {
     return !this.timeline?.waitingFor || Boolean(this.members?.host.ready && this.members.guest.ready)
   }
 
-  control(action: 'play' | 'pause' | 'seek', position?: number, observedRevision?: number) {
+  private control(action: 'play' | 'pause' | 'seek', position: number | undefined, observedRevision: number) {
     if (this.role !== this.controller || this.connection !== 'connected' || !this.timeline
       || (action === 'play' && !this.canContinue())) return false
-    if (action === 'pause' && observedRevision === undefined && this.media.provider === 'rutube') {
-      const latest = this.timeline.pending.at(-1) ?? this.timeline.active
-      const reading = this.player?.read()
-      if (this.appliedRevision === latest.revision && reading?.mode === 'playing' && !reading.seekPending && !reading.seekUnconfirmed) {
-        position = reading.position
-        observedRevision = latest.revision
-      }
-    }
     return this.send({ type: 'control', action, position, observedRevision, id: ++this.commandId,
       mediaVersion: this.mediaVersion, controlVersion: this.controlVersion })
   }
@@ -177,21 +167,11 @@ export class RoomPlayer {
     this.send({ type: 'wait-for-peer', mediaVersion: this.mediaVersion })
   }
 
-  resumeFromGesture() {
-    if (this.player?.read().needsActivation) this.reconcile(true, true)
-  }
-
   allowYouTube() {
     this.youtubeConsent = true
     try { localStorage.setItem('nrave-youtube-consent', '1') } catch { /* This visit is still allowed. */ }
     this.openPlayer()
     this.reconcile()
-  }
-
-  toggleSound() {
-    this.muted = !this.muted
-    if (!this.preparation) this.player?.setMuted(this.muted)
-    this.emitView()
   }
 
   retryMedia() {
@@ -546,15 +526,16 @@ export class RoomPlayer {
         this.reconcile(true)
         return
       }
-      const actualPause = event === 'pause' && expectedPlaying && reading.mode === 'paused'
-      const actualPlay = (event === 'play' || afterAutoplayBlock) && !expectedPlaying && reading.mode === 'playing'
-      const actualSeek = event === 'seek' && Math.abs(reading.position - position) > 0.65
+      const actualPause = event === 'pause' && expectedPlaying && (nativeControl || reading.mode === 'paused')
+      const actualPlay = (event === 'play' || afterAutoplayBlock) && !expectedPlaying && (nativeControl || reading.mode === 'playing')
+      const seekTolerance = nativeControl && this.player.setRate ? 0.1 : 0.65
+      const actualSeek = event === 'seek' && Math.abs(reading.position - position) > seekTolerance
       if (reading.mode !== 'ad' && !reading.error && (actualPause || actualPlay || actualSeek)) {
         const action = actualSeek ? 'seek' : actualPlay ? 'play' : 'pause'
         const observedPosition = actualPause && (reading.seekPending || reading.seekUnconfirmed) ? undefined : reading.position
         if (this.control(action, observedPosition, state.revision)) {
           this.nativeRequest = { revision: state.revision, until: now + 1200 }
-        } else if (actualSeek && !expectedPlaying) {
+        } else if (actualSeek) {
           this.reconcile(true)
           return
         }
@@ -567,7 +548,7 @@ export class RoomPlayer {
     this.ignorePlayerEventsUntil = performance.now() + 1050
   }
 
-  private prepareStart(start: PlaybackStart, player: Player, reading: Reading, gesture: boolean) {
+  private prepareStart(start: PlaybackStart, player: Player, reading: Reading) {
     if (this.preparation?.id !== start.id) {
       this.preparation = { id: start.id, phase: 'starting', attemptedAt: -Infinity }
       this.nativeRequest = null
@@ -604,8 +585,8 @@ export class RoomPlayer {
         preparation.attemptedAt = now
         this.expectPlayerEvents()
         player.pause()
-      } else if (reading.mode !== 'buffering' && (gesture || !reading.needsActivation)
-        && (gesture || (document.visibilityState === 'visible' && this.stageInView() && now - preparation.attemptedAt > 650))) {
+      } else if (reading.mode !== 'buffering' && !reading.needsActivation
+        && document.visibilityState === 'visible' && this.stageInView() && now - preparation.attemptedAt > 650) {
         if (preparation.attemptedAt === -Infinity && reading.seekable && Math.abs(reading.position - start.position) > 0.18) {
           player.seek(start.position, false)
         }
@@ -713,7 +694,7 @@ export class RoomPlayer {
     this.seekPlayer(player, target, playing, now)
   }
 
-  private reconcile(force = false, gesture = false) {
+  private reconcile(force = false) {
     window.clearTimeout(this.scheduleTimer)
     if (!this.timeline || this.connection !== 'connected' || document.hidden) {
       this.emitView()
@@ -733,7 +714,7 @@ export class RoomPlayer {
     const player = this.player
     const reading = player?.read()
     if (this.timeline.start) {
-      if (player && reading) this.prepareStart(this.timeline.start, player, reading, gesture)
+      if (player && reading) this.prepareStart(this.timeline.start, player, reading)
       this.emitView()
       return
     }
@@ -804,7 +785,7 @@ export class RoomPlayer {
         const newCommand = this.appliedRevision >= 0 && state.revision > this.appliedRevision
         // Apply the latest room position once the iframe has replied to the previous seek.
         const canSeek = reading.seekable && (newCommand || reading.mode !== 'buffering') && !reading.seekPending
-        const resumeBeforePlaying = playing && nativeVideo && this.appliedRevision < 0 && reading.mode !== 'playing' && !gesture
+        const resumeBeforePlaying = playing && nativeVideo && this.appliedRevision < 0 && reading.mode !== 'playing'
         if (!needsSeek || canSeek) this.appliedRevision = state.revision
         if (!playing && (reading.mode === 'playing' || reading.mode === 'buffering' || reading.playPending
           || (rutube && newCommand && state.action === 'pause'))) {
@@ -846,11 +827,10 @@ export class RoomPlayer {
         player.setRate?.(1)
       }
       const playAllowed = nativeVideo || (document.visibilityState === 'visible' && this.stageInView())
-      const canStart = (reading.mode !== 'buffering' || (gesture && nativeVideo && reading.needsActivation))
-        && (!rutube || !player.read().seekPending)
-      const retryMuted = reading.needsActivation && !this.muted && !gesture
-      if (playing && (gesture || playAllowed) && (gesture || !reading.needsActivation || retryMuted) && reading.mode !== 'playing'
-        && canStart && (gesture || observedAt - this.lastPlayAttempt > 650)) {
+      const canStart = reading.mode !== 'buffering' && (!rutube || !player.read().seekPending)
+      const retryMuted = reading.needsActivation && !this.muted
+      if (playing && playAllowed && (!reading.needsActivation || retryMuted) && reading.mode !== 'playing'
+        && canStart && observedAt - this.lastPlayAttempt > 650) {
         if (retryMuted) {
           this.muted = true
           player.setMuted(true)
@@ -879,6 +859,7 @@ export class RoomPlayer {
     const reading = this.player?.read()
     const duration = this.confirmedDuration ?? reading?.duration ?? this.media.duration
     const preparing = Boolean(this.timeline?.start)
+    if (!preparing && this.media.provider !== 'demo' && reading?.muted !== undefined) this.muted = reading.muted
     const playing = preparing || Boolean(latest?.playing && (duration === null || positionAt(latest, Math.max(latest.effectiveAt, this.serverTime()), duration) < duration))
     const ready = Boolean(reading?.ready && !reading.error)
     const now = performance.now()
@@ -921,7 +902,6 @@ export class RoomPlayer {
     this.onView({
       connection: this.connection,
       media: this.media,
-      duration,
       position: reading?.position ?? latest?.position ?? 0,
       peerPosition: this.connection === 'connected' && peer?.online ? peer.position ?? null : null,
       playing,
@@ -937,7 +917,6 @@ export class RoomPlayer {
       advertising,
       needsActivation: this.connection === 'connected' && playing && Boolean(reading?.needsActivation),
       consentNeeded,
-      muted: this.muted,
       error: reading?.error ?? null,
     })
   }

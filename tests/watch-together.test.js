@@ -12,7 +12,6 @@ import { UPLOAD_PART_BYTES } from '../shared/uploads.js'
 
 const MAX_GAP_SECONDS = 1
 const VIDEO = '#room-video'
-const SEEK = 'Перемотка'
 const SAMPLE_YOUTUBE_ID = 'M7lc1UVf-VE'
 const SAMPLE_RUTUBE_ID = 'aaf9fbe99fd8400d6096ef5cc1af404c'
 const LIVE_SOURCES = {
@@ -208,12 +207,18 @@ async function networkTrace(browser) {
   }
 }
 
-function seekTo(page, position) {
-  return page.getByRole('slider', { name: SEEK }).evaluate((slider, value) => {
-    slider.valueAsNumber = value
-    slider.dispatchEvent(new Event('input', { bubbles: true }))
-    slider.dispatchEvent(new Event('change', { bubbles: true }))
-  }, position)
+function playVideo(context, selector = VIDEO) {
+  return context.locator(selector).first().evaluate(async (video) => {
+    try { await video.play() } catch (error) { if (error.name !== 'AbortError') throw error }
+  })
+}
+
+function pauseVideo(context, selector = VIDEO) {
+  return context.locator(selector).first().evaluate((video) => video.pause())
+}
+
+function seekTo(context, position, selector = VIDEO) {
+  return context.locator(selector).first().evaluate((video, time) => { video.currentTime = time }, position)
 }
 
 async function copyInvite(host, { blocked = false } = {}) {
@@ -269,7 +274,7 @@ async function openRoom(host, guest, origin, waitForVideo = true) {
     throw new Error('Тайм-аут входа в комнату ' + JSON.stringify(status), { cause: error })
   })))
   assert.equal(new URL(guest.url()).hash, '', 'Удалён токен из адресной строки')
-  assert.equal(await guest.getByRole('slider', { name: SEEK }).count(), 0)
+  assert.equal(await guest.locator('.player-panel .controls').count(), 0)
   return inviteUrl
 }
 
@@ -321,7 +326,7 @@ async function runScenario(t, hostBrowser, guestBrowser, origin, options) {
   const positionGaps = []
   for (let round = 0; round < 3; round += 1) {
     await clearMediaEvents(pages)
-    await host.getByRole('button', { name: 'Воспроизвести' }).click()
+    await playVideo(host)
     eventGaps.push(await eventGap(pages, 'playing'))
     positionGaps.push(await sampleGap(pages, { paused: false, samples: 9 }))
 
@@ -332,7 +337,7 @@ async function runScenario(t, hostBrowser, guestBrowser, origin, options) {
     positionGaps.push(await sampleGap(pages, { paused: false, samples: 4 }))
 
     await clearMediaEvents(pages)
-    await host.getByRole('button', { name: 'Пауза' }).click()
+    await pauseVideo(host)
     eventGaps.push(await eventGap(pages, 'pause'))
     positionGaps.push(await sampleGap(pages, { paused: true }))
 
@@ -347,7 +352,7 @@ async function runScenario(t, hostBrowser, guestBrowser, origin, options) {
   }
 
   await clearMediaEvents(pages)
-  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await playVideo(host)
   eventGaps.push(await eventGap(pages, 'playing'))
   await guest.reload()
   await guest.waitForFunction(() => {
@@ -691,7 +696,7 @@ test('Новая сборка подхватывается после паузы
   guest.on('framenavigated', (frame) => { if (frame === guest.mainFrame()) navigations += 1 })
   guest.on('websocket', (socket) => socket.on('socketerror', (error) => socketErrors.push(error)))
 
-  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await playVideo(host)
   await waitForPosition(guest, 0.2, false)
   const fetchBuild = guest.waitForResponse((response) => response.url() === roomUrl && response.request().resourceType() === 'fetch')
   await checkBuild()
@@ -701,7 +706,7 @@ test('Новая сборка подхватывается после паузы
 
   const draft = guest.getByRole('textbox', { name: 'Сообщение' })
   await draft.fill('Черновик для проверки')
-  await host.getByRole('button', { name: 'Пауза' }).click()
+  await pauseVideo(host)
   await waitForPosition(guest, 0.2, true)
   await checkBuild()
   await wait(200)
@@ -749,7 +754,9 @@ test('Ссылки в шапке и общая очередь в двух бра
   })
   await openRoom(host, guest, app.origin)
   const url = host.getByLabel('Ссылка на видео', { exact: true })
-  const openQueue = (page) => page.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  const openQueue = async (page) => {
+    if (await page.locator('#room-queue').isHidden()) await page.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  }
   const list = (page) => page.locator('#queue-items li')
   const first = 'первый.webm'
   const second = 'второй.mp4'
@@ -811,7 +818,7 @@ test('Ссылки в шапке и общая очередь в двух бра
 
   await seekTo(host, 57.5)
   await Promise.all(pages.map((page) => waitForPosition(page, 57.5, true)))
-  await host.getByRole('button', { name: 'Воспроизвести', exact: true }).click()
+  await playVideo(host)
   const waitForClip = (page, name) => page.waitForFunction((url) => {
     const video = document.querySelector('#room-video')
     return video?.currentSrc === url && !video.paused && video.currentTime > 0.1
@@ -905,7 +912,7 @@ test('Локальный файл доступен только двум уча�
   assert.deepEqual(await range.body(), media.subarray(start, end + 1))
 
   await clearMediaEvents(pages)
-  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await playVideo(host)
   const play = await eventGap(pages, 'playing')
   const playing = await sampleGap(pages, { paused: false, samples: 8 })
   await clearMediaEvents(pages)
@@ -913,7 +920,7 @@ test('Локальный файл доступен только двум уча�
   const seek = await eventGap(pages, 'seeked', 20.9)
   const moved = await sampleGap(pages, { paused: false, samples: 5 })
   await clearMediaEvents(pages)
-  await host.getByRole('button', { name: 'Пауза' }).click()
+  await pauseVideo(host)
   const pause = await eventGap(pages, 'pause')
   const paused = await sampleGap(pages, { paused: true })
   await guest.reload()
@@ -926,7 +933,7 @@ test('Локальный файл доступен только двум уча�
   assert.equal((await host.request.head(file)).status(), 404)
   const newFile = await host.locator(VIDEO).evaluate((video) => video.currentSrc)
   await clearMediaEvents(pages)
-  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await playVideo(host)
   const webmPlay = await eventGap(pages, 'playing')
   const webmPositions = await sampleGap(pages, { paused: false, samples: 5 })
   assert.equal((await host.request.post(api + '/close', { headers })).status(), 200)
@@ -951,7 +958,7 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
   await chatMessage(guest, first).waitFor()
   assert.equal(await guest.locator('#chat-messages b').count(), 0)
 
-  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await playVideo(host)
   await eventGap(pages, 'playing')
   await setHidden(guest, true)
   await guest.waitForFunction(() => document.querySelector('#room-video')?.paused)
@@ -963,7 +970,7 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
   gaps.push(foregroundGap)
 
   await setHidden(guest, true)
-  await host.getByRole('button', { name: 'Пауза' }).click()
+  await pauseVideo(host)
   await waitForPosition(host, 16, true)
   await seekTo(host, 25)
   await waitForPosition(host, 25, true)
@@ -972,7 +979,7 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
   const pausedGap = await sampleGap(pages, { paused: true, samples: 4 })
   gaps.push(pausedGap)
 
-  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await playVideo(host)
   await Promise.all(pages.map((page) => waitForPosition(page, 25, false)))
   const reply = 'Это сообщение уже дошло'
   wire.dropNext('chat-entry')
@@ -1120,21 +1127,17 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
   const playingSeek = source.provider === 'youtube' ? 120 : 8
   const pausedSeek = source.provider === 'youtube' ? 180 : 12
   const gaps = []
+  const play = source.provider === 'youtube'
+    ? () => contexts[0].locator('.ytp-large-play-button:visible, .ytp-play-button:visible').first().click({ timeout: 12_000 })
+    : () => playVideo(contexts[0], selector)
 
   await clearMediaEvents(contexts)
-  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await play()
   if (source.provider === 'rutube') {
-    await Promise.all(pages.map((page) => page.waitForFunction(() =>
-      document.querySelector('#player-stage')?.getAttribute('aria-busy') === 'false'
-        && document.querySelector('#guest-transport-state')?.textContent === 'Идёт просмотр', undefined, { timeout: 45_000 })))
-    await host.getByRole('button', { name: 'Включить звук', exact: true }).click()
-    await contexts[0].waitForFunction(() => {
-      const video = document.querySelector('video')
-      return video && !video.muted && video.volume > 0
-    }, undefined, { timeout: 4000 })
+    await eventGap(contexts, 'playing')
+    await contexts[0].locator('video').first().evaluate((video) => { video.muted = false })
     assert.equal(await contexts[1].locator('video').first().evaluate((video) => video.muted), true)
-    await host.getByRole('button', { name: 'Выключить звук', exact: true }).click()
-    await contexts[0].waitForFunction(() => document.querySelector('video')?.muted === true)
+    await contexts[0].locator('video').first().evaluate((video) => { video.muted = true })
   }
   const playGap = await eventGap(contexts, 'playing', 0, source.provider === 'youtube' ? 'pause' : undefined)
   gaps.push(await sampleGap(contexts, { paused: false, samples: 12, selector }))
@@ -1145,17 +1148,17 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
   }
 
   await clearMediaEvents(contexts)
-  await seekTo(host, playingSeek)
+  await seekTo(contexts[0], playingSeek, selector)
   const playingSeekGap = await eventGap(contexts, 'seeked', playingSeek - MAX_GAP_SECONDS)
   gaps.push(await sampleGap(contexts, { paused: false, samples: 8, selector }))
 
   await clearMediaEvents(contexts)
-  await host.getByRole('button', { name: 'Пауза' }).click()
+  await pauseVideo(contexts[0], selector)
   const pauseGap = await eventGap(contexts, 'pause')
   gaps.push(await sampleGap(contexts, { paused: true, selector }))
 
   await clearMediaEvents(contexts)
-  await seekTo(host, pausedSeek)
+  await seekTo(contexts[0], pausedSeek, selector)
   const pausedSeekGap = await eventGap(contexts, 'seeked', pausedSeek - MAX_GAP_SECONDS)
   gaps.push(await sampleGap(contexts, { paused: true, samples: 4, selector }))
   for (const { position } of await positions(contexts, selector)) {
@@ -1168,7 +1171,7 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
   }, { selector, afterPause }, { timeout: 8500 })
   await setHidden(guest, true)
   await host.waitForFunction(() => document.querySelector('#guest-status')?.textContent !== 'Готов к просмотру')
-  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await play()
   await videoPlaying(contexts[0])
   await setHidden(guest, false)
   await videoPlaying(contexts[1])
@@ -1235,6 +1238,13 @@ test('RUTUBE запускается с таймкода, сохраняет си
   closeTestRoom(t, host, guest, app.origin)
   t.after(() => Promise.all([chrome.close(), gecko.close(), app.close?.()]))
   const pages = [host, guest]
+  const requests = []
+  host.on('websocket', (socket) => {
+    socket.on('framesent', ({ payload }) => {
+      const message = JSON.parse(payload.toString())
+      if (message.type === 'control') requests.push(`${message.action} ${message.position ?? ''}`)
+    })
+  })
   await guest.addInitScript(() => {
     if (window !== window.parent) return
     const timeout = window.setTimeout.bind(window)
@@ -1258,6 +1268,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
       let seekDelay = 0
       let falsePauseUntil = 0
       let falseSeekAck = false
+      const commands = []
       const time = () => position + (playing ? (performance.now() - startedAt) / 1000 : 0)
       const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
       const stamp = () => send('player:currentTime', reportsMetadata ? { time: time(), duration, videoId } : { time: time() })
@@ -1279,6 +1290,8 @@ test('RUTUBE запускается с таймкода, сохраняет си
         get playing() { return playing },
         get seeks() { return seeks },
         get muted() { return muted },
+        commands,
+        setMuted(value) { muted = value; send('player:volumeChange', { muted }) },
         get pendingPlay() { return pendingPlay },
         get seeking() { return seeking },
         time,
@@ -1333,6 +1346,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
       addEventListener('message', ({ source, origin: sender, data }) => {
         if (source !== parent || sender !== origin) return
         const command = JSON.parse(data)
+        commands.push(command.type)
         if (command.type === 'player:play') {
           if (waitForSeek) return
           if (deferPlay) pendingPlay = true
@@ -1403,12 +1417,13 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await openSource(host, guest, { link: 'https://rutube.ru/video/' + SAMPLE_RUTUBE_ID + '/?t=708' })
   const warning = guest.getByText('Плеер RUTUBE пока не ответил.', { exact: false })
   await warning.waitFor({ state: 'visible', timeout: 12_000 })
-  async function loadPlayerAt(page, time, stale = false) {
+  async function loadPlayerAt(page, time, stale = false, elapsedSeconds = 0) {
     const selector = '#player-stage[data-provider="rutube"] iframe'
-    const iframe = await page.locator(stale ? selector : `${selector}[src*="t=${time}&"]`).elementHandle()
+    const allowedStarts = Array.from({ length: elapsedSeconds + 1 }, (_, index) => `${selector}[src*="t=${time + index}&"]`)
+    const iframe = await page.locator(stale ? selector : allowedStarts.join(', ')).elementHandle({ timeout: 6500 })
     const start = Number(new URL(await iframe.getAttribute('src')).searchParams.get('t'))
     if (stale) assert.ok(start >= time, 'Вкладка открывает RUTUBE на текущем таймкоде комнаты')
-    else assert.equal(start, time)
+    else assert.ok(start >= time && start <= time + elapsedSeconds)
     const frame = await iframe.contentFrame()
     await frame.waitForFunction(() => window.rutube)
     await frame.evaluate((stale) => window.rutube.finishLoading(stale), stale)
@@ -1418,70 +1433,71 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await Promise.all(pages.map((page) => readyForSource(page, 'rutube')))
   let hostFrame = frames[0]
   const guestFrame = frames[1]
-  const play = host.getByRole('button', { name: 'Воспроизвести', exact: true })
-  async function waitForSharedPlayback() {
-    await guest.waitForFunction(() => document.querySelector('#guest-transport-state')?.textContent === 'Идёт просмотр'
-      && document.querySelector('#player-stage')?.getAttribute('aria-busy') === 'false', undefined, { timeout: 4000 })
+  const play = () => hostFrame.evaluate(() => window.rutube.play())
+  const pause = () => hostFrame.evaluate(() => window.rutube.pause())
+  const seek = (time) => hostFrame.evaluate((position) => window.rutube.seekFromPlayer(position), time)
+  async function waitForSharedPlayback(watching = frames) {
+    await Promise.all(watching.map((frame) => frame.waitForFunction(() => window.rutube.playing, undefined, { timeout: 4000 })))
       .catch(async (error) => {
         const notice = await host.locator('#player-message-text').textContent()
-        throw new Error(notice || error.message, { cause: error })
+        const state = await Promise.all(watching.map((frame) => frame.evaluate(() => ({
+          playing: window.rutube.playing, time: window.rutube.time(), commands: window.rutube.commands.slice(-6),
+        })).catch(() => null)))
+        throw new Error(`${notice || error.message} ${JSON.stringify({ requests: requests.slice(-6), players: state })}`, { cause: error })
       })
   }
   const adNotice = guest.getByText('Идёт реклама. После неё плеер вернётся к общей позиции.')
 
-  await play.click()
+  await play()
   await waitForSharedPlayback()
   for (const frame of frames) {
     await frame.waitForFunction(() => window.rutube.playing && window.rutube.time() >= 708, undefined, { timeout: 3000 })
   }
   const [hostTime, guestTime] = await Promise.all(frames.map((frame) => frame.evaluate(() => window.rutube.time())))
   assert.ok(Math.abs(hostTime - guestTime) < MAX_GAP_SECONDS)
-  await host.getByRole('button', { name: 'Включить звук', exact: true }).click()
-  await hostFrame.waitForFunction(() => !window.rutube.muted)
+  await hostFrame.evaluate(() => window.rutube.setMuted(false))
   assert.equal(await guestFrame.evaluate(() => window.rutube.muted), true)
-  await host.getByRole('button', { name: 'Выключить звук', exact: true }).click()
-  await hostFrame.waitForFunction(() => window.rutube.muted)
-  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await hostFrame.evaluate(() => window.rutube.setMuted(true))
+  await pause()
   await Promise.all(frames.map((frame) => frame.waitForFunction(() => !window.rutube.playing)))
 
   await guestFrame.evaluate(() => window.rutube.announceAd())
   await adNotice.waitFor({ state: 'visible' })
-  await seekTo(host, 730)
+  await seek(730)
   await guestFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 730,
     undefined, { timeout: 4000 })
   await adNotice.waitFor({ state: 'hidden' })
-  await play.click()
+  await play()
   await waitForSharedPlayback()
   await guestFrame.evaluate(() => window.rutube.falselyAcknowledgePause())
-  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await pause()
   await guestFrame.waitForFunction(() => !window.rutube.playing, undefined, { timeout: 4000 })
-  await play.click()
+  await play()
   await waitForSharedPlayback()
-  await hostFrame.evaluate(() => window.rutube.deferNextSeek())
-  await seekTo(host, 820)
-  await hostFrame.waitForFunction(() => window.rutube.seeking, undefined, { timeout: 2000 })
-  await hostFrame.evaluate(() => window.rutube.pause())
+  await guestFrame.evaluate(() => window.rutube.deferNextSeek())
+  await seek(820)
+  await guestFrame.waitForFunction(() => window.rutube.seeking, undefined, { timeout: 2000 })
+  await pause()
   await guestFrame.waitForFunction(() => !window.rutube.playing && Math.abs(window.rutube.time() - 820) < 1,
     undefined, { timeout: 4000 })
-  await play.click()
+  await play()
   await waitForSharedPlayback()
   await hostFrame.waitForFunction(() => window.rutube.playing, undefined, { timeout: 3000 })
   await hostFrame.evaluate(() => window.rutube.pauseOnAnnouncement())
   await guestFrame.waitForFunction(() => !window.rutube.playing, undefined, { timeout: 4000 })
 
   await guestFrame.evaluate(() => window.rutube.deferNextPlay())
-  await play.click()
+  await play()
   await guestFrame.waitForFunction(() => window.rutube.pendingPlay, undefined, { timeout: 3000 })
-  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await pause()
   await guestFrame.waitForFunction(() => !window.rutube.pendingPlay && !window.rutube.playing, undefined, { timeout: 3000 })
 
-  await play.click()
+  await play()
   await waitForSharedPlayback()
-  const beforeLongSeek = await Promise.all(frames.map((frame) => frame.evaluate(() => window.rutube.seeks)))
-  await seekTo(host, 519)
-  await Promise.all(frames.map((frame, index) => frame.waitForFunction(
-    (seeks) => window.rutube.time() >= 519 && window.rutube.time() < 522 && window.rutube.seeks > seeks,
-    beforeLongSeek[index], { timeout: 4000 })))
+  await seek(519)
+  await Promise.all(frames.map((frame) => frame.waitForFunction(
+    () => window.rutube.time() >= 519 && window.rutube.time() < 522 && !window.rutube.seeking,
+    undefined, { timeout: 4000 })))
   await guestFrame.evaluate(() => window.rutube.stopUntilSeekIsRetried())
   await hostFrame.evaluate(() => {
     window.rutube.buffer(1060, 1100)
@@ -1494,7 +1510,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
   })
   const longSeekTimes = await Promise.all(frames.map((frame) => frame.evaluate(() => window.rutube.time())))
   assert.ok(Math.abs(longSeekTimes[0] - longSeekTimes[1]) < MAX_GAP_SECONDS)
-  await seekTo(host, 740)
+  await seek(740)
   await guestFrame.waitForFunction(() => window.rutube.time() >= 740)
   await host.reload({ waitUntil: 'domcontentloaded' })
   hostFrame = frames[0] = await loadPlayerAt(host, 740, true)
@@ -1519,25 +1535,25 @@ test('RUTUBE запускается с таймкода, сохраняет си
   const recoveredTimes = await Promise.all(frames.map((frame) => frame.evaluate(() => window.rutube.time())))
   assert.ok(Math.abs(recoveredTimes[0] - recoveredTimes[1]) < MAX_GAP_SECONDS, 'Просмотр догоняет после устаревания буфера')
 
-  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await pause()
   await Promise.all(frames.map((frame) => frame.waitForFunction(() => !window.rutube.playing)))
   await guestFrame.evaluate(() => window.rutube.ignoreSeek())
-  await seekTo(host, 744)
-  await host.getByText('12:24', { exact: true }).and(host.locator('#position')).waitFor()
+  await seek(744)
+  await hostFrame.waitForFunction(() => window.rutube.time() === 744)
   assert.notEqual(await host.locator('#peer-position').textContent(), '12:24', 'Часы собеседника показывают показание его плеера')
   await Promise.all(pages.map((page) => page.waitForFunction(
     () => document.querySelector('#peer-position')?.textContent === '12:24', undefined, { timeout: 4500 })))
-  await play.click()
+  await play()
   await waitForSharedPlayback()
-  const seeks = await hostFrame.evaluate(() => window.rutube.seeks)
-  await seekTo(host, 18)
-  await hostFrame.waitForFunction((seeks) => window.rutube.seeks > seeks, seeks)
-  await hostFrame.evaluate(() => window.rutube.pause())
+  await hostFrame.evaluate(() => {
+    window.rutube.seekFromPlayer(18)
+    window.rutube.pause()
+  })
   await guestFrame.waitForFunction((maxGap) => !window.rutube.playing && Math.abs(window.rutube.time() - 18) < maxGap,
     MAX_GAP_SECONDS, { timeout: 2000 })
   await adNotice.waitFor({ state: 'hidden' })
 
-  await play.click()
+  await play()
   await waitForSharedPlayback()
   await guestFrame.evaluate(() => window.rutube.announceAd())
   await adNotice.waitFor({ state: 'visible' })
@@ -1546,9 +1562,11 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await adNotice.waitFor({ state: 'visible' })
   await host.getByText('Смотрит рекламу', { exact: true }).waitFor({ state: 'visible' })
   await host.getByRole('button', { name: 'Подождать', exact: true }).click()
-  assert.ok(await host.getByRole('button', { name: 'Продолжить', exact: true }).isDisabled())
-  await seekTo(host, 27)
-  await hostFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 27)
+  await host.getByText('Общий просмотр на паузе', { exact: true }).waitFor()
+  await hostFrame.waitForFunction(() => !window.rutube.playing, undefined, { timeout: 3000 })
+  await seek(27)
+  await hostFrame.waitForFunction(() => !window.rutube.playing && Math.abs(window.rutube.time() - 27) < 0.15,
+    undefined, { timeout: 3000 })
   await guestFrame.evaluate(() => window.rutube.finishAd(false))
   await guestFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 27, undefined, { timeout: 2000 })
   await adNotice.waitFor({ state: 'hidden' })
@@ -1558,23 +1576,32 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
   await host.getByRole('button', { name: 'Пропустить текущее видео', exact: true }).click()
   const queuedFrames = await Promise.all(pages.map((page) => loadPlayerAt(page, 45)))
-  await waitForSharedPlayback()
+  hostFrame = queuedFrames[0]
+  await waitForSharedPlayback(queuedFrames)
   await Promise.all(queuedFrames.map((frame) => frame.waitForFunction(
     () => window.rutube.playing && window.rutube.time() >= 45, undefined, { timeout: 3000 })))
   const initialSeeks = await Promise.all(queuedFrames.map((frame, index) => frame.evaluate((delay) => {
     window.rutube.delaySeeks(delay)
     return window.rutube.seeks
   }, 1160 + index * 120)))
-  await seekTo(host, 1580)
+  await seek(1580)
   await Promise.all(queuedFrames.map((frame) => frame.waitForFunction(
     () => window.rutube.time() >= 1580 && !window.rutube.seeking, undefined, { timeout: 5500 })))
+  const recoveryDeadline = performance.now() + 4800
+  const queuedTimes = () => Promise.all(queuedFrames.map((frame) => frame.evaluate(() => window.rutube.time())))
+  let times = await queuedTimes()
+  while (Math.abs(times[0] - times[1]) >= MAX_GAP_SECONDS && performance.now() < recoveryDeadline) {
+    await wait(100)
+    times = await queuedTimes()
+  }
+  assert.ok(Math.abs(times[0] - times[1]) < MAX_GAP_SECONDS, 'После загрузки ролик догоняет ведущего')
   for (let sample = 0; sample < 10; sample += 1) {
     await wait(650)
-    const times = await Promise.all(queuedFrames.map((frame) => frame.evaluate(() => window.rutube.time())))
+    times = await queuedTimes()
     assert.ok(Math.abs(times[0] - times[1]) < MAX_GAP_SECONDS, 'RUTUBE остаётся синхронным при медленной перемотке')
   }
   const finalSeeks = await Promise.all(queuedFrames.map((frame) => frame.evaluate(() => window.rutube.seeks)))
-  assert.equal(finalSeeks[0], initialSeeks[0] + 1, 'Ведущий выполняет одну ручную перемотку')
+  assert.equal(finalSeeks[0], initialSeeks[0], 'Встроенная перемотка уже выполнена у ведущего')
   assert.ok(finalSeeks[1] <= initialSeeks[1] + 2, 'Гость не повторяет перемотку циклически')
 
   await host.evaluate(() => {
@@ -1596,9 +1623,9 @@ test('RUTUBE запускается с таймкода, сохраняет си
   assert.ok(Math.abs(finalTimes[0] - finalTimes[1]) < MAX_GAP_SECONDS,
     `Перемотка по показаниям ведущего: ${finalTimes.map((time) => time.toFixed(2)).join(' и ')}`)
 
-  await Promise.all(queuedFrames.map((frame) => frame.evaluate(() => window.rutube.falselyAcknowledgeSeek())))
-  await seekTo(host, 2110)
-  const recovered = await Promise.all(pages.map((page) => loadPlayerAt(page, 2110)))
+  await queuedFrames[1].evaluate(() => window.rutube.falselyAcknowledgeSeek())
+  await seek(2110)
+  const recovered = [hostFrame, await loadPlayerAt(guest, 2110, false, 3)]
   await Promise.all(recovered.map((frame) => frame.waitForFunction(
     () => window.rutube.playing && window.rutube.time() >= 2110 && window.rutube.time() < 2116, undefined, { timeout: 4000 })))
   const afterFalseAck = await Promise.all(recovered.map((frame) => frame.evaluate(() => window.rutube.time())))
@@ -1617,11 +1644,11 @@ test('RUTUBE запускается с таймкода, сохраняет си
   const stoppedGuest = await loadPlayerAt(guest, Math.floor(pausedAt))
   await stoppedGuest.waitForFunction((position) => !window.rutube.playing && Math.abs(window.rutube.time() - position) < 1,
     pausedAt, { timeout: 3000 })
-  await play.click()
+  await play()
   await stoppedGuest.waitForFunction(() => window.rutube.playing, undefined, { timeout: 3000 })
   await stoppedGuest.evaluate(() => window.rutube.startAd())
   await adNotice.waitFor({ state: 'visible', timeout: 3000 })
-  await host.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await pause()
   await stoppedGuest.evaluate(() => window.rutube.failAd())
   await adNotice.waitFor({ state: 'hidden', timeout: 3000 })
   const pausedTimes = await Promise.all([recovered[0], stoppedGuest].map((frame) => frame.evaluate(() => {
@@ -1644,19 +1671,19 @@ test('Ожидание загрузки и передача управления
   const pages = [host, guest]
   await Promise.all(pages.map(trackMedia))
   await openRoom(host, guest, app.origin)
-  const transport = (page, name) => page.getByRole('button', { name, exact: true })
+  const roomButton = (page, name) => page.getByRole('button', { name, exact: true })
   const changeController = async (name) => {
     await openRoomMenuInPlace(host)
-    await transport(host, name).click()
+    await roomButton(host, name).click()
   }
   await changeController('Передать управление')
   await guest.getByText('Управляешь ты', { exact: true }).waitFor({ state: 'visible' })
   await host.getByText('Управляет гость', { exact: true }).waitFor({ state: 'visible' })
-  assert.equal(await host.getByRole('slider', { name: SEEK }).count(), 0)
+  assert.equal(await host.locator('.player-panel .controls').count(), 0)
 
-  await transport(guest, 'Воспроизвести').click()
+  await playVideo(guest)
   const playGap = await eventGap(pages, 'playing')
-  const waitForGuest = transport(host, 'Подождать')
+  const waitForGuest = roomButton(host, 'Подождать')
   await guest.locator(VIDEO).evaluate((video) => {
     Object.defineProperty(video, 'readyState', { configurable: true, get: () => HTMLMediaElement.HAVE_CURRENT_DATA })
     video.dispatchEvent(new Event('waiting'))
@@ -1669,8 +1696,7 @@ test('Ожидание загрузки и передача управления
   await waitForGuest.click()
   const waitGap = await eventGap(pages, 'pause')
   const pausedAt = (await positions([host]))[0].position
-  const resume = transport(guest, 'Продолжить')
-  assert.ok(await resume.isDisabled())
+  await host.getByText('Общий просмотр на паузе', { exact: true }).waitFor()
   await guest.locator(VIDEO).evaluate((video) => {
     delete video.readyState
     video.dispatchEvent(new Event('canplay'))
@@ -1678,13 +1704,13 @@ test('Ожидание загрузки и передача управления
   await host.getByText('Можно продолжать', { exact: true }).waitFor({ state: 'visible' })
   await Promise.all(pages.map((page) => waitForPosition(page, pausedAt, true)))
   await clearMediaEvents(pages)
-  await resume.click()
+  await playVideo(guest)
   const resumeGap = await eventGap(pages, 'playing', pausedAt - MAX_GAP_SECONDS)
   await clearMediaEvents(pages)
   await seekTo(guest, 21)
   const seekGap = await eventGap(pages, 'seeked', 20)
   await clearMediaEvents(pages)
-  await transport(guest, 'Пауза').click()
+  await pauseVideo(guest)
   const pauseGap = await eventGap(pages, 'pause', 20)
   const positionGap = await sampleGap(pages, { paused: true, samples: 4 })
 
@@ -1694,8 +1720,8 @@ test('Ожидание загрузки и передача управления
   await host.waitForFunction(() => document.querySelector('#room-screen').getBoundingClientRect().height === innerHeight)
   await changeController('Вернуть управление')
   await guest.getByText('Управляет ведущий', { exact: true }).waitFor({ state: 'visible' })
-  assert.equal(await guest.getByRole('slider', { name: SEEK }).count(), 0)
-  await transport(host, 'Воспроизвести').waitFor({ state: 'visible' })
+  await playVideo(host)
+  await Promise.all(pages.map((page) => waitForPosition(page, 21, false)))
   t.diagnostic(`Разница событий при управлении гостем и общей паузе до ${Math.round(Math.max(playGap, waitGap, resumeGap, seekGap, pauseGap) * 1000)} мс. Позиции после паузы разошлись на ${Math.round(positionGap * 1000)} мс.`)
 })
 
@@ -1815,20 +1841,23 @@ test('При блокировке автозапуска гость продол
   await host.goto(app.origin)
   await host.getByRole('button', { name: 'Создать комнату' }).click()
   const link = await copyInvite(host, { blocked: true })
-  await host.waitForFunction(() => !document.querySelector('#seek').disabled)
+  await host.waitForFunction(() => document.querySelector('#room-video')?.readyState >= HTMLMediaElement.HAVE_METADATA)
   await seekTo(host, 16)
   await waitForPosition(host, 16, true)
-  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await playVideo(host)
   await waitForPosition(host, 16.2, false)
 
   await guest.goto(link)
-  await guest.locator('#player-stage[data-tap-to-play]').waitFor({ timeout: 20_000 })
+  const activationNotice = guest.getByText('Нажмите Play в плеере.', { exact: true })
+  await activationNotice.waitFor({ timeout: 20_000 })
   await waitForPosition(guest, 16, true)
   assert.equal(await guest.getByRole('button', { name: 'Смотреть вместе' }).count(), 0)
-  await guest.locator(VIDEO).tap()
+  const video = guest.locator(VIDEO)
+  const box = await video.boundingBox()
+  await video.tap({ position: { x: 25, y: box.height - 48 } })
   await waitForPosition(guest, 16.2, false)
   await sampleGap([host, guest], { paused: false, samples: 6 })
-  assert.equal(await guest.locator('#player-stage[data-tap-to-play]').count(), 0)
+  await activationNotice.waitFor({ state: 'hidden' })
 })
 
 test('Мобильный плеер сохраняет плавность при сверке позиции и буферизации', { timeout: 75_000 }, async (t) => {
@@ -1845,7 +1874,7 @@ test('Мобильный плеер сохраняет плавность при
   closeTestRoom(t, host, guest, app.origin)
   await Promise.all(pages.map(trackMedia))
   await openRoom(host, guest, app.origin)
-  await host.getByRole('button', { name: 'Воспроизвести' }).click()
+  await playVideo(host)
   let clockShift
   const readyBy = Date.now() + 15_000
   while (Date.now() < readyBy) {
@@ -1950,7 +1979,8 @@ test('На широком экране видео и чат используют
           && chat.left > stage.right && chat.bottom >= height - 20 && composer.bottom <= height
           && Math.abs(video.width - stage.width) < 1 && Math.abs(video.height - stage.height) < 1
           && getComputedStyle(document.querySelector('#room-video')).objectFit === 'cover'
-          && box('.controls').bottom <= height && document.documentElement.scrollWidth <= width
+          && stage.bottom <= height && document.querySelector('#room-video').controls
+          && !document.querySelector('.player-panel .controls') && document.documentElement.scrollWidth <= width
       }, { width, height }, { timeout: 5000 })
     }))
   }
@@ -2087,8 +2117,9 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     assert.ok(await themePicker.isHidden())
     const guestToggle = await openRoomMenuInPlace(guest)
     assert.ok(await guest.getByRole('link', { name: 'Выйти из комнаты' }).isVisible())
-    await guest.locator('.chat-heading').tap()
+    await guest.getByRole('textbox', { name: 'Сообщение' }).tap()
     assert.equal(await guestToggle.getAttribute('aria-expanded'), 'false')
+    await guest.getByRole('textbox', { name: 'Сообщение' }).blur()
 
     for (const [width, height] of [[375, 812], [390, 844], [393, 852], [402, 874], [430, 932], [440, 956], [844, 390]]) {
       await guest.setViewportSize({ width, height })
@@ -2186,7 +2217,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     })
     await mobile.goto(app.origin)
     await mobile.getByRole('button', { name: 'Создать комнату' }).tap()
-    await mobile.getByRole('button', { name: 'Воспроизвести' }).tap()
+    await playVideo(mobile)
     await waitForPosition(mobile, 0.1, false)
     assert.match(await mobile.locator(VIDEO).evaluate((video) => video.currentSrc), /\/demo\.mp4$/)
     await mobile.locator(VIDEO).evaluate((video) => { window.playingVideo = video })

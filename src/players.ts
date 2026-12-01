@@ -14,6 +14,7 @@ export type Reading = {
   mode: PlaybackMode
   error: string | null
   needsActivation: boolean
+  muted?: boolean
   playPending?: boolean
   pauseFailed?: boolean
   seekPending?: boolean
@@ -43,6 +44,7 @@ type Youtube = {
   getCurrentTime: () => number
   getDuration: () => number
   getVideoUrl: () => string
+  isMuted: () => boolean
   mute: () => void
   unMute: () => void
   destroy: () => void
@@ -62,6 +64,7 @@ type Vk = {
   getCurrentTime: () => number
   getDuration: () => number
   getState: () => string
+  isMuted: () => boolean
   mute: () => void
   unmute: () => void
   destroy: () => void
@@ -119,6 +122,7 @@ function loadSdk(src: string, isReady: () => boolean, youtube = false) {
 function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report): Player {
   const video = document.createElement('video')
   video.id = 'room-video'
+  video.controls = true
   video.preload = 'auto'
   video.playsInline = true
   video.defaultMuted = muted
@@ -131,6 +135,9 @@ function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
   const listeners = new AbortController()
   let activation = false
   let playing: Promise<void> | null = null
+  let requestedPlay = false
+  let requestedPause = false
+  let requestedSeek: number | null = null
   let failed = false
   video.addEventListener('loadedmetadata', () => {
     const { videoWidth, videoHeight } = video
@@ -140,9 +147,26 @@ function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     else stage.style.removeProperty('--video-aspect-ratio')
     report()
   }, { signal: listeners.signal })
-  for (const event of ['durationchange', 'canplay', 'waiting', 'seeking', 'seeked', 'playing', 'pause', 'ended']) {
+  for (const event of ['durationchange', 'canplay', 'waiting', 'seeking', 'playing', 'ended', 'volumechange']) {
     video.addEventListener(event, () => report(), { signal: listeners.signal })
   }
+  video.addEventListener('play', () => {
+    const event = activation ? 'activated' : 'play'
+    const native = !requestedPlay
+    requestedPlay = false
+    activation = false
+    report(native ? event : 'update', native)
+  }, { signal: listeners.signal })
+  video.addEventListener('pause', () => {
+    const native = !requestedPause && !video.ended
+    requestedPause = false
+    report(native ? 'pause' : 'update', native)
+  }, { signal: listeners.signal })
+  video.addEventListener('seeked', () => {
+    const native = requestedSeek === null || Math.abs(video.currentTime - requestedSeek) > 0.1
+    requestedSeek = null
+    report(native ? 'seek' : 'update', native)
+  }, { signal: listeners.signal })
   video.addEventListener('error', () => {
     if (fallback) {
       video.src = fallback
@@ -173,12 +197,15 @@ function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         ? 'Файл недоступен или его кодек не поддерживается этим браузером.' : null
       const mode = video.ended ? 'ended' : video.seeking || (!video.paused && !ready) ? 'buffering'
         : !ready ? 'loading' : video.paused ? 'paused' : 'playing'
-      return { ready, seekable, position, duration, mode, error, needsActivation: activation, bufferedAhead, rate: video.playbackRate }
+      return { ready, seekable, position, duration, mode, error, needsActivation: activation, muted: video.muted,
+        bufferedAhead, rate: video.playbackRate }
     },
     play() {
       if (!video.paused || playing) return
       activation = false
+      requestedPlay = true
       playing = video.play().catch((error: DOMException) => {
+        requestedPlay = false
         if (error.name === 'NotAllowedError') activation = true
         else if (error.name !== 'AbortError') failed = true
       }).finally(() => {
@@ -186,8 +213,16 @@ function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         if (!listeners.signal.aborted) report()
       })
     },
-    pause: () => video.pause(),
-    seek: (position) => { video.currentTime = position },
+    pause() {
+      if (video.paused) return
+      requestedPause = true
+      video.pause()
+    },
+    seek(position) {
+      if (video.currentTime === position) return
+      requestedSeek = position
+      video.currentTime = position
+    },
     setMuted: (value) => { video.muted = value },
     setRate: (rate) => {
       if (Math.abs(video.playbackRate - rate) > 0.008 || (rate === 1 && video.playbackRate !== 1)) video.playbackRate = rate
@@ -213,6 +248,21 @@ function iframeFor(media: MediaSource, url: URL) {
   return iframe
 }
 
+type TransportAction = 'play' | 'pause' | 'seek'
+
+function iframeActions(report: Report) {
+  const awaiting: Partial<Record<TransportAction, number>> = {}
+  return {
+    expect(action: TransportAction) { awaiting[action] = performance.now() + 1500 },
+    clear(action: TransportAction) { delete awaiting[action] },
+    received(action: TransportAction, event: PlayerEvent = action) {
+      const echo = (awaiting[action] ?? 0) > performance.now()
+      delete awaiting[action]
+      report(echo ? 'update' : event, !echo)
+    },
+  }
+}
+
 function youtubeError(code: number) {
   if (code === 100) return 'Ролик YouTube удалён или закрыт.'
   if (code === 101 || code === 150) return 'Владелец ролика запретил воспроизведение на других сайтах.'
@@ -229,7 +279,27 @@ function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, r
   let activation = false
   let cue: number | null = null
   let desiredMute = muted
+  let lastPosition: { time: number; at: number } | null = null
+  let requestedSeek: { position: number; until: number } | null = null
   const videoId = media.id!
+  const actions = iframeActions(report)
+
+  // YouTube exposes the playhead through its API, with no seek event for the built-in timeline.
+  const monitorPosition = window.setInterval(() => {
+    if (!ready || !api || error || cue !== null || api.getPlayerState() === -1) return
+    const time = api.getCurrentTime()
+    if (!Number.isFinite(time)) return
+    const now = performance.now()
+    const previous = lastPosition
+    lastPosition = { time, at: now }
+    if (requestedSeek) {
+      if (Math.abs(time - requestedSeek.position) <= 0.65 || now >= requestedSeek.until) requestedSeek = null
+      return
+    }
+    if (previous && (time < previous.time - 0.65 || time - previous.time > Math.max(0.65, (now - previous.at) / 500 + 0.35))) {
+      report('seek', true)
+    }
+  }, 200)
 
   function fail(detail: string) {
     if (destroyed) return
@@ -267,10 +337,10 @@ function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, r
           const startedAfterBlock = activation
           activation = false
           cue = null
-          report(startedAfterBlock ? 'activated' : 'play')
+          actions.received('play', startedAfterBlock ? 'activated' : 'play')
         } else if (event.data === 2) {
           cue = null
-          report('pause')
+          actions.received('pause')
         } else if (event.data === 0) report('ended')
         else report()
       },
@@ -278,6 +348,7 @@ function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, r
       onAutoplayBlocked() {
         if (destroyed) return
         activation = true
+        actions.clear('play')
         report()
       },
     } })
@@ -289,22 +360,31 @@ function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, r
       const mode = !ready ? 'loading' : code === 1 ? 'playing' : code === 3 ? 'buffering' : code === 0 ? 'ended' : 'paused'
       const duration = (ready && api ? validDuration(api.getDuration()) : null) ?? media.duration
       const position = cue ?? (ready ? api?.getCurrentTime() ?? 0 : 0)
-      return { ready, seekable: ready && duration !== null, position, duration, mode, error, needsActivation: activation }
+      return { ready, seekable: ready && duration !== null, position, duration, mode, error, needsActivation: activation,
+        muted: ready ? api?.isMuted() : undefined }
     },
     play() {
       activation = false
+      actions.expect('play')
       api?.playVideo()
     },
-    pause: () => api?.pauseVideo(),
+    pause() {
+      actions.expect('pause')
+      api?.pauseVideo()
+    },
     seek(position, playing) {
       if (!api) return
+      requestedSeek = { position, until: performance.now() + 1800 }
       const state = api.getPlayerState()
       if (!playing && (state === -1 || state === 0 || state === 5)) {
         cue = position
         api.cueVideoById({ videoId, startSeconds: position })
       } else {
         cue = null
-        if (!playing && state !== 2) api.pauseVideo()
+        if (!playing && state !== 2) {
+          actions.expect('pause')
+          api.pauseVideo()
+        }
         api.seekTo(position, true)
       }
     },
@@ -318,6 +398,7 @@ function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, r
     destroy() {
       destroyed = true
       window.clearTimeout(timeout)
+      window.clearInterval(monitorPosition)
       api?.destroy()
       iframe?.remove()
     },
@@ -333,6 +414,7 @@ function vkPlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report
   let activation = false
   let showingAd = false
   let desiredMute = muted
+  const actions = iframeActions(report)
 
   function fail(detail: string) {
     if (destroyed) return
@@ -358,19 +440,20 @@ function vkPlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report
           report()
         })
         player.on('timeupdate', () => report())
+        player.on('volumechange', () => report())
         for (const name of ['started', 'resumed']) {
           player.on(name, () => {
             const startedAfterBlock = activation
             activation = false
-            report(startedAfterBlock ? 'activated' : 'play')
+            actions.received('play', startedAfterBlock ? 'activated' : 'play')
           })
         }
-        player.on('paused', () => report('pause'))
-        player.on('seeked', () => report('seek'))
+        player.on('paused', () => actions.received('pause'))
+        player.on('seeked', () => actions.received('seek'))
         player.on('ended', () => report('ended'))
         player.on('error', () => fail('VK Видео не смогло открыть ролик во встроенном плеере.'))
         player.on('recommendationClicked', () => fail('В плеере открылась рекомендация. Вернитесь к ролику комнаты.'))
-        player.on('autoplaySoundProhibited', () => { activation = true; report() })
+        player.on('autoplaySoundProhibited', () => { activation = true; actions.clear('play'); report() })
         player.on('adStarted', () => { showingAd = true; report() })
         player.on('adCompleted', () => { showingAd = false; report() })
       } catch {
@@ -385,14 +468,22 @@ function vkPlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report
       const state = api?.getState()
       const mode = !ready ? 'loading' : showingAd ? 'ad' : state === 'playing' ? 'playing' : state === 'ended' ? 'ended' : 'paused'
       const duration = api ? validDuration(api.getDuration()) : null
-      return { ready, seekable: ready && duration !== null, position: api?.getCurrentTime() ?? 0, duration, mode, error, needsActivation: activation }
+      return { ready, seekable: ready && duration !== null, position: api?.getCurrentTime() ?? 0, duration, mode, error,
+        needsActivation: activation, muted: ready ? api?.isMuted() : undefined }
     },
     play() {
       activation = false
+      actions.expect('play')
       api?.play()
     },
-    pause: () => api?.pause(),
-    seek: (position) => api?.seek(position),
+    pause() {
+      actions.expect('pause')
+      api?.pause()
+    },
+    seek(position) {
+      actions.expect('seek')
+      api?.seek(position)
+    },
     setMuted(value) {
       desiredMute = value
       if (ready) {
@@ -445,6 +536,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     sentAt: number
     finished: boolean
     wasPlaying: boolean
+    subsequentSeek: boolean
     matchedAt: number | null
     revertedAt: number | null
   }
@@ -527,7 +619,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
 
   function contentWasSeeked(time: number, receivedAt: number) {
     if (!contentReady || reportedPosition === null) return false
-    if (seekRequest && applyingSeek(receivedAt) && (seekRequest.matchedAt === null
+    if (seekRequest && applyingSeek(receivedAt) && ((!seekRequest.subsequentSeek && seekRequest.matchedAt === null)
       || nearSeekTarget(seekRequest, time, receivedAt) || backAtPreviousPosition(seekRequest, time, receivedAt))) return false
     const advance = time - reportedPosition
     const elapsed = (receivedAt - reportedAt) / 1000
@@ -606,8 +698,10 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         break
       case 'playing': {
         const now = performance.now()
+        // A user can press Play while a seek from a paused frame is still being acknowledged.
+        const seekFromPause = seekRequest?.wasPlaying === false && advert === null
         const nativePlay = fromProvider && playback !== 'playing' && playRequestedAt === null && !awaitingPause(now)
-          && !applyingSeek(now)
+          && (!applyingSeek(now) || seekFromPause)
         const afterAdvert = finishAdvert()
         playRequestedAt = null
         if (nativePlay) pauseRequest = null
@@ -653,6 +747,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       case 'buffering':
       case 'seeking':
         if (advert === 'playing') return
+        if (state === 'seeking' && seekRequest?.finished) seekRequest.subsequentSeek = true
         if (!buffering) bufferingAt = performance.now()
         buffering = true
         if (playback === 'ended') playback = 'paused'
@@ -712,6 +807,9 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       case 'player:durationChange':
       case 'player:playOptionsLoaded':
         if (!advert && typeof data?.duration === 'number') duration = validDuration(data.duration) ?? duration
+        break
+      case 'player:volumeChange':
+        if (ready && typeof data?.muted === 'boolean') desiredMute = data.muted
         break
       case 'player:currentTime': {
         const time = data?.time
@@ -824,6 +922,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       return {
         ready, seekable: ready, position: currentPosition(), reportedPosition, duration, mode,
         error: error ?? loadWarning, needsActivation: needsActivation(), playPending: playRequestedAt !== null,
+        muted: desiredMute,
         pauseFailed: Boolean(pauseRequest?.startedAt != null && !pauseRequest.confirmed && now - pauseRequest.startedAt >= 1200),
         seekPending: Boolean(seekRequest && (seekConfirmationTimer || now - seekRequest.sentAt < 1600)),
         seekUnconfirmed: seekRequest !== null,
@@ -853,7 +952,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       clearSeek()
       const sentAt = performance.now()
       seekRequest = { target: time, from: reportedPosition, sentAt, finished: false,
-        wasPlaying: modeAt(sentAt) === 'playing', matchedAt: null, revertedAt: null }
+        wasPlaying: modeAt(sentAt) === 'playing', subsequentSeek: false, matchedAt: null, revertedAt: null }
       send('player:setCurrentTime', { time })
     },
     setMuted(value) {

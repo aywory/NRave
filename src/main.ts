@@ -1,4 +1,4 @@
-import { DEMO_DURATION, otherRole, shouldWaitForIssue } from '../shared/playback.js'
+import { otherRole, shouldWaitForIssue } from '../shared/playback.js'
 import { CHAT_LIMIT } from '../shared/chat.js'
 import { uploadedVideoTitle } from '../shared/uploads.js'
 import { watchAppUpdates } from './app-updates.js'
@@ -107,14 +107,7 @@ function showHome() {
             <span class="home-preview-address">youtu.be/R6MlUcmOul8</span>
           </div>
           <div class="home-preview-layout">
-            <div class="home-preview-player">
-              <div class="home-preview-stage"><img id="home-preview-image" width="960" height="400" alt="" /></div>
-              <div class="home-preview-controls">
-                <span class="home-preview-play"><span class="play-icon"></span></span>
-                <span class="home-preview-progress"></span>
-                <span class="home-preview-time">03:22 / 12:14</span>
-              </div>
-            </div>
+            <div class="home-preview-stage"><img id="home-preview-image" width="960" height="400" alt="" /></div>
             <div class="home-preview-chat">
               <p class="home-preview-peer">Северный Енот</p>
               <div class="home-preview-messages">
@@ -222,12 +215,6 @@ function formatTime(seconds: number) {
   return `${hours ? `${hours}:` : ''}${String(minutes).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
 }
 
-function updateSeekFill(slider: HTMLInputElement) {
-  const duration = Number(slider.max)
-  const fill = duration > 0 ? slider.valueAsNumber / duration * 100 : 0
-  slider.style.setProperty('--seek-fill', `${fill}%`)
-}
-
 function memberStatus(member: Presence[Role], fallback: string) {
   if (!member.online) return fallback
   if (member.ready) return 'Готов к просмотру'
@@ -296,13 +283,6 @@ function renderRoom(roomId: string, role: Role) {
         <section class="player-panel" aria-labelledby="media-title">
           <h2 class="sr-only" id="media-title">Тестовое видео</h2>
           <div class="player-stage" id="player-stage"><span class="player-placeholder">Загружаем видео…</span></div>
-          <div class="controls">
-            <button class="transport-button" id="transport" type="button" aria-label="Воспроизвести" title="Воспроизвести" ${host ? '' : 'hidden'} disabled><span class="play-icon" aria-hidden="true"></span></button>
-            <input id="seek" aria-label="Перемотка" class="seek" type="range" min="0" max="${DEMO_DURATION}" value="0" step="0.1" ${host ? '' : 'hidden'} disabled />
-            <div class="guest-transport" id="passive-transport" ${host ? 'hidden' : ''}><span class="play-icon" id="guest-transport-icon" aria-hidden="true"></span><span class="sr-only" id="guest-transport-state">На паузе</span></div>
-            <progress id="progress" class="progress" value="0" max="${DEMO_DURATION}" aria-label="Позиция видео" ${host ? 'hidden' : ''}></progress>
-            <div class="control-tray"><span class="time"><span id="position">00:00</span><span class="time-total" id="duration"> / 01:00</span></span><button class="control-button sound-button" id="sound" type="button" aria-label="Включить звук" title="Включить звук" hidden><span class="speaker-icon" aria-hidden="true"></span></button></div>
-          </div>
           <div class="connection-badge" id="connection" role="status"><span class="status-dot" aria-hidden="true"></span><span id="connection-text">Подключаемся</span></div>
           <div class="player-message" id="player-message" hidden><span id="player-message-text" role="status"></span><button class="button secondary" id="player-action" type="button" hidden></button></div>
           <div class="player-message consent" id="youtube-consent" hidden>
@@ -354,10 +334,6 @@ function renderRoom(roomId: string, role: Role) {
     </div>`
 
   const stage = element('player-stage')
-  const transport = element<HTMLButtonElement>('transport')
-  const seek = element<HTMLInputElement>('seek')
-  const progress = element<HTMLProgressElement>('progress')
-  const passive = element('passive-transport')
   const wait = element<HTMLButtonElement>('wait-for-peer')
   const waitingStatus = element('watch-wait-state')
   const controlStatus = element('playback-owner')
@@ -367,10 +343,7 @@ function renderRoom(roomId: string, role: Role) {
   const rememberPosition = host ? trackWatchBookmark() : undefined
   const connection = element('connection')
   const connectionText = element('connection-text')
-  const position = element('position')
-  const totalTime = element('duration')
   const mediaTitle = element('media-title')
-  const sound = element<HTMLButtonElement>('sound')
   const playerMessage = element('player-message')
   const playerMessageText = element('player-message-text')
   const playerAction = element<HTMLButtonElement>('player-action')
@@ -383,8 +356,6 @@ function renderRoom(roomId: string, role: Role) {
     replaced: 'Комната в другой вкладке', closed: 'Комната закрыта', removed: 'Доступ завершён',
   }
   let view: PlayerView
-  let dragging = false
-  let seekDraft: number | null = null
   let presence: Presence | undefined
   let presenceAt = 0
   let actionForMessage: (() => void) | undefined
@@ -429,56 +400,12 @@ function renderRoom(roomId: string, role: Role) {
     rememberPosition?.(view)
     renderViewingActions()
 
-    const ownsControls = view.controller === role
-    transport.hidden = seek.hidden = !ownsControls
-    progress.hidden = passive.hidden = ownsControls
-    if (!ownsControls) {
-      dragging = false
-      seekDraft = null
-    }
-    if (!dragging && seekDraft === null) {
-      position.textContent = formatTime(view.position)
-      seek.max = String(view.duration ?? 1)
-      seek.value = String(view.position)
-      updateSeekFill(seek)
-    }
-    totalTime.textContent = view.duration === null ? '' : ` / ${formatTime(view.duration)}`
-    progress.max = view.duration ?? Math.max(1, view.position)
-    progress.value = view.position
-    const enabled = ownsControls && view.connection === 'connected' && (view.ready || (view.playing && !view.error))
-    transport.disabled = !enabled || (!view.playing && !view.canContinue)
-    seek.disabled = !enabled || view.duration === null
-    const playLabel = view.playing ? 'Пауза' : view.waitingFor ? 'Продолжить' : 'Воспроизвести'
-    transport.setAttribute('aria-label', playLabel)
-    transport.title = playLabel
-    transport.classList.toggle('playing', view.playing)
-    element('guest-transport-state').textContent = view.actualPlaying ? 'Идёт просмотр' : 'На паузе'
-    element('guest-transport-icon').classList.toggle('paused-icon', !view.actualPlaying)
     if (mediaTitle.textContent !== view.media.title) mediaTitle.textContent = view.media.title
-    const demo = view.media.provider === 'demo'
     const terminal = view.connection === 'closed' || view.connection === 'removed'
-    const tapToPlay = view.needsActivation && (demo || view.media.provider === 'file') && !view.error
-    if (stage.hasAttribute('data-tap-to-play') !== tapToPlay) {
-      stage.toggleAttribute('data-tap-to-play', tapToPlay)
-      if (tapToPlay) {
-        stage.tabIndex = 0
-        stage.setAttribute('role', 'button')
-        stage.setAttribute('aria-label', 'Запустить видео')
-      } else {
-        stage.removeAttribute('tabindex')
-        stage.removeAttribute('role')
-        stage.removeAttribute('aria-label')
-      }
-    }
     media.setMedia(view.media, terminal)
-    sound.hidden = demo || !view.ready || terminal
     if (terminal) {
       element('chat-panel').dataset.peerOnline = 'false'
     }
-    const soundLabel = view.muted ? 'Включить звук' : 'Выключить звук'
-    sound.setAttribute('aria-label', soundLabel)
-    sound.title = soundLabel
-    sound.setAttribute('aria-pressed', String(!view.muted))
     element('youtube-consent').hidden = !view.consentNeeded
 
     let notice = ''
@@ -505,7 +432,7 @@ function renderRoom(roomId: string, role: Role) {
       buttonLabel = 'Повторить загрузку'
       actionForMessage = () => player.retryMedia()
     } else if (view.needsActivation) {
-      notice = tapToPlay ? 'Нажмите на видео для запуска.' : 'Нажмите Play в плеере.'
+      notice = 'Нажмите Play в плеере.'
     } else if (view.advertising) {
       notice = 'Идёт реклама. После неё плеер вернётся к общей позиции.'
     } else if (view.preparing) {
@@ -538,40 +465,11 @@ function renderRoom(roomId: string, role: Role) {
     && roomMenu.dataset.open !== 'true' && !media.hasDraft() && !chatInput.value && !screen.querySelector(
       '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled',
     ))
-  screen.addEventListener('click', (event) => {
-    if (event.isTrusted && view.needsActivation && stage.hasAttribute('data-tap-to-play')) player.resumeFromGesture()
-  }, { capture: true })
-  stage.addEventListener('keydown', (event) => {
-    if (!event.isTrusted || !stage.hasAttribute('data-tap-to-play') || (event.key !== 'Enter' && event.key !== ' ')) return
-    event.preventDefault()
-    player.resumeFromGesture()
-  })
   playerAction.addEventListener('click', () => actionForMessage?.())
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
-  sound.addEventListener('click', () => player.toggleSound())
   wait.addEventListener('click', () => player.waitForPeer())
   transfer?.addEventListener('click', () => {
     if (presence && player.transferControl(otherRole(view.controller), presence.guestEpoch)) dismissRoomMenu()
-  })
-  transport.addEventListener('click', () => player.control(view.playing ? 'pause' : 'play'))
-  seek.addEventListener('pointerdown', () => { dragging = true })
-  seek.addEventListener('pointerup', () => { dragging = false })
-  for (const event of ['pointercancel', 'blur']) {
-    seek.addEventListener(event, () => {
-      dragging = false
-      seekDraft = null
-    })
-  }
-  seek.addEventListener('input', () => {
-    seekDraft = seek.valueAsNumber
-    position.textContent = formatTime(seekDraft)
-    updateSeekFill(seek)
-  })
-  seek.addEventListener('change', () => {
-    const selected = seekDraft ?? seek.valueAsNumber
-    seekDraft = null
-    dragging = false
-    player.control('seek', selected)
   })
   if (host) bindInvite(roomId, dismissRoomMenu)
 }
