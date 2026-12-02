@@ -17,6 +17,7 @@ export type Reading = {
   muted?: boolean
   playPending?: boolean
   contentStarted?: boolean
+  contentReady?: boolean
   pauseFailed?: boolean
   seekPending?: boolean
   seekUnconfirmed?: boolean
@@ -928,7 +929,8 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       const mode = modeAt(now)
       return {
         ready, seekable: ready, position: currentPosition(), reportedPosition, duration, mode,
-        error: error ?? loadWarning, needsActivation: needsActivation(), playPending: playRequestedAt !== null, contentStarted,
+        error: error ?? loadWarning, needsActivation: needsActivation(), playPending: playRequestedAt !== null,
+        contentReady, contentStarted,
         muted: desiredMute,
         pauseFailed: Boolean(pauseRequest?.startedAt != null && !pauseRequest.confirmed && now - pauseRequest.startedAt >= 1200),
         seekPending: Boolean(seekRequest && (seekConfirmationTimer || now - seekRequest.sentAt < 1600)),

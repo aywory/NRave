@@ -1603,6 +1603,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
       let falsePauseUntil = 0
       let falseSeekAck = false
       let prerollOnPlay = roundsPausedSeek && start === 708
+      let contentReady = false, playBeforeReady = false
       const commands = []
       const time = () => position + (playing ? (performance.now() - startedAt) / 1000 : 0)
       const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
@@ -1619,8 +1620,12 @@ test('RUTUBE запускается с таймкода, сохраняет си
         finishLoading(stale = false) {
           staleNextSeek = stale
           if (stale) position = 0
-          send(reportsMetadata ? 'player:ready' : 'player:canPlay', { videoId })
+          send('player:ready', { videoId })
           stamp()
+          setTimeout(() => {
+            contentReady = true
+            send('player:canPlay', { videoId })
+          }, 300)
         },
         get playing() { return playing },
         get seeks() { return seeks },
@@ -1629,6 +1634,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
         setMuted(value) { muted = value; send('player:volumeChange', { muted }) },
         get pendingPlay() { return pendingPlay },
         get seeking() { return seeking },
+        get playBeforeReady() { return playBeforeReady },
         time,
         deferNextPlay: () => { deferPlay = true },
         deferNextSeek: () => { deferSeek = true },
@@ -1684,6 +1690,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
         commands.push(command.type)
         if (command.type === 'player:play') {
           if (waitForSeek) return
+          if (!contentReady) playBeforeReady = true
           if (prerollOnPlay) {
             prerollOnPlay = false
             window.rutube.startAd()
@@ -1789,6 +1796,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
 
   await adNotice.waitFor({ state: 'visible', timeout: 2000 })
   await host.locator('#player-stage[inert]').waitFor({ state: 'attached' })
+  assert.equal(await guestFrame.evaluate(() => window.rutube.playBeforeReady), false)
   assert.equal(requests.length, 0, 'Первый рекламный блок гостя начинается до нажатия Play ведущим')
   assert.equal(await hostFrame.evaluate(() => window.rutube.playing), false)
   await guestFrame.evaluate(() => window.rutube.finishAd())

@@ -55,6 +55,7 @@ const SEEK_BUFFER_MARGIN = 0.25
 const RUTUBE_RECOVERY_DRIFT = 4
 const RUTUBE_CORRECTION_INTERVAL_MS = 6200
 const RUTUBE_LOADING_DELAY_MS = 500
+const RUTUBE_WARMUP_LOAD_MS = 9000
 const RESUME_BUFFER_WAIT_MS = 2400
 const PEER_POSITION_INTERVAL_MS = 800
 
@@ -97,7 +98,8 @@ export class RoomPlayer {
   private rutubeSeekRetryRevision = -1
   private rutubeRestartRevision = -1
   private rutubeStartup: { revision: number; position: number; startedAt: number } | null = null
-  private rutubeWarmup: { attemptedAt: number; primed: boolean } | null = null
+  private rutubeWarmup: { openedAt: number; attemptedAt: number; primed: boolean } | null = null
+  private rutubeWarmupRetryVersion = -1
   private rutubeCorrection: RutubeCorrection | null = null
   private lastRutubeCorrectionAt = -Infinity
   private rutubeLoadingSince: number | null = null
@@ -621,12 +623,20 @@ export class RoomPlayer {
 
   private warmRutube(player: Player, reading: Reading, position: number, now: number) {
     if (!this.rutubeWarmup) {
-      this.rutubeWarmup = { attemptedAt: -Infinity, primed: false }
+      this.rutubeWarmup = { openedAt: now, attemptedAt: -Infinity, primed: false }
       player.setMuted(true)
     }
     const warmup = this.rutubeWarmup
     warmup.primed = false
     if (!reading.ready || reading.error || reading.mode === 'ad') return
+    if (!reading.contentReady) {
+      // The iframe can respond before its decoder is ready to receive Play.
+      if (now - warmup.openedAt >= RUTUBE_WARMUP_LOAD_MS && this.rutubeWarmupRetryVersion !== this.mediaVersion) {
+        this.rutubeWarmupRetryVersion = this.mediaVersion
+        this.openPlayer()
+      }
+      return
+    }
     if (reading.mode === 'playing') {
       this.expectPlayerEvents()
       player.pause()
@@ -916,6 +926,8 @@ export class RoomPlayer {
       || positionAt(latest, Math.max(latest.effectiveAt, this.serverTime()), duration) < duration)))
     const ready = Boolean(reading?.ready && !reading.error)
     const now = performance.now()
+    const stalledWarmup = warmingRutube && this.rutubeWarmup && ready && !reading?.contentReady && reading?.mode !== 'ad'
+      && this.rutubeWarmupRetryVersion === this.mediaVersion && now - this.rutubeWarmup.openedAt >= RUTUBE_WARMUP_LOAD_MS
     const rutube = this.media.provider === 'rutube'
     const rutubeStarting = rutube && playing && reading?.mode === 'paused' && !reading.needsActivation
     const rawBuffering = this.resumeSeekRevision !== null || reading?.mode === 'buffering' || rutubeStarting
@@ -972,7 +984,7 @@ export class RoomPlayer {
       advertising,
       needsActivation: this.connection === 'connected' && (playing || warmingRutube) && Boolean(reading?.needsActivation),
       consentNeeded,
-      error: reading?.error ?? null,
+      error: reading?.error ?? (stalledWarmup ? 'RUTUBE пока не загрузил видео. Попробуйте повторить загрузку.' : null),
     })
   }
 }
