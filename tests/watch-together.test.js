@@ -1024,6 +1024,10 @@ test('Выбор по обложке YouTube и RUTUBE и вставка ссы�
     ['YouTube', 'youtube', 'YouTube IFrame Player API Demo'], ['RUTUBE', 'rutube', 'космос'],
   ]) {
     const picker = await openVideoPicker(host, label)
+    if (provider === 'rutube' && await picker.getByRole('button', { name: 'Искать по названию', exact: true }).isVisible()) {
+      await picker.getByRole('button', { name: 'Закрыть выбор видео', exact: true }).click()
+      continue // The indexed RUTUBE flow runs in indexed-video-search.test.js.
+    }
     await picker.getByRole('searchbox', { name: 'Название видео' }).fill(query)
     const [search] = await Promise.all([
       host.waitForResponse((response) => response.url().endsWith('/search')),
@@ -1979,10 +1983,13 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await recovered[1].waitForFunction(() => window.rutube.playing, undefined, { timeout: 2500 })
 
   await recovered[1].evaluate(() => window.rutube.falselyAcknowledgePause(Infinity))
-  const pausedAt = await recovered[0].evaluate(() => {
-    window.rutube.pause()
-    return window.rutube.time()
-  })
+  const [, pausedAt] = await Promise.all([
+    guest.waitForEvent('framedetached', { predicate: (frame) => frame === recovered[1], timeout: 6500 }),
+    recovered[0].evaluate(() => {
+      window.rutube.pause()
+      return window.rutube.time()
+    }),
+  ])
   const stoppedGuest = await loadPlayerAt(guest, Math.floor(pausedAt))
   await stoppedGuest.waitForFunction((position) => !window.rutube.playing && Math.abs(window.rutube.time() - position) < 1,
     pausedAt, { timeout: 3000 })

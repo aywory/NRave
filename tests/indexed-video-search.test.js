@@ -4,14 +4,19 @@ import { chromium, devices, webkit } from 'playwright'
 import { startServer } from '../server/index.js'
 import { parseMediaLink } from '../shared/media-links.js'
 
-test('Поиск открытых роликов RUTUBE и VK Видео в тестовой комнате', { timeout: 100_000 }, async (t) => {
-  const preview = process.env.NRAVE_INDEXED_PREVIEW_ORIGIN && new URL(process.env.NRAVE_INDEXED_PREVIEW_ORIGIN)
-  if (preview) {
-    assert.ok(preview.protocol === 'https:' && preview.hostname.endsWith('.onrender.com')
-      && preview.hostname !== 'nrave.onrender.com', 'Укажите отдельный тестовый адрес Render')
+const YOUTUBE_DEMO_ID = 'M7lc1UVf-VE'
+
+test('Поиск и выбор видео в комнате на двоих', { timeout: 130_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const preview = process.env.NRAVE_INDEXED_PREVIEW_ORIGIN
+  assert.ok(!target || !preview, 'Укажите один адрес для проверки')
+  const deployment = target || preview ? new URL(target || preview) : null
+  if (deployment) {
+    assert.ok(deployment.protocol === 'https:' && deployment.hostname.endsWith('.onrender.com'), 'Укажите HTTPS-адрес Render')
+    if (preview) assert.notEqual(deployment.hostname, 'nrave.onrender.com', 'Укажите адрес тестовой сборки')
   }
   let catalogueRequests = 0
-  const app = preview ? { origin: preview.origin } : await startServer({ port: 0, rutubeSearchRequest: async () => {
+  const app = deployment ? { origin: deployment.origin } : await startServer({ port: 0, rutubeSearchRequest: async () => {
     catalogueRequests += 1
     return Response.json({ results: [] })
   } })
@@ -67,12 +72,44 @@ test('Поиск открытых роликов RUTUBE и VK Видео в те
     const { media } = parseMediaLink(response.request().postDataJSON().url)
     assert.equal(media.provider, provider)
     await Promise.all([host, guest].map(async (page) => {
-      const frame = page.locator(`#player-stage[data-provider="${provider}"] iframe`)
-      await frame.waitFor({ state: 'attached' })
-      const remote = new URL(await frame.getAttribute('src'))
-      if (provider === 'rutube') assert.equal(remote.pathname.split('/').filter(Boolean).at(-1), media.id)
-      else assert.equal(`${remote.searchParams.get('oid')}_${remote.searchParams.get('id')}`, media.id)
+      const stage = page.locator(`#player-stage[data-provider="${provider}"]`)
+      await stage.waitFor()
+      if (provider === 'youtube') {
+        const connect = page.getByRole('button', { name: 'Подключить YouTube', exact: true })
+        if (await connect.isVisible()) await connect.click()
+      }
+      await page.waitForFunction(({ provider, id }) => {
+        const frame = document.querySelector(`#player-stage[data-provider="${provider}"] iframe[src]`)
+        if (!frame) return false
+        const remote = new URL(frame.src)
+        const frameId = provider === 'vk' ? `${remote.searchParams.get('oid')}_${remote.searchParams.get('id')}`
+          : remote.pathname.split('/').filter(Boolean).at(-1)
+        return frameId === id
+      }, { provider, id: media.id })
     }))
+  }
+
+  if (target) {
+    const picker = await showPicker(host, 'YouTube')
+    await picker.getByRole('searchbox', { name: 'Название видео' }).fill('YouTube IFrame Player API Demo')
+    const [lookup] = await Promise.all([
+      host.waitForResponse((response) => response.url().endsWith('/search')),
+      picker.getByRole('button', { name: 'Найти', exact: true }).click(),
+    ])
+    const { results, error } = await lookup.json()
+    assert.ok(lookup.ok(), `YouTube HTTP ${lookup.status()}: ${error ?? ''}`)
+    const video = results.find(({ url }) => parseMediaLink(url).media.id === YOUTUBE_DEMO_ID) ?? results[0]
+    assert.ok(video?.thumbnail, 'YouTube вернул ролик с обложкой')
+    const cover = picker.getByRole('button', { name: `Открыть ${video.title}`, exact: true }).first().locator('img')
+    await cover.scrollIntoViewIfNeeded()
+    await host.waitForFunction((title) => [...document.querySelectorAll('.video-result-select')]
+      .some((result) => result.getAttribute('title') === title && result.querySelector('img')?.naturalWidth > 0), video.title)
+    const [opened] = await Promise.all([
+      host.waitForResponse((response) => response.url().endsWith('/source')),
+      cover.click(),
+    ])
+    await verifySelected(opened, 'youtube')
+    t.diagnostic(`YouTube. Поиск вернул ${results.length} роликов, выбрана обложка «${video.title}».`)
   }
 
   const rutube = await search(host, 'RUTUBE', 'rutube', 'Открыть в комнате')
@@ -105,13 +142,20 @@ test('Поиск открытых роликов RUTUBE и VK Видео в те
   assert.equal(vkSelection.request().postDataJSON().url, proposed)
   await verifySelected(vkSelection, 'vk')
 
-  const linkPicker = await showPicker(host, 'VK Видео')
-  await linkPicker.getByRole('textbox', { name: 'Ссылка на видео', exact: true })
-    .fill('https://m.vkvideo.ru/video-219793647_456241996')
-  const [pasted] = await Promise.all([
-    host.waitForResponse((response) => response.url().endsWith('/source')),
-    linkPicker.getByRole('button', { name: 'Открыть видео', exact: true }).click(),
-  ])
-  await verifySelected(pasted, 'vk')
-  if (!preview) assert.equal(catalogueRequests, 0, 'Оба запроса выполняет виджет в браузере')
+  const links = [['VK Видео', 'vk', 'https://m.vkvideo.ru/video-219793647_456241996']]
+  if (target) links.push(
+    ['По ссылке', 'youtube', `https://youtu.be/${YOUTUBE_DEMO_ID}`],
+    ['RUTUBE', 'rutube', rutubeSelection.request().postDataJSON().url],
+  )
+  for (const [label, provider, url] of links) {
+    const picker = await showPicker(host, label)
+    await picker.getByRole('textbox', { name: 'Ссылка на видео', exact: true }).fill(url)
+    const [pasted] = await Promise.all([
+      host.waitForResponse((response) => response.url().endsWith('/source')),
+      picker.getByRole('button', { name: 'Открыть видео', exact: true }).click(),
+    ])
+    await verifySelected(pasted, provider)
+    t.diagnostic(`Вставленная ссылка ${provider} открылась у обоих участников.`)
+  }
+  if (!deployment) assert.equal(catalogueRequests, 0, 'Оба запроса выполняет виджет в браузере')
 })
