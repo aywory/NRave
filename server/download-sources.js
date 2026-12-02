@@ -1,3 +1,4 @@
+import { decodeHTMLStrict } from 'entities'
 import { MediaError, parseMediaLink } from '../shared/media-links.js'
 import { uploadedVideoTitle } from '../shared/uploads.js'
 
@@ -24,7 +25,7 @@ function titleOf(value, fallback) {
   return typeof value === 'string' && value.trim() ? uploadedVideoTitle(value) : fallback
 }
 
-async function readText(response) {
+async function readText(response, encoding = 'utf-8') {
   if (!response.ok || !response.body) {
     await response.body?.cancel().catch(() => {})
     throw new MediaError('Источник не отдал данные о видео.', response.status === 404 ? 404 : 502)
@@ -36,7 +37,7 @@ async function readText(response) {
     if (length > MAX_METADATA_BYTES) throw new MediaError('Источник вернул слишком большой список видео.', 502)
     chunks.push(chunk)
   }
-  return Buffer.concat(chunks).toString('utf8')
+  return new TextDecoder(encoding).decode(Buffer.concat(chunks))
 }
 
 function sourceFetch(request, url, signal, options = {}) {
@@ -53,7 +54,10 @@ async function vkPlayer(media, endpoint, request, signal) {
     headers: { ...VK_HEADERS, 'X-Requested-With': 'XMLHttpRequest', Referer: endpoint },
     body: new URLSearchParams({ act: 'show', al: '1', video: media.id }),
   })
-  const { payload } = JSON.parse(await readText(response))
+  const contentType = response.headers.get('Content-Type') ?? ''
+  const charset = contentType.match(/;\s*charset\s*=\s*"?([^";\s]+)/i)?.[1] ?? ''
+  const encoding = /^(?:windows-1251|(?:x-)?cp1251)$/i.test(charset) ? 'windows-1251' : 'utf-8'
+  const { payload } = JSON.parse(await readText(response, encoding))
   const code = String(payload?.[0])
   const data = Array.isArray(payload?.[1]) ? payload[1].at(-1) : null
   const player = code === '0' ? data?.player?.params?.[0] : null
@@ -61,7 +65,8 @@ async function vkPlayer(media, endpoint, request, signal) {
     throw new MediaError('Для скачивания выберите открытую запись VK Видео.', 403)
   }
   if (!player) throw new MediaError('VK Видео не предоставил данные об этом ролике.')
-  return { title: titleOf(player.md_title ?? data?.mvData?.title, media.title), player }
+  const title = player.md_title ?? data?.mvData?.title
+  return { title: titleOf(typeof title === 'string' ? decodeHTMLStrict(title) : null, media.title), player }
 }
 
 function vkProgressive(player, endpoint) {

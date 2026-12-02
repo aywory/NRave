@@ -133,6 +133,11 @@ test('Скачивание по страницам VK Видео и RUTUBE от�
     if (url.hostname === 'vkvideo.ru' || url.hostname === 'vk.com') {
       assert.equal(url.pathname, '/al_video.php')
       const video = options.body.get('video')
+      if (video === '-10_40') {
+        const player = { md_title: '\xd0\xee\xeb\xe8\xea &#128142; &amp; &quot;VK&quot;', url720: direct }
+        const body = Buffer.from(JSON.stringify({ payload: ['0', [{ player: { params: [player] } }]] }), 'latin1')
+        return new Response(body, { headers: { 'Content-Type': 'application/json; charset="Windows-1251"' } })
+      }
       const player = video === '-10_20' ? { url720: direct, url480: 'https://other.example/sample.mp4' }
         : { hls: vkMaster }
       return Response.json({ payload: ['0', [{ player: { params: [{ md_title: 'Ролик VK', ...player }] } }]] })
@@ -154,6 +159,7 @@ test('Скачивание по страницам VK Видео и RUTUBE от�
   const vk = 'https://m.vkvideo.ru/video-10_20'
   assert.equal((await inspect(vk, 'https://other.example')).status, 403)
   assert.deepEqual(await (await inspect(vk)).json(), { title: 'Ролик VK', provider: 'vk', variants: [{ height: 720, href: direct }] })
+  assert.equal((await (await inspect('https://m.vkvideo.ru/video-10_40')).json()).title, 'Ролик 💎 & "VK"')
   const vkStream = await (await inspect('https://vkvideo.ru/video-10_30')).json()
   assert.equal(vkStream.variants[0].height, height)
   const vkMp4 = await fetch(app.origin + vkStream.variants[0].href)
