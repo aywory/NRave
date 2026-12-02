@@ -8,9 +8,9 @@
   },
   "scripts": {
     "dev": "node server/index.js --dev",
-    "build": "tsc --noEmit && vite build && npm run build:extension",
+    "build": "tsc --noEmit && vite build",
     "build:extension": "node scripts/build-extension.mjs",
-    "build:site": "tsc --noEmit && vite build --outDir dist/client && npm run build:extension -- dist/client && node scripts/build-sites.mjs",
+    "build:site": "tsc --noEmit && vite build --outDir dist/client && node scripts/build-sites.mjs",
     "start": "node server.js",
     "test": "npm run build && node --test tests/watch-together.test.js"
   },
