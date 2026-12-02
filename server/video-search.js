@@ -60,11 +60,14 @@ async function searchYouTube(query, apiKey, request) {
 async function searchRutube(query, request) {
   const endpoint = new URL('https://rutube.ru/api/search/video/')
   endpoint.search = new URLSearchParams({ query, page: '1', limit: String(RESULT_LIMIT) }).toString()
-  const results = await searchData(endpoint, request, 'RUTUBE')
-  return results.flatMap((item) => {
+  const results = await searchData(endpoint, request, 'RUTUBE', {
+    Accept: 'application/json',
+    'Accept-Language': 'ru-RU,ru;q=0.9',
+  })
+  const videos = results.flatMap((item) => {
     const video = item?.object ?? item
     if (typeof video?.id !== 'string' || !/^[a-f0-9]{32}$/.test(video.id) || typeof video.title !== 'string'
-      || video.is_livestream || video.is_hidden || video.is_deleted || video.is_paid || video.is_locked || video.is_audio) return []
+      || video.is_livestream || video.is_hidden || video.is_deleted || video.is_paid || video.is_audio) return []
     return [{
       url: `https://rutube.ru/video/${video.id}/`,
       title: video.title,
@@ -72,6 +75,8 @@ async function searchRutube(query, request) {
       channel: typeof video.author?.name === 'string' ? video.author.name : '',
     }]
   }).slice(0, RESULT_LIMIT)
+  if (results.length && !videos.length) throw new MediaError('В выдаче RUTUBE нет записанных роликов для комнаты.', 422)
+  return videos
 }
 
 export function createVideoSearch({ youtubeRequest = fetch, rutubeRequest = fetch } = {}) {

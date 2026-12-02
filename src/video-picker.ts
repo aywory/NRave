@@ -150,7 +150,7 @@ export function bindVideoPicker(dialog: HTMLDialogElement, {
     results.hidden = true
     attribution.hidden = true
     feedback.hidden = true
-    showStatus('Ищем видео…')
+    showStatus(`Ищем на ${sources[source]}…`)
     updateControls()
     try {
       const videos = await search(source, title, controller.signal)
