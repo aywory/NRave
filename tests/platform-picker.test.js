@@ -68,12 +68,13 @@ test('Выбор на площадке возвращает ведущего в 
   assert.ok(invite.ok())
   await guest.goto(`${roomUrl}#invite=${(await invite.json()).token}`)
   await Promise.all([host, guest].map((page) => page.waitForFunction(() => document.getElementById('member-count')?.textContent === '2 / 2')))
-  assert.ok(await host.getByLabel('Ссылка на видео', { exact: true }).isVisible())
+  assert.ok(await host.locator('#media-url').isHidden())
 
   await guest.getByRole('button', { name: 'Выбрать площадку', exact: true }).click()
   const guestMenu = guest.getByRole('region', { name: 'Видеоплощадки' })
   const menuBox = await guestMenu.boundingBox()
   assert.ok(menuBox.x >= 0 && menuBox.x + menuBox.width <= guest.viewportSize().width)
+  assert.ok(await guestMenu.getByLabel('Предложить видео', { exact: true }).isVisible())
   await guestMenu.getByRole('button', { name: 'YouTube', exact: true }).click()
   await guestMenu.getByRole('link', { name: 'Скачать расширение', exact: true }).waitFor()
   await guest.keyboard.press('Escape')
@@ -90,6 +91,7 @@ test('Выбор на площадке возвращает ведущего в 
       body: `<a href="${url}">Выбрать ролик</a>${navigation}` }))
     await desktop.route(url, (route) => route.fulfill({ contentType: 'text/html', body: '<p>Страница ролика</p>' }))
     await host.getByRole('button', { name: 'Выбрать площадку', exact: true }).click()
+    assert.ok(await host.getByRole('region', { name: 'Видеоплощадки' }).getByLabel('Ссылка на видео', { exact: true }).isVisible())
     const [site] = await Promise.all([
       desktop.waitForEvent('page'),
       host.getByRole('region', { name: 'Видеоплощадки' }).getByRole('button', { name, exact: true }).click(),

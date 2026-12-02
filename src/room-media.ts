@@ -2,11 +2,9 @@ import { MediaError, parseMediaLink } from '../shared/media-links.js'
 import type { MediaSource } from '../shared/playback.js'
 import { UPLOAD_LIMIT_MIB } from '../shared/uploads.js'
 import { saveableQueue, VIDEO_QUEUE_LIMIT, type VideoQueue } from '../shared/video-queue.js'
-import type { VideoSearchResult } from '../shared/video-search.js'
 import { bindPlatformPicker, platformPickerMarkup } from './platform-picker.js'
 import { saveQueue } from './room-preferences.js'
 import type { Role, Suggestion } from './sync.js'
-import { bindVideoPicker, videoPickerMarkup } from './video-picker.js'
 
 function platform(media: MediaSource) {
   if (media.provider === 'file') {
@@ -28,19 +26,19 @@ function queueTitle(media: MediaSource, service: string, index: number) {
 export function mediaToolbarMarkup(host: boolean) {
   const linkLabel = host ? 'Ссылка на видео' : 'Предложить видео'
   const openLabel = host ? 'Открыть видео' : 'Отправить ведущему'
-  return `<div id="media-toolbar" class="media-toolbar">
-    <form id="media-form" class="media-link">
+  const linkForm = `<form id="media-form" class="media-link">
       <label for="media-url" class="sr-only">${linkLabel}</label>
       <input id="media-url" name="url" type="url" inputmode="url" maxlength="2048" placeholder="${host ? 'Вставить ссылку на видео' : linkLabel}" autocomplete="off" required />
       <span id="media-provider" class="media-provider" hidden></span>
       ${host ? '<button id="media-queue-add" class="media-queue-add" type="button" aria-label="Добавить ссылку в очередь" title="Добавить ссылку в очередь" hidden><span aria-hidden="true">+</span> В очередь</button>' : ''}
       <button id="media-submit" class="media-submit" type="submit" aria-label="${openLabel}" title="${openLabel}"><span class="media-arrow" aria-hidden="true"></span></button>
     </form>
-    ${platformPickerMarkup()}
+    <p class="platform-status" id="media-link-feedback" role="status" hidden></p>`
+  return `<div id="media-toolbar" class="media-toolbar">
+    ${platformPickerMarkup(linkForm)}
     ${host ? `<input id="media-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" aria-label="Файл с компьютера" hidden />
       <button id="choose-file" class="media-icon-button" type="button" aria-label="Файл с компьютера" title="Файл с компьютера · MP4 или WebM до ${UPLOAD_LIMIT_MIB} МиБ"><span class="upload-icon" aria-hidden="true"></span></button>` : ''}
     <button id="queue-toggle" class="media-icon-button" type="button" aria-label="Очередь видео" title="Очередь видео" aria-expanded="false" aria-controls="room-queue"><span class="queue-icon" aria-hidden="true"></span><span id="queue-count" class="queue-count" aria-hidden="true" hidden></span></button>
-    ${videoPickerMarkup()}
     <div class="media-popover" id="media-popover" hidden>
       <div id="media-notice" class="media-notice" hidden>
         <p id="media-feedback" role="status"></p>
@@ -56,16 +54,15 @@ export function mediaToolbarMarkup(host: boolean) {
   </div>`
 }
 
-type MediaRequest = <T>(path: string, body?: object, signal?: AbortSignal) => Promise<T>
+type MediaRequest = <T>(path: string, body?: object) => Promise<T>
 
 export function bindRoomMedia(
   toolbar: HTMLElement, roomId: string, role: Role, request: MediaRequest, messageOf: (error: unknown) => string,
 ) {
   const element = <T extends HTMLElement = HTMLElement>(id: string) => toolbar.querySelector<T>(`#${id}`)!
   const host = role === 'host'
-  const dialog = element<HTMLDialogElement>('video-picker')
-  const pickerFeedback = element('video-picker-feedback')
   const form = element<HTMLFormElement>('media-form')
+  const linkFeedback = element('media-link-feedback')
   const url = element<HTMLInputElement>('media-url')
   const submit = element<HTMLButtonElement>('media-submit')
   const badge = element('media-provider')
@@ -90,24 +87,16 @@ export function bindRoomMedia(
   let feedbackTimer = 0
   let removal: { trigger: HTMLButtonElement; panel: HTMLElement } | null = null
 
-  const picker = bindVideoPicker(dialog, {
-    host,
-    async search(provider, query, signal) {
-      const { results } = await request<{ results: VideoSearchResult[] }>(`${endpoint}/search`, { provider, query }, signal)
-      return results
-    },
-    pick: selectVideo,
-    messageOf,
-  })
-  const platformPicker = bindPlatformPicker(toolbar, () => {
-    setQueueOpen(false)
-    showFeedback('')
-    picker.open()
-  }, async (selectedUrl) => {
+  const platformPicker = bindPlatformPicker(toolbar, async (selectedUrl) => {
     const added = await selectVideo(selectedUrl, false)
     if (!added && !closed && !url.value) {
       url.value = selectedUrl
       updateDraft()
+      if (!pending) {
+        setQueueOpen(false)
+        platformPicker.open()
+        showFeedback(feedback.textContent, true)
+      }
     }
     return added
   })
@@ -116,7 +105,6 @@ export function bindRoomMedia(
     const disabled = pending || closed
     const full = queue.items.length >= VIDEO_QUEUE_LIMIT
     platformPicker.setDisabled(disabled, closed)
-    picker.setControls(disabled, full)
     submit.disabled = disabled
     if (choose) choose.disabled = disabled
     for (const button of drawer.querySelectorAll<HTMLButtonElement>('button')) button.disabled = disabled
@@ -167,8 +155,11 @@ export function bindRoomMedia(
 
   function showFeedback(text: string, error = false, temporary = false) {
     window.clearTimeout(feedbackTimer)
-    const message = dialog.open ? pickerFeedback : feedback
-    const surface = dialog.open ? pickerFeedback : notice
+    const insidePicker = platformPicker.isOpen
+    const message = insidePicker ? linkFeedback : feedback
+    const surface = insidePicker ? linkFeedback : notice
+    if (insidePicker) notice.hidden = true
+    else linkFeedback.hidden = true
     message.textContent = text
     message.classList.toggle('error-text', error)
     surface.hidden = !text
@@ -191,18 +182,6 @@ export function bindRoomMedia(
     showFeedback(operation === 'queue' && !('url' in body) ? 'Обновляем очередь…' : 'Проверяем ссылку…')
     try {
       await request(`${endpoint}/${operation}`, body)
-      if (closed) return false
-      if (consume && url.value === draft) {
-        url.value = ''
-        updateDraft()
-      }
-      if (close) {
-        if (drawer.contains(document.activeElement)) toggle.focus({ preventScroll: true })
-        setQueueOpen(false)
-        if (dialog.open) dialog.close()
-      }
-      showFeedback(success, false, Boolean(success))
-      return true
     } catch (failure) {
       if (!closed) showFeedback(messageOf(failure), true)
       return false
@@ -210,6 +189,18 @@ export function bindRoomMedia(
       pending = false
       updateControls()
     }
+    if (closed) return false
+    if (consume && url.value === draft) {
+      url.value = ''
+      updateDraft()
+    }
+    if (close) {
+      if (drawer.contains(document.activeElement)) toggle.focus({ preventScroll: true })
+      setQueueOpen(false)
+      platformPicker.close()
+    }
+    showFeedback(success, false, Boolean(success))
+    return true
   }
 
   function selectVideo(videoUrl: string, addToQueue: boolean, consume = false) {
@@ -228,7 +219,10 @@ export function bindRoomMedia(
     void selectVideo(url.value, addToQueue, true)
   }
 
-  element('choose-video').addEventListener('click', () => setQueueOpen(false))
+  element('choose-video').addEventListener('click', () => {
+    setQueueOpen(false)
+    showFeedback('')
+  })
   toggle.addEventListener('click', () => {
     platformPicker.close()
     setQueueOpen(Boolean(drawer.hidden))
@@ -251,7 +245,7 @@ export function bindRoomMedia(
   })
   url.addEventListener('input', () => {
     updateDraft()
-    if (!pending && !notice.hidden) showFeedback('')
+    if (!pending) showFeedback('')
   })
   form.addEventListener('submit', (event) => {
     event.preventDefault()
@@ -317,7 +311,7 @@ export function bindRoomMedia(
 
   return {
     hasDraft() {
-      return pending || Boolean(url.value) || platformPicker.active || dialog.open || picker.indexedSearchOpen || !drawer.hidden
+      return pending || Boolean(url.value) || platformPicker.active || !drawer.hidden
     },
     closeQueue() {
       setQueueOpen(false)
@@ -330,8 +324,6 @@ export function bindRoomMedia(
         toggle.disabled = terminal
         if (closed) {
           setQueueOpen(false)
-          if (dialog.open) dialog.close()
-          picker.closeIndexedSearch()
           showFeedback('')
         }
         updateControls()

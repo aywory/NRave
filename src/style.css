@@ -660,9 +660,12 @@ h1, h2, p, figure { margin: 0; }
   position: absolute;
   z-index: 1;
   inset-block-start: calc(100% + 8px);
-  inset-inline-end: 0;
-  width: min(300px, 100%);
+  inset-inline-start: 0;
+  width: min(400px, calc(100vw - 20px));
+  max-height: max(90px, calc(var(--visible-height, 100dvh) - 125px));
   padding: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--border);
   border-radius: var(--panel-radius);
   background: var(--overlay);
@@ -685,108 +688,16 @@ h1, h2, p, figure { margin: 0; }
 .platform-option svg { width: 21px; height: 21px; }
 .platform-option:hover:enabled { background: var(--surface-hover); }
 .platform-option:focus-visible { outline-offset: -2px; }
-.platform-search { width: 100%; margin: 5px 0 0; text-align: center; }
+.platform-picker .media-link { margin-block-start: 8px; }
 .platform-status, .platform-install { margin: 8px 3px 3px; color: var(--muted); font-size: .8125rem; }
+.platform-status { overflow-wrap: anywhere; }
+.platform-status.error-text { color: var(--danger); }
 .platform-install a { color: var(--accent); font-weight: 650; }
 .platform-install p { margin-block-start: 4px; }
 @media (prefers-reduced-motion: no-preference) {
   .platform-picker:not([hidden]) { animation: panel-fade-in 160ms ease-out; }
 }
 
-.video-picker {
-  width: min(640px, calc(100% - 24px));
-  max-width: none;
-  max-height: min(650px, calc(var(--visible-height, 100dvh) - 24px));
-  margin: auto;
-  padding: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  border: 1px solid var(--border);
-  border-radius: var(--panel-radius);
-  color: var(--text);
-  background: var(--overlay);
-  box-shadow: 0 16px 48px #0007;
-}
-.video-picker::backdrop { background: #0009; }
-.video-picker-body { display: flex; flex-direction: column; gap: 12px; max-height: inherit; padding: 14px; }
-.video-picker-sources { display: flex; flex-wrap: wrap; gap: 6px; }
-.video-picker-sources button {
-  min-height: 38px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--control-radius);
-  color: var(--muted);
-  background: var(--surface);
-  font-size: .875rem;
-  font-weight: 650;
-}
-.video-picker-sources button:is(:hover, [aria-pressed='true']) { color: var(--text); background: var(--surface-hover); }
-.video-picker-sources button[aria-pressed='true'] { border-color: var(--focus); color: var(--accent); }
-.video-search-form { display: flex; align-items: center; gap: 7px; }
-.video-search-form input {
-  min-width: 0;
-  flex: 1;
-  height: 44px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--control-radius);
-  color: var(--text);
-  background: var(--surface);
-  font-size: 1rem;
-}
-.video-search-form input::placeholder { color: var(--muted); }
-.video-search-form .button { min-height: 44px; }
-.video-picker-status { color: var(--muted); font-size: .875rem; }
-.video-picker-status.error-text { color: var(--danger); }
-.video-search-attribution { align-self: flex-start; }
-.video-search-attribution img { display: block; object-fit: contain; }
-.video-search-results {
-  display: grid;
-  gap: 6px;
-  min-height: 0;
-  margin: 0;
-  padding: 2px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--quiet) transparent;
-  list-style: none;
-}
-.video-search-results li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--control-radius);
-  background: var(--surface);
-}
-.video-result-select {
-  display: grid;
-  grid-template-columns: min(28vw, 128px) minmax(0, 1fr);
-  gap: 9px;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-  padding: 5px;
-  border: 0;
-  border-radius: var(--control-radius);
-  color: var(--text);
-  background: transparent;
-  text-align: start;
-}
-.video-result-select:hover:enabled { background: var(--surface-hover); }
-.video-result-cover { display: block; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 4px; background: var(--page); }
-.video-result-cover img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.video-result-copy { display: grid; gap: 3px; min-width: 0; font-size: .875rem; }
-.video-result-copy strong { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.video-result-copy span { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; }
-.video-result-queue { margin-inline-end: 6px; }
-
-.indexed-video-search { width: min(820px, calc(100% - 24px)); margin: 0 auto; padding: 16px 0 32px; }
-.indexed-search-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
-.indexed-search-heading h1 { font-size: clamp(1.125rem, 4.5vw, 1.625rem); }
-.indexed-search-results { padding: 8px; border-radius: var(--panel-radius); background: #fff; color: #202124; }
-.indexed-search-pick.button { min-height: 36px; margin: 6px 6px 0 0; padding: 5px 9px; font-size: .8125rem; }
 .media-arrow { width: 8px; height: 8px; margin-inline-end: 3px; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); }
 .upload-icon { position: relative; width: 17px; height: 7px; margin-top: 10px; border: solid currentColor; border-width: 0 1.5px 1.5px; border-radius: 0 0 3px 3px; }
 .upload-icon::before, .upload-icon::after { position: absolute; inset-inline-start: 50%; content: ''; }
@@ -1296,6 +1207,7 @@ h1, h2, p, figure { margin: 0; }
   .room-screen[data-media-collapsed='true'] .room-header .header-inner { grid-template-rows: 44px; padding-block: 6px; }
   .room-tools { grid-column: 2; grid-row: 1; justify-self: end; }
   .media-toolbar { grid-column: 1 / -1; grid-row: 2; width: 100%; max-width: none; }
+  .platform-picker { width: min(400px, 100%); }
   .room-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(120px, 1fr); gap: 8px; padding-block: 8px; overflow-y: auto; }
   .room-main { overflow: visible; }
   .player-stage { max-height: 48vh; max-height: 48dvh; }

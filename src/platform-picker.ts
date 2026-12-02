@@ -13,27 +13,26 @@ function mark(platform: Platform) {
   return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${marks[platform]}</svg>`
 }
 
-export function platformPickerMarkup() {
+export function platformPickerMarkup(linkForm: string) {
   const platforms = Object.keys(VIDEO_PLATFORMS) as Platform[]
-  return `<button id="choose-video" class="media-icon-button platform-toggle" type="button" aria-label="Выбрать площадку" title="Выбрать площадку" aria-controls="platform-picker" aria-expanded="false">${platforms.map(mark).join('')}</button>
+  return `<button id="choose-video" class="media-icon-button platform-toggle" type="button" aria-label="Выбрать площадку" title="Выбрать площадку или вставить ссылку" aria-controls="platform-picker" aria-expanded="false">${platforms.map(mark).join('')}</button>
     <section class="platform-picker" id="platform-picker" aria-label="Видеоплощадки" hidden>
       <div class="platform-options">${platforms.map((platform) => `<button type="button" class="platform-option" data-platform="${platform}">${mark(platform)}<span>${VIDEO_PLATFORMS[platform].name}</span></button>`).join('')}</div>
+      ${linkForm}
       <p class="platform-status" id="platform-status" role="status" hidden></p>
       <div class="platform-install" id="platform-install" hidden>
         <a href="/nrave-extension.zip" download>Скачать расширение</a>
         <p>Распакуй архив. В Brave или Chrome на ПК открой страницу расширений, включи режим разработчика и нажми «Загрузить распакованное». Выбери папку с manifest.json и обнови комнату.</p>
       </div>
-      <button type="button" class="text-button platform-search" id="open-video-search">Поиск по названию в NRAVE</button>
     </section>`
 }
 
-export function bindPlatformPicker(toolbar: HTMLElement, openSearch: () => void, selectVideo: (url: string) => Promise<boolean>) {
+export function bindPlatformPicker(toolbar: HTMLElement, selectVideo: (url: string) => Promise<boolean>) {
   const toggle = toolbar.querySelector<HTMLButtonElement>('#choose-video')!
   const panel = toolbar.querySelector<HTMLElement>('#platform-picker')!
   const status = panel.querySelector<HTMLElement>('#platform-status')!
   const install = panel.querySelector<HTMLElement>('#platform-install')!
   const platforms = [...panel.querySelectorAll<HTMLButtonElement>('[data-platform]')]
-  const search = panel.querySelector<HTMLButtonElement>('#open-video-search')!
   let disabled = false
   let timer = 0
   let selection: { id: string; platform: Platform; opened: boolean } | null = null
@@ -42,7 +41,7 @@ export function bindPlatformPicker(toolbar: HTMLElement, openSearch: () => void,
     if (!open && panel.contains(document.activeElement)) toggle.focus({ preventScroll: true })
     panel.hidden = !open
     toggle.setAttribute('aria-expanded', String(open))
-    if (open) (platforms.find((button) => !button.disabled) ?? search).focus({ preventScroll: true })
+    if (open) platforms.find((button) => !button.disabled)?.focus({ preventScroll: true })
   }
 
   function showStatus(text = '', offerInstall = false) {
@@ -53,7 +52,6 @@ export function bindPlatformPicker(toolbar: HTMLElement, openSearch: () => void,
 
   function updateControls() {
     toggle.disabled = disabled
-    search.disabled = disabled
     for (const button of platforms) button.disabled = disabled || selection?.opened === false
   }
 
@@ -123,7 +121,6 @@ export function bindPlatformPicker(toolbar: HTMLElement, openSearch: () => void,
   })
 
   toggle.addEventListener('click', () => setOpen(Boolean(panel.hidden)))
-  search.addEventListener('click', () => { setOpen(false); openSearch() })
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || panel.hidden) return
     event.preventDefault()
@@ -136,6 +133,8 @@ export function bindPlatformPicker(toolbar: HTMLElement, openSearch: () => void,
 
   return {
     get active() { return Boolean(selection) || !panel.hidden },
+    get isOpen() { return !panel.hidden },
+    open() { setOpen(true) },
     close() { setOpen(false) },
     setDisabled(value: boolean, terminal: boolean) {
       disabled = value
