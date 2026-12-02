@@ -51,7 +51,7 @@ export default {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } })
     }
-    const isPage = url.pathname === '/' || url.pathname === '/privacy' || ROOM_PAGE.test(url.pathname)
+    const isPage = url.pathname === '/' || url.pathname === '/privacy' || /^\/download\/?$/.test(url.pathname) || ROOM_PAGE.test(url.pathname)
     if (isPage) url.pathname = '/'
     const media = url.pathname.match(/^\/demo\.(mp4|webm)$/)
     if (media) url.pathname = `/media${url.pathname}`

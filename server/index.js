@@ -88,7 +88,7 @@ export async function startServer({
     if (path === '/demo.webm') return sendMedia(request, response, webm, mimeTypes['.webm'])
     if (path === '/demo.mp4') return sendMedia(request, response, mp4, mimeTypes['.mp4'])
     if (path === '/demo-poster.webp') return sendFile(request, response, path, poster)
-    if (path === '/' || path === '/privacy' || roomPage.test(path)) {
+    if (path === '/' || path === '/privacy' || /^\/download\/?$/.test(path) || roomPage.test(path)) {
       const html = vite ? Buffer.from(await vite.transformIndexHtml(path, index.toString('utf8'))) : index
       return sendFile(request, response, '/index.html', html)
     }

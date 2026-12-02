@@ -3,6 +3,7 @@ import { CHAT_LIMIT } from '../shared/chat.js'
 import { uploadedVideoTitle } from '../shared/uploads.js'
 import { watchAppUpdates } from './app-updates.js'
 import { bindChat } from './chat.js'
+import { showDownload } from './download.js'
 import { bindRoomMedia, mediaToolbarMarkup } from './room-media.js'
 import { RoomPlayer, type PlayerView, type Presence, type Role } from './sync.js'
 import { readWatchBookmark, trackWatchBookmark, type WatchBookmark } from './watch-bookmark.js'
@@ -57,8 +58,11 @@ function element<T extends HTMLElement>(id: string) {
   return document.getElementById(id) as T
 }
 
-function header() {
-  return `<header class="site-header"><div class="shell header-inner">${brand}<a class="privacy-link" href="/privacy" target="_blank" rel="noopener">Конфиденциальность</a></div></header>`
+function header(showDownloadLink = false) {
+  return `<header class="site-header"><div class="shell header-inner">${brand}<div class="site-header-actions">
+    ${showDownloadLink ? '<a class="home-download-link" href="/download" target="_blank" rel="noopener" aria-label="Скачать видео" title="Скачать видео в новой вкладке"><span class="download-arrow" aria-hidden="true"></span></a>' : ''}
+    <a class="privacy-link" href="/privacy" target="_blank" rel="noopener">Конфиденциальность</a>
+  </div></div></header>`
 }
 
 const youtubeTerms = '<a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">Условия YouTube</a>'
@@ -73,13 +77,14 @@ function showPrivacy() {
     <p>Для «Продолжить просмотр» браузер ведущего сохраняет ссылку или название файла и последнюю позицию. Закладка удаляется вместе с данными сайта.</p>
     <p>При просмотре браузер обращается к выбранному источнику видео. Плееры YouTube, VK Видео и RUTUBE могут использовать собственные cookie, получать данные подключения и показывать рекламу. NRAVE использует YouTube API Services для проверки возможности встраивания и управления плеером.</p>
     <p>При подключении YouTube вы соглашаетесь с условиями сервиса YouTube и политикой конфиденциальности NRAVE. Согласие хранится в вашем браузере и удаляется вместе с данными сайта. ${youtubeTerms}, ${googlePrivacy}.</p>
+    <p>Во вкладке скачивания браузер обращается к источнику по введённой ссылке и готовит видео на устройстве. <a href="https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.5.tgz">Исходный код Mediabunny и лицензия MPL 2.0</a>.</p>
   </main>`
   watchAppUpdates(() => true)
 }
 
 function showHome() {
   app.innerHTML = `<div class="home-page">
-    ${header()}
+    ${header(true)}
     <main class="shell home">
       <div class="home-copy">
         <h1>Видео и чат. <span>Одна комната.</span></h1>
@@ -700,4 +705,5 @@ if (route) {
   })
   void enterRoom(route[1])
 } else if (location.pathname === '/privacy') showPrivacy()
+else if (/^\/download\/?$/.test(location.pathname)) showDownload(app, header())
 else showHome()

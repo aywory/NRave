@@ -94,6 +94,27 @@ h1, h2, p, figure { margin: 0; }
 .shell { width: min(1248px, calc(100% - 72px)); margin-inline: auto; }
 .site-header { border-bottom: 1px solid var(--border); background: var(--page); }
 .header-inner { height: 77px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.site-header-actions { display: flex; align-items: center; gap: 12px; }
+.home-download-link {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--accent);
+}
+.home-download-link:hover { background: var(--surface-hover); color: var(--text); }
+.download-arrow {
+  position: relative;
+  width: 16px;
+  height: 17px;
+  border-bottom: 1.5px solid currentColor;
+}
+.download-arrow::before, .download-arrow::after { position: absolute; left: 50%; content: ''; }
+.download-arrow::before { top: 0; width: 1.5px; height: 11px; background: currentColor; transform: translateX(-50%); }
+.download-arrow::after { top: 5px; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateX(-50%) rotate(45deg); }
 .privacy-link { color: var(--muted); font-size: .875rem; text-decoration: none; }
 .privacy-link:hover { color: var(--text); text-decoration: underline; }
 .brand {
@@ -951,6 +972,51 @@ h1, h2, p, figure { margin: 0; }
 .message-page { padding-block: 80px; }
 .message-page p { margin-block: 16px 23px; color: var(--muted); line-height: 1.55; }
 .message-page p:first-child { margin-top: 0; }
+.download-page { width: min(660px, calc(100% - 36px)); padding-block: clamp(40px, 11vh, 108px) 36px; }
+.download-page h1 { font-size: clamp(2rem, 5vw, 3.25rem); line-height: 1.08; letter-spacing: -.04em; }
+.download-hint { margin-top: 12px; color: var(--muted); line-height: 1.5; }
+.download-card {
+  margin-top: 24px;
+  padding: clamp(12px, 3vw, 22px);
+  border: 1px solid var(--border);
+  border-radius: var(--panel-radius);
+  background: var(--surface);
+}
+.download-url-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.download-url-row input {
+  width: 100%;
+  min-width: 0;
+  min-height: 45px;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  padding: 10px 12px;
+  color: var(--text);
+  background: var(--page);
+  font-size: 1rem;
+}
+.download-url-row input::placeholder { color: var(--muted); }
+.download-url-row input:focus-visible { border-color: var(--accent); outline-offset: 0; }
+.download-work { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.download-work > div { flex: 1; min-width: 0; }
+.download-work progress { width: 100%; margin-top: 5px; accent-color: var(--accent); }
+.download-work, .download-notice { color: var(--muted); font-size: .875rem; line-height: 1.45; }
+.download-notice { margin-top: 12px; }
+.download-notice.error-text { color: var(--danger); }
+.download-results { margin-top: 18px; border-top: 1px solid var(--border); }
+.download-results h2 { padding-block: 14px 4px; font-size: 1rem; overflow-wrap: anywhere; }
+.download-results ul { margin: 0; padding: 0; list-style: none; }
+.download-results li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding-block: 6px; }
+.download-results li + li { border-top: 1px solid var(--border); }
+.download-quality { display: grid; gap: 2px; font-size: .9375rem; }
+.download-quality small { color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.download-quality small:empty { display: none; }
+.download-format { color: var(--muted); font: .75rem var(--mono); }
+.download-action-link { margin-top: 10px; }
+.download-action-link:hover { background: var(--surface-hover); }
+@media (max-width: 460px) {
+  .download-url-row { grid-template-columns: minmax(0, 1fr); }
+  .download-page { padding-block-start: 36px; }
+}
 .invite-status {
   position: absolute;
   inset-block-start: calc(100% + 7px);
