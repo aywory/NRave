@@ -863,11 +863,20 @@ test('Чат догоняет сообщения без перезагрузки
     const state = await guest.locator('#chat-log').evaluate((log) => ({ top: log.scrollTop, height: log.clientHeight, content: log.scrollHeight }))
     throw new Error(`Ползунок. ${JSON.stringify({ state, track, thumb })}`, { cause: error })
   })
-  await guest.locator('#chat-log').hover()
-  await guest.mouse.wheel(0, 90)
-  await guest.waitForFunction(() => document.querySelector('#chat-log').scrollTop > 20)
   const log = guest.locator('#chat-log')
-  await log.evaluate((element) => { element.scrollTop = 0 })
+  await log.hover()
+  const scrollStart = await log.evaluate((element) => {
+    window.testChatScrollSteps = []
+    element.addEventListener('scroll', () => window.testChatScrollSteps.push(element.scrollTop))
+    return element.scrollTop
+  })
+  await guest.mouse.wheel(0, 90)
+  await guest.waitForFunction((target) => document.querySelector('#chat-log').scrollTop >= target - 1, scrollStart + 90)
+  const steps = await guest.evaluate(() => window.testChatScrollSteps)
+  assert.ok(new Set(steps.filter((step) => step > scrollStart + 2 && step < scrollStart + 88)).size >= 2,
+    `Прокрутка проходит через промежуточные позиции: ${steps.join(', ')}`)
+  await guest.mouse.wheel(0, -120)
+  await guest.waitForFunction(() => document.querySelector('#chat-log').scrollTop === 0)
   const newMessage = 'Новое сообщение ниже'
   await sendChat(host, newMessage)
   await chatMessage(guest, newMessage).waitFor()

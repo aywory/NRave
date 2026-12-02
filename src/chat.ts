@@ -86,7 +86,8 @@ export function bindChat(
   const replyAuthor = panel.querySelector<HTMLElement>('#chat-reply-author')!
   const replyText = panel.querySelector<HTMLElement>('#chat-reply-text')!
   const cancelReply = panel.querySelector<HTMLButtonElement>('#cancel-reply')!
-  const updateScrollbar = bindScrollbar(log, panel.querySelector<HTMLElement>('#chat-scrollbar')!, stopTailScroll)
+  const updateScrollbar = bindScrollbar(log, panel.querySelector<HTMLElement>('#chat-scrollbar')!, stopScrollAnimation)
+  const desktopPointer = window.matchMedia('(hover: hover) and (pointer: fine)')
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   const peerRole = role === 'host' ? 'guest' : 'host'
   const messages = new Map<number, { entry: ChatEntry; chips: HTMLElement; trigger: HTMLButtonElement }>()
@@ -98,7 +99,8 @@ export function bindChat(
   let skipTap: HTMLButtonElement | null = null
   let lastSequence = 0
   let followTail = true
-  let tailFrame = 0
+  let scrollFrame = 0
+  let wheelTarget: number | null = null
   let replying: ChatEntry | null = null
   let openActions: { entry: ChatEntry; trigger: HTMLButtonElement } | null = null
   let pending: { id: string; text: string; replyTo?: number; retries: number; waiting: boolean } | null = null
@@ -107,35 +109,78 @@ export function bindChat(
   let peerTypingEpoch: number | null = null
   let peerTypingTimer = 0
 
-  function isAtBottom() {
-    return log.scrollHeight - log.scrollTop - log.clientHeight < 40
+  function scrollBottom() {
+    return log.scrollHeight - log.clientHeight
   }
 
-  function stopTailScroll() {
-    if (!tailFrame) return
-    cancelAnimationFrame(tailFrame)
-    tailFrame = 0
+  function isAtBottom() {
+    return scrollBottom() - log.scrollTop < 40
+  }
+
+  function shouldFollowTail() {
+    return wheelTarget === null && (followTail || isAtBottom())
+  }
+
+  function stopScrollAnimation() {
+    if (!scrollFrame) return
+    cancelAnimationFrame(scrollFrame)
+    scrollFrame = 0
+    wheelTarget = null
     followTail = isAtBottom()
   }
 
+  function animateScroll(target: () => number, duration: number) {
+    cancelAnimationFrame(scrollFrame)
+    const from = log.scrollTop
+    const start = performance.now()
+    function step(now: number) {
+      const progress = Math.min(1, Math.max(0, (now - start) / duration))
+      log.scrollTop = from + (target() - from) * (1 - (1 - progress) ** 3)
+      if (progress < 1) scrollFrame = requestAnimationFrame(step)
+      else {
+        scrollFrame = 0
+        wheelTarget = null
+        followTail = isAtBottom()
+        if (followTail) newest.hidden = true
+      }
+    }
+    scrollFrame = requestAnimationFrame(step)
+  }
+
   function scrollToBottom(smooth = false) {
-    cancelAnimationFrame(tailFrame)
-    tailFrame = 0
+    stopScrollAnimation()
     followTail = true
     newest.hidden = true
-    const from = log.scrollTop
-    const bottom = log.scrollHeight - log.clientHeight
-    if (smooth && !reducedMotion.matches && bottom - from > 1) {
-      const start = performance.now()
-      function step(now: number) {
-        const progress = Math.min(1, Math.max(0, (now - start) / 190))
-        const target = log.scrollHeight - log.clientHeight
-        log.scrollTop = from + (target - from) * (1 - (1 - progress) ** 3)
-        tailFrame = progress < 1 ? requestAnimationFrame(step) : 0
-      }
-      tailFrame = requestAnimationFrame(step)
-    } else log.scrollTop = bottom
+    const bottom = scrollBottom()
+    if (smooth && !reducedMotion.matches && bottom - log.scrollTop > 1) animateScroll(scrollBottom, 190)
+    else log.scrollTop = bottom
     updateScrollbar()
+  }
+
+  function scrollWithWheel(event: WheelEvent) {
+    const { deltaMode, deltaY, deltaX } = event
+    // Keep small touchpad steps native unless a wheel animation is already in progress.
+    const smallStep = deltaMode === WheelEvent.DOM_DELTA_PIXEL && Math.abs(deltaY) < 32 && wheelTarget === null
+    if (!desktopPointer.matches || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.shiftKey
+      || Math.abs(deltaY) <= Math.abs(deltaX) || smallStep) {
+      stopScrollAnimation()
+      return
+    }
+    const unit = deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : deltaMode === WheelEvent.DOM_DELTA_PAGE ? log.clientHeight : 1
+    const distance = deltaY * unit
+    const position = log.scrollTop
+    const remaining = (wheelTarget ?? position) - position
+    const sameDirection = Math.sign(remaining) === Math.sign(distance)
+    const destination = Math.min(scrollBottom(), Math.max(0, position + distance + (sameDirection ? remaining : 0)))
+    if (destination === position) {
+      stopScrollAnimation()
+      return
+    }
+    event.preventDefault()
+    if (destination === wheelTarget) return
+    wheelTarget = destination
+    followTail = false
+    animateScroll(() => destination, reducedMotion.matches ? 85 : 155)
   }
 
   function showFeedback(text: string) {
@@ -544,19 +589,19 @@ export function bindChat(
     }
   })
   log.addEventListener('scroll', () => {
-    if (!tailFrame) followTail = isAtBottom()
+    if (!scrollFrame) followTail = isAtBottom()
     if (followTail) newest.hidden = true
     updateScrollbar()
     placeActions()
   })
-  log.addEventListener('wheel', stopTailScroll, { passive: true })
-  log.addEventListener('touchmove', stopTailScroll, { passive: true })
+  log.addEventListener('wheel', scrollWithWheel, { passive: false })
+  log.addEventListener('touchmove', stopScrollAnimation, { passive: true })
   log.addEventListener('keydown', (event) => {
     if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)
-      || event.key === ' ' && event.target === log) stopTailScroll()
+      || event.key === ' ' && event.target === log) stopScrollAnimation()
   })
   const observer = new ResizeObserver(() => {
-    if (followTail && !tailFrame) scrollToBottom()
+    if (followTail && !scrollFrame) scrollToBottom()
     else updateScrollbar()
     placeActions()
     placeEmojiPicker()
@@ -608,7 +653,7 @@ export function bindChat(
       } else if (update.type === 'chat-snapshot') {
         const previousEpoch = epoch
         const reset = epoch !== update.chat.epoch
-        const atBottom = reset || followTail || isAtBottom()
+        const atBottom = reset || shouldFollowTail()
         const scrollTop = log.scrollTop
         epoch = update.chat.epoch
         if (reset) refreshNames()
@@ -638,7 +683,7 @@ export function bindChat(
           if (delivered) confirmDelivery(delivered)
         }
         if (atBottom) {
-          if (!sameMessages || !tailFrame) scrollToBottom()
+          if (!sameMessages || !scrollFrame) scrollToBottom()
         } else {
           log.scrollTop = scrollTop
           if (hasNewMessages) newest.hidden = false
@@ -647,7 +692,7 @@ export function bindChat(
         const { entry } = update
         confirmDelivery(entry)
         if (entry.sequence > lastSequence) {
-          const atBottom = followTail || isAtBottom() || entry.role === role
+          const atBottom = shouldFollowTail() || entry.role === role
           lastSequence = entry.sequence
           const row = bubble(entry)
           row.classList.add('message-arriving')
