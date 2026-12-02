@@ -339,14 +339,17 @@ export function bindChat(
       }
     }
     frame.append(body, footer)
-    if (!own) {
+    if (own) row.append(frame)
+    else {
+      const wrap = document.createElement('div')
+      wrap.className = 'message-bubble-wrap'
       const swipeIcon = document.createElement('span')
       swipeIcon.className = 'message-swipe-icon'
       swipeIcon.textContent = '↩'
       swipeIcon.setAttribute('aria-hidden', 'true')
-      row.append(swipeIcon)
+      wrap.append(swipeIcon, frame)
+      row.append(wrap)
     }
-    row.append(frame)
     const message = { entry, chips, trigger: body }
     messages.set(entry.sequence, message)
     renderReactions(message)
@@ -478,11 +481,12 @@ export function bindChat(
     skipTap = null
     if (event.pointerType !== 'touch' || connection !== 'connected' || !(event.target instanceof Element)) return
     if (event.target.closest('.message-reactions button')) return
-    const bubble = event.target.closest('.message-peer .message-bubble')
-    const trigger = bubble?.querySelector<HTMLButtonElement>('.message-content')
-    const row = bubble?.closest<HTMLElement>('li')
-    const entry = messages.get(Number(row?.dataset.sequence))?.entry
-    if (trigger && row && entry) swipe = { pointer: event.pointerId, x: event.clientX, y: event.clientY, row, trigger, entry, dragging: false }
+    const row = event.target.closest<HTMLElement>('.message-peer')
+    const message = messages.get(Number(row?.dataset.sequence))
+    if (row && message) {
+      const { trigger, entry } = message
+      swipe = { pointer: event.pointerId, x: event.clientX, y: event.clientY, row, trigger, entry, dragging: false }
+    }
   })
   list.addEventListener('pointermove', (event) => {
     if (!swipe || event.pointerId !== swipe.pointer) return

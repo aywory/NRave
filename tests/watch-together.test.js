@@ -547,14 +547,15 @@ test('Свайп отвечает в чате, а очередь и ники в�
   const guestHeading = guest.getByRole('heading', { name: 'Лунный киноман', exact: true })
   await Promise.all([hostHeading.waitFor(), guestHeading.waitFor()])
 
-  const message = 'Кадр в первой сцене тебе понравился?'
+  const message = 'Классный кадр?'
   await sendChat(host, message)
+  await sendChat(host, 'А следующий?')
   const incoming = chatRow(guest, message).locator('.message-bubble')
-  await incoming.waitFor()
+  await chatMessage(guest, 'А следующий?').waitFor()
   const touch = await guest.context().newCDPSession(guest)
-  async function swipe(bubble, dx, dy) {
+  async function swipe(bubble, dx, dy, startX) {
     const box = await bubble.boundingBox()
-    const x = box.x + Math.min(24, box.width / 2)
+    const x = startX ?? box.x + Math.min(24, box.width / 2)
     const y = box.y + Math.min(16, box.height / 2)
     await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
     for (const fraction of [0.45, 1]) await touch.send('Input.dispatchTouchEvent', {
@@ -562,10 +563,18 @@ test('Свайп отвечает в чате, а очередь и ники в�
     })
     await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   }
-  await swipe(incoming, 4, -54)
+  const logBox = await guest.locator('#chat-log').boundingBox()
+  const incomingBox = await incoming.boundingBox()
+  const blankX = logBox.x + logBox.width - 32
+  assert.ok(blankX - 65 > incomingBox.x + incomingBox.width, 'Жест целиком проходит за пузырём')
+  await swipe(incoming, 4, -54, blankX)
   assert.ok(await guest.locator('#chat-reply').isHidden())
   await swipe(incoming, 65, 4)
   await guest.locator('#chat-reply').waitFor({ state: 'visible' })
+  assert.equal(await guest.locator('#chat-reply-text').textContent(), message)
+  await guest.getByRole('button', { name: 'Отменить ответ', exact: true }).click()
+  await swipe(incoming, -65, 4, blankX)
+  await guest.locator('#chat-reply').waitFor({ state: 'visible', timeout: 5000 })
   assert.equal(await guest.locator('#chat-reply-text').textContent(), message)
   assert.ok(await guest.locator('#chat-input').evaluate((field) => field === document.activeElement))
   const answer = 'Да, классный кадр'
