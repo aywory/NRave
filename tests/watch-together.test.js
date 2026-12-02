@@ -386,13 +386,6 @@ async function openRoomMenuInPlace(page) {
   return toggle
 }
 
-async function openVideoPicker(page, source = 'По ссылке') {
-  const picker = page.getByRole('dialog', { name: 'Выбрать видео', exact: true })
-  if (!await picker.isVisible()) await page.getByRole('button', { name: 'Выбрать видео', exact: true }).click()
-  await picker.getByRole('button', { name: source, exact: true }).click()
-  return picker
-}
-
 function closeTestRoom(t, host, guest, origin) {
   t.after(async () => {
     const match = host.url().match(/\/r\/([A-Za-z0-9_-]{16})\/?$/)
@@ -594,13 +587,11 @@ test('Свайп отвечает в чате, а очередь и ники в�
   await touch.detach()
 
   const sources = ['https://nrave-queue.test/first.mp4', 'https://nrave-queue.test/second.webm']
-  const picker = await openVideoPicker(host)
   for (const [index, url] of sources.entries()) {
     await host.getByLabel('Ссылка на видео', { exact: true }).fill(`${url}#t=${12 + index}`)
     await host.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
     await host.waitForFunction((count) => document.querySelector('#queue-count').textContent === String(count), index + 1)
   }
-  await picker.getByRole('button', { name: 'Закрыть выбор видео', exact: true }).click()
   const oldRoom = host.url()
   await openRoomMenuInPlace(host)
   host.once('dialog', (dialog) => dialog.accept())
@@ -645,7 +636,6 @@ test('Очередь восстанавливается после закрыт�
 
   const first = await createRoom()
   const url = 'https://nrave-queue.test/first.mp4'
-  await openVideoPicker(first)
   await first.getByLabel('Ссылка на видео', { exact: true }).fill(`${url}#t=12`)
   await first.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
   await first.locator('#queue-count').waitFor({ state: 'visible' })
@@ -982,93 +972,7 @@ async function chooseFile(page, payload) {
   await chooser.setFiles(payload)
 }
 
-test('Выбор по обложке YouTube и RUTUBE и вставка ссылки VK Видео', { timeout: 110_000 }, async (t) => {
-  const target = process.env.NRAVE_TEST_ORIGIN
-  const app = target ? { origin: new URL(target).origin } : await startServer({
-    port: 0,
-    youtubeApiKey: 'nrave-test-key',
-    async youtubeRequest(url, options) {
-      assert.equal(options.headers['X-Goog-Api-Key'], 'nrave-test-key')
-      if (url.pathname.endsWith('/search')) {
-        assert.equal(url.searchParams.get('videoEmbeddable'), 'true')
-        return Response.json({ items: [{ id: { videoId: SAMPLE_YOUTUBE_ID }, snippet: {
-          title: 'Урок &amp; тест плеера', channelTitle: 'YouTube Developers', liveBroadcastContent: 'none',
-          thumbnails: { medium: { url: 'https://i.ytimg.com/vi/test/mqdefault.jpg' } },
-        } }] })
-      }
-      return Response.json({ items: [{ id: SAMPLE_YOUTUBE_ID, status: { embeddable: true, madeForKids: false },
-        contentDetails: { duration: 'PT2M' }, snippet: { title: 'Урок & тест плеера', liveBroadcastContent: 'none' } }] })
-    },
-    async rutubeSearchRequest(url) {
-      assert.equal(url.searchParams.get('query'), 'космос')
-      return Response.json({ results: [{ id: SAMPLE_RUTUBE_ID, title: 'Космос',
-        thumbnail_url: 'https://pic.rtbcdn.ru/video/test.webp', author: { name: 'Тестовый канал' } }] })
-    },
-  })
-  const desktop = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
-  const onPhone = process.env.NRAVE_MOBILE_TESTS === '1'
-  const second = await (onPhone ? webkit : firefox).launch()
-  const host = await desktop.newPage()
-  const guest = await second.newPage(onPhone ? devices['iPhone 12'] : {})
-  closeTestRoom(t, host, guest, app.origin)
-  t.after(() => Promise.all([desktop.close(), second.close(), app.close?.()]))
-  if (!target) {
-    const cover = await readFile(new URL('../public/demo-poster.webp', import.meta.url))
-    await host.route(/^https:\/\/(i\.ytimg\.com|pic\.rtbcdn\.ru)\//, (route) =>
-      route.fulfill({ body: cover, contentType: 'image/webp' }))
-  }
-  await openRoom(host, guest, app.origin, false)
-  assert.ok(await host.locator('#media-url').isHidden())
-
-  for (const [label, provider, query] of [
-    ['YouTube', 'youtube', 'YouTube IFrame Player API Demo'], ['RUTUBE', 'rutube', 'космос'],
-  ]) {
-    const picker = await openVideoPicker(host, label)
-    await picker.getByRole('searchbox', { name: 'Название видео' }).fill(query)
-    const [search] = await Promise.all([
-      host.waitForResponse((response) => response.url().endsWith('/search')),
-      picker.getByRole('button', { name: 'Найти', exact: true }).click(),
-    ])
-    const { results, error } = await search.json()
-    assert.ok(search.ok(), `${label} HTTP ${search.status()}: ${error ?? ''}`)
-    assert.ok(results.length && results[0].thumbnail, `${label} вернул ролики с обложками`)
-    const selected = picker.getByRole('button', { name: `Открыть ${results[0].title}`, exact: true }).first()
-    await selected.locator('img').waitFor()
-    await host.waitForFunction(() => document.querySelector('.video-result-select img')?.naturalWidth > 0)
-    if (!target && provider === 'youtube') {
-      assert.equal(results[0].title, 'Урок & тест плеера')
-      await picker.getByRole('button', { name: `Добавить в очередь ${results[0].title}` }).click()
-      await picker.getByText('Добавлено в очередь.', { exact: true }).waitFor()
-    }
-    const [opened] = await Promise.all([
-      host.waitForResponse((response) => response.url().endsWith('/source')),
-      selected.locator('img').click(),
-    ])
-    assert.equal(opened.request().postDataJSON().url, results[0].url)
-    assert.ok(opened.ok(), `${label}: ${await opened.text()}`)
-    await picker.waitFor({ state: 'hidden' })
-    await Promise.all([host, guest].map((page) => page.locator(`#player-stage[data-provider="${provider}"]`).waitFor()))
-    t.diagnostic(`${label}: результатов ${results.length}, ролик «${results[0].title}» открылся у обоих участников.`)
-  }
-
-  const picker = await openVideoPicker(host, 'VK Видео')
-  assert.ok(await picker.getByRole('searchbox', { name: 'Название видео' }).isHidden())
-  await picker.getByLabel('Ссылка на видео', { exact: true }).fill('https://m.vkvideo.ru/video-219793647_456241996')
-  await picker.getByRole('button', { name: 'Открыть видео', exact: true }).click()
-  await picker.waitFor({ state: 'hidden' })
-  await Promise.all([host, guest].map((page) => page.locator('#player-stage[data-provider="vk"]').waitFor()))
-
-  const guestPicker = await openVideoPicker(guest, 'VK Видео')
-  const box = await guestPicker.boundingBox()
-  assert.ok(box.x >= 0 && box.x + box.width <= guest.viewportSize().width)
-  await guestPicker.getByLabel('Предложить видео', { exact: true }).fill('https://vkvideo.ru/video-10_20')
-  await guestPicker.getByRole('button', { name: 'Отправить ведущему', exact: true }).click()
-  await guestPicker.waitFor({ state: 'hidden' })
-  await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
-  await host.getByText('Гость предложил видео', { exact: true }).waitFor()
-})
-
-test('Ссылки в окне выбора и общая очередь в двух браузерах', { timeout: 85_000 }, async (t) => {
+test('Ссылки в шапке и общая очередь в двух браузерах', { timeout: 85_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
   const hostBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
@@ -1086,7 +990,6 @@ test('Ссылки в окне выбора и общая очередь в дв
     return route.fulfill({ body: webmLink ? webm : mp4, contentType: webmLink ? 'video/webm' : 'video/mp4' })
   })
   await openRoom(host, guest, app.origin)
-  const picker = await openVideoPicker(host)
   const url = host.getByLabel('Ссылка на видео', { exact: true })
   const openQueue = async (page) => {
     if (await page.locator('#room-queue').isHidden()) await page.getByRole('button', { name: 'Очередь видео', exact: true }).click()
@@ -1120,16 +1023,13 @@ test('Ссылки в окне выбора и общая очередь в дв
   await url.fill(clip(second))
   await host.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
   assert.equal(await host.locator('#room-queue').isHidden(), true)
-  await picker.getByRole('button', { name: 'Закрыть выбор видео', exact: true }).click()
   await openQueue(host)
   assert.equal(await host.locator('#room-queue input').count(), 0)
   assert.equal(await host.locator('#media-links').count(), 0)
   for (const page of pages) await list(page).nth(1).getByText(second, { exact: true }).waitFor()
-  await openVideoPicker(guest)
   await guest.getByLabel('Предложить видео', { exact: true }).fill(clip(removed))
   await guest.getByRole('button', { name: 'Отправить ведущему', exact: true }).click()
   await host.getByRole('button', { name: 'В очередь', exact: true }).click()
-  await openQueue(guest)
   await list(guest).nth(2).getByText(removed, { exact: true }).waitFor()
   assert.equal(await host.locator('#player-stage').getAttribute('data-provider'), 'demo')
   const remove = host.getByRole('button', { name: `Убрать из очереди ${removed}` })
@@ -1169,14 +1069,13 @@ test('Ссылки в окне выбора и общая очередь в дв
   await host.getByRole('button', { name: 'Пропустить текущее видео', exact: true }).click()
   await Promise.all(pages.map((page) => waitForClip(page, second)))
   await guest.getByText('Очередь пуста', { exact: true }).waitFor()
-  await openVideoPicker(host)
   await url.fill(clip(first))
   await host.getByRole('button', { name: 'Открыть видео', exact: true }).click()
   await Promise.all(pages.map((page) => page.waitForFunction((url) => {
     const video = document.querySelector('#room-video')
     return video?.currentSrc === url && video.paused && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
   }, clip(first))))
-  assert.equal(await host.locator('#current-media-provider').textContent(), 'WebM')
+  assert.equal(await host.locator('#media-provider').textContent(), 'WebM')
 })
 
 async function waitForUploadedVideo(pages, fileName) {
@@ -1409,13 +1308,11 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
 async function openSource(host, guest, source) {
   let submit
   if (source.link.endsWith('/trailer.mp4')) {
-    await openVideoPicker(guest)
     await guest.getByLabel('Предложить видео').fill(source.link)
     await guest.getByRole('button', { name: 'Отправить ведущему' }).click()
     await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
     submit = host.getByRole('button', { name: 'Открыть', exact: true })
   } else {
-    await openVideoPicker(host)
     await host.getByLabel('Ссылка на видео').fill(source.link)
     submit = host.getByRole('button', { name: 'Открыть видео' })
   }
@@ -1911,10 +1808,8 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await guestFrame.waitForFunction(() => !window.rutube.playing && window.rutube.time() === 27, undefined, { timeout: 2000 })
   await adNotice.waitFor({ state: 'hidden' })
 
-  const picker = await openVideoPicker(host)
   await host.getByLabel('Ссылка на видео', { exact: true }).fill('https://rutube.ru/video/' + SAMPLE_RUTUBE_ID + '/?t=45')
   await host.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
-  await picker.getByRole('button', { name: 'Закрыть выбор видео', exact: true }).click()
   await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
   await host.getByRole('button', { name: 'Пропустить текущее видео', exact: true }).click()
   const queuedFrames = await Promise.all(pages.map((page) => loadPlayerAt(page, 45)))

@@ -97,7 +97,7 @@ function issueInvite(room) {
   return token
 }
 
-export function createRoomService(isAllowedOrigin, lookupYoutube, searchVideos) {
+export function createRoomService(isAllowedOrigin, lookupYoutube) {
   const rooms = new Map()
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 8192 })
   const bucket = createLocalFileBucket()
@@ -198,17 +198,6 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, searchVideos) 
     if (!room) return sendJson(response, 404, { error: 'Комната закрыта или срок её жизни истёк.' })
     const operation = route[2]
     const role = roleOf(room, session)
-
-    if (operation === 'search') {
-      if (!role) return sendJson(response, 403, { error: 'Поиск доступен участникам комнаты.' })
-      try {
-        const results = await searchVideos(await readJson(request))
-        return sendJson(response, 200, { results })
-      } catch (error) {
-        if (!(error instanceof MediaError)) throw error
-        return sendJson(response, error.status, { error: error.message })
-      }
-    }
 
     if (operation === 'join') {
       if (role) return sendJson(response, 200, { role })
