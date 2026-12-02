@@ -190,7 +190,7 @@ async function roomAction(request, env, id, operation, session) {
     const command = await readVideoQueueAction(input, youtubeMetadataLookup(env.NRAVE_YOUTUBE_API_KEY))
     const result = await updateRoom(db, id, (room, now) => applyVideoQueueAction(room, command, now, leadTime(room)))
     await discardRoomFiles(env.BUCKET, result?.files)
-    return result ? json(200, { ok: true }) : json(404, ROOM_ENDED)
+    return result ? json(200, { ok: true, placement: result.placement }) : json(404, ROOM_ENDED)
   }
   if (operation === 'source') {
     const ticket = await updateRoom(db, id, (room) => {

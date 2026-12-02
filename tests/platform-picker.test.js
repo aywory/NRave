@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { unzipSync } from 'fflate'
-import { chromium, devices, webkit } from 'playwright'
+import { chromium, firefox } from 'playwright'
 import { startServer } from '../server/index.js'
 import { parseMediaLink } from '../shared/media-links.js'
 import { VIDEO_PLATFORMS } from '../shared/video-platforms.js'
@@ -15,7 +15,7 @@ const videos = {
   rutube: 'https://rutube.ru/video/134421774559c9feb7960f89f4e01a91/',
 }
 
-test('Выбор на площадке возвращает ведущего в комнату и обновляет видео гостя', { timeout: 100_000 }, async (t) => {
+test('Выбор на площадке открывает первый ролик, пополняет очередь и запускает видео после окончания', { timeout: 100_000 }, async (t) => {
   const origin = process.env.NRAVE_TEST_ORIGIN
   if (origin) assert.equal(new URL(origin).origin, 'https://nrave.onrender.com')
   const app = origin ? { origin: new URL(origin).origin } : await startServer({
@@ -29,11 +29,11 @@ test('Выбор на площадке возвращает ведущего в 
   const cache = fileURLToPath(new URL('../.cache/', import.meta.url))
   await mkdir(cache, { recursive: true })
   const extension = await mkdtemp(join(cache, 'extension-test-'))
-  let desktop, phone, host
+  let desktop, guestBrowser, host
   t.after(async () => {
     const room = host && new URL(host.url()).pathname.match(/^\/r\/([A-Za-z0-9_-]{16})$/)?.[1]
     if (room) await host.request.post(`${app.origin}/api/rooms/${room}/close`, { headers: { Origin: app.origin } }).catch(() => {})
-    await Promise.allSettled([desktop?.close(), phone?.close(), app.close?.()])
+    await Promise.allSettled([desktop?.close(), guestBrowser?.close(), app.close?.()])
     await rm(extension, { recursive: true, force: true })
   })
 
@@ -51,9 +51,9 @@ test('Выбор на площадке возвращает ведущего в 
     args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     viewport: { width: 1440, height: 900 },
   })
-  phone = await webkit.launch()
+  guestBrowser = await firefox.launch()
   host = desktop.pages()[0] ?? await desktop.newPage()
-  const guest = await phone.newPage(devices['iPhone 12'])
+  const guest = await guestBrowser.newPage({ viewport: { width: 390, height: 844 } })
   const isExtension = (worker) => worker.url().startsWith('chrome-extension://') && worker.url().endsWith('/worker.js')
   const worker = desktop.serviceWorkers().find(isExtension)
     ?? await desktop.waitForEvent('serviceworker', { predicate: isExtension, timeout: 12_000 })
@@ -80,7 +80,7 @@ test('Выбор на площадке возвращает ведущего в 
   await guest.keyboard.press('Escape')
   await guestMenu.waitFor({ state: 'hidden' })
 
-  for (const [provider, { name, home }] of Object.entries(VIDEO_PLATFORMS)) {
+  for (const [provider, { home }] of Object.entries(VIDEO_PLATFORMS)) {
     const url = videos[provider]
     const navigation = provider === 'rutube' ? '' : `<script>
       document.querySelector('a').addEventListener('click', (event) => {
@@ -90,6 +90,11 @@ test('Выбор на площадке возвращает ведущего в 
     await desktop.route(home, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8',
       body: `<a href="${url}">Выбрать ролик</a>${navigation}` }))
     await desktop.route(url, (route) => route.fulfill({ contentType: 'text/html', body: '<p>Страница ролика</p>' }))
+  }
+
+  async function chooseOnPlatform(provider, placement) {
+    const { name, home } = VIDEO_PLATFORMS[provider]
+    const url = videos[provider]
     await host.getByRole('button', { name: 'Выбрать площадку', exact: true }).click()
     assert.ok(await host.getByRole('region', { name: 'Видеоплощадки' }).getByLabel('Ссылка на видео', { exact: true }).isVisible())
     const [site] = await Promise.all([
@@ -109,15 +114,107 @@ test('Выбор на площадке возвращает ведущего в 
       await unrelated.close()
     }
     const [selected] = await Promise.all([
-      host.waitForResponse(`${endpoint}/source`),
+      host.waitForResponse((response) => response.url() === `${endpoint}/queue`
+        && response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'select'),
       site.waitForEvent('close'),
       site.getByRole('link', { name: 'Выбрать ролик', exact: true }).click({ noWaitAfter: true }),
     ])
     assert.ok(selected.ok(), await selected.text())
     assert.equal(parseMediaLink(selected.request().postDataJSON().url).media.id, parseMediaLink(url).media.id)
-    await Promise.all([host, guest].map((page) => page.locator(`#player-stage[data-provider="${provider}"]`).waitFor()))
+    assert.equal((await selected.json()).placement, placement)
     assert.equal(host.url(), roomUrl)
     assert.equal(await worker.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id), roomTab)
-    t.diagnostic(`${name}. Ведущий вернулся в комнату, у гостя появился выбранный источник.`)
   }
+
+  async function waitForProvider(provider) {
+    await Promise.all([host, guest].map((page) => page.locator(`#player-stage[data-provider="${provider}"]`).waitFor()))
+  }
+
+  await chooseOnPlatform('youtube', 'opened')
+  await waitForProvider('youtube')
+  await chooseOnPlatform('vk', 'queued')
+  await waitForProvider('youtube')
+
+  const rutubeId = parseMediaLink(videos.rutube).media.id
+  for (const page of [host, guest]) {
+    await page.route(`https://rutube.ru/play/embed/${rutubeId}**`, (route) => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: `<!doctype html><body data-playing="false"><script>
+        const origin = ${JSON.stringify(app.origin)}
+        const videoId = ${JSON.stringify(rutubeId)}
+        const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
+        let position = 0, lastPlayed = 0
+        let started = false
+        function clock() { return position + (lastPlayed ? (performance.now() - lastPlayed) / 1000 : 0) }
+        function time() { send('player:currentTime', { time: clock(), duration: 120, videoId }) }
+        function play() {
+          started = true
+          lastPlayed = performance.now()
+          document.body.dataset.playing = 'true'
+          send('player:changeState', { state: 'playing' })
+        }
+        addEventListener('message', (event) => {
+          if (event.source !== parent || event.origin !== origin) return
+          const { type, data } = JSON.parse(event.data)
+          if (type === 'player:play' && started && !lastPlayed) play()
+          else if (type === 'player:pause' && lastPlayed) {
+            position = clock()
+            lastPlayed = 0
+            document.body.dataset.playing = 'false'
+            send('player:changeState', { state: 'pause' })
+          } else if (type === 'player:setCurrentTime') {
+            position = data.time
+            if (lastPlayed) lastPlayed = performance.now()
+            time()
+            send('player:changeState', { state: 'seeked' })
+          }
+        })
+        send('player:ready', { videoId })
+        send('player:canPlay', { videoId })
+        if (new URL(location.href).searchParams.get('autoplay') === 'true') play()
+        time()
+        setInterval(() => { if (lastPlayed) time() }, 200)
+      </script>`,
+    }))
+  }
+  const direct = await host.request.post(`${endpoint}/source`, { headers: { Origin: app.origin }, data: { demo: true } })
+  assert.ok(direct.ok(), await direct.text())
+  await waitForProvider('demo')
+  const player = host.locator('#room-video')
+  await host.waitForFunction(() => document.querySelector('#room-video')?.readyState >= 3)
+  await player.evaluate((video) => video.play())
+  const playingDemo = (page) => page.waitForFunction(() => {
+    const video = document.querySelector('#room-video')
+    return video && !video.paused && video.currentTime > 0.1
+  }, undefined, { timeout: 8000 }).catch(async (error) => {
+    const status = await page.evaluate(() => {
+      const video = document.querySelector('#room-video')
+      return { paused: video?.paused, position: video?.currentTime, ready: video?.readyState, error: video?.error?.code,
+        hidden: document.hidden, notice: document.querySelector('#player-message-text')?.textContent }
+    })
+    throw new Error(`${page === host ? 'Ведущий' : 'Гость'} ${JSON.stringify(status)}`, { cause: error })
+  })
+  await Promise.all([host, guest].map(playingDemo))
+  await chooseOnPlatform('rutube', 'queued')
+  await Promise.all([host, guest].map(playingDemo))
+  t.diagnostic('VK Видео попало в очередь при паузе, RUTUBE добавился во время просмотра.')
+
+  await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  const queue = host.locator('#queue-items')
+  assert.deepEqual(await queue.locator('.queue-platform').allTextContents(), ['VK Видео', 'RUTUBE'])
+  const remove = queue.locator('.queue-remove').first()
+  while (await remove.count()) {
+    const count = await queue.locator('li').count()
+    await remove.click()
+    await queue.getByRole('button', { name: 'Убрать', exact: true }).click()
+    await host.waitForFunction((before) => document.querySelector('#queue-items').children.length < before, count)
+  }
+
+  await player.evaluate((video) => { video.currentTime = video.duration - 2 })
+  await Promise.all([host, guest].map((page) => page.waitForFunction(() => document.querySelector('#room-video')?.ended)))
+  await chooseOnPlatform('rutube', 'started')
+  await waitForProvider('rutube')
+  await Promise.all([host, guest].map((page) => page.frameLocator('#player-stage iframe')
+    .locator('body[data-playing=true]').waitFor({ state: 'attached', timeout: 8000 })))
+  t.diagnostic('После окончания тестового видео RUTUBE автоматически запустился у ведущего и гостя.')
 })

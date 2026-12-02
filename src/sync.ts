@@ -345,11 +345,12 @@ export class RoomPlayer {
     this.timeline = timeline
     this.confirmedDuration = timeline.media.duration
     if (timeline.mediaVersion !== this.mediaVersion) {
+      const autoplay = this.mediaVersion >= 0 && timeline.media.provider === 'rutube' && newest.playing && newest.advancing === false
       this.media = timeline.media
       this.mediaVersion = timeline.mediaVersion
       this.reportedDuration = false
       this.lastReadySent = null
-      this.openPlayer()
+      this.openPlayer({ autoplay })
     }
     this.reconcile()
   }
@@ -487,7 +488,7 @@ export class RoomPlayer {
     return performance.now() + (best?.offset ?? 0)
   }
 
-  private openPlayer(recoveringPlayback = false) {
+  private openPlayer({ recoveringPlayback = false, autoplay = false } = {}) {
     const epoch = ++this.playerEpoch
     this.player?.destroy()
     this.player = null
@@ -518,7 +519,7 @@ export class RoomPlayer {
     }
     this.player = mountPlayer(this.stage, this.media, this.media.provider === 'demo' || this.muted, (event, nativeControl) => {
       if (epoch === this.playerEpoch) this.handlePlayerEvent(event, nativeControl)
-    }, startPosition)
+    }, startPosition, autoplay)
   }
 
   private handlePlayerEvent(event?: PlayerEvent, nativeControl = false) {
@@ -808,7 +809,7 @@ export class RoomPlayer {
       if (!playing && reading.pauseFailed && !(this.timeline.pending.at(-1) ?? state).playing
         && this.rutubeRestartRevision !== state.revision) {
         this.rutubeRestartRevision = state.revision
-        this.openPlayer(true)
+        this.openPlayer({ recoveringPlayback: true })
         this.emitView()
         return
       }
@@ -860,7 +861,7 @@ export class RoomPlayer {
         } else player.setRate?.(1)
       } else if (rutube && reading.seekReverted && seekGap > RUTUBE_RECOVERY_DRIFT && this.rutubeRestartRevision !== state.revision) {
         this.rutubeRestartRevision = state.revision
-        this.openPlayer(true)
+        this.openPlayer({ recoveringPlayback: true })
         this.emitView()
         return
       } else if (rutube && reading.seekUnconfirmed && !reading.seekPending && reading.mode !== 'buffering'
@@ -872,7 +873,7 @@ export class RoomPlayer {
           this.seekPlayer(player, position, playing, observedAt)
         } else {
           this.rutubeRestartRevision = state.revision
-          this.openPlayer(true)
+          this.openPlayer({ recoveringPlayback: true })
           this.emitView()
           return
         }

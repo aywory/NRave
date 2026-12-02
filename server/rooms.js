@@ -262,7 +262,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, searchVideos) 
       }
       publishQueueChange(room, result)
       await discardRoomFiles(bucket, result.files)
-      return sendJson(response, 200, { ok: true })
+      return sendJson(response, 200, { ok: true, placement: result.placement })
     }
 
     if (operation === 'source') {

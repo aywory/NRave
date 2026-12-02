@@ -24,7 +24,7 @@ export async function restoreVideoQueue(entries, lookupYoutube) {
 
 export async function readVideoQueueAction(input, lookupYoutube) {
   const action = input?.action
-  if (action === 'add') {
+  if (action === 'add' || action === 'select') {
     const selection = await selectMedia({ url: input.url }, lookupYoutube)
     return { action, url: input.url.trim(), item: { id: crypto.randomUUID(), ...selection } }
   }
@@ -38,29 +38,50 @@ function queueChanged(room) {
   room.queueRevision = (room.queueRevision ?? 0) + 1
 }
 
-function playQueuedVideo(room, index, now, lead) {
+function openVideo(room, selection, now, lead, autoplay) {
   const files = detachRoomFiles(room)
-  const [item] = room.videoQueue.splice(index, 1)
-  queueChanged(room)
-  changeSource(room, item, now)
-  if (room.media.provider === 'rutube') {
+  changeSource(room, selection, now)
+  if (autoplay && room.media.provider === 'rutube') {
     stagePlayback(room, 'play', undefined, undefined, now, lead)
-  } else {
+  } else if (autoplay) {
     prepareStart(room, room.active.position, room.active.revision, now)
     if (!room.peers.guest) startWaitingFor(room, 'guest', false)
   }
   return { changed: true, sourceChanged: true, files }
 }
 
+function playQueuedVideo(room, index, now, lead) {
+  const [item] = room.videoQueue.splice(index, 1)
+  queueChanged(room)
+  return openVideo(room, item, now, lead, true)
+}
+
+function platformPlacement(room, now) {
+  if (room.start || room.upload) return 'queued'
+  const { active, pending } = playbackSnapshot(room, now)
+  const state = pending.at(-1) ?? active
+  const { duration, provider } = room.media
+  if (room.endedRevision === state.revision || (duration !== null && positionAt(state, now, duration) >= duration)) return 'started'
+  if (provider === 'demo' && !state.playing && state.position === 0) return 'opened'
+  return 'queued'
+}
+
 export function applyVideoQueueAction(room, command, now, lead) {
   const items = room.videoQueue ??= []
-  if (command.action === 'add') {
-    if (items.length >= VIDEO_QUEUE_LIMIT) throw new MediaError(`В очереди помещается до ${VIDEO_QUEUE_LIMIT} видео.`, 409)
-    items.push(command.item)
-    queueChanged(room)
+  if (command.action === 'add' || command.action === 'select') {
+    const placement = command.action === 'select' ? platformPlacement(room, now) : 'queued'
+    let result = { changed: true }
+    if (placement === 'queued') {
+      if (items.length >= VIDEO_QUEUE_LIMIT) throw new MediaError(`В очереди помещается до ${VIDEO_QUEUE_LIMIT} видео.`, 409)
+      items.push(command.item)
+      queueChanged(room)
+    } else {
+      room.sourceRequest += 1
+      result = openVideo(room, command.item, now, lead, placement === 'started')
+    }
     const suggestionChanged = room.suggestion?.url === command.url
     if (suggestionChanged) room.suggestion = null
-    return { changed: true, suggestionChanged }
+    return { ...result, suggestionChanged, placement: command.action === 'select' ? placement : undefined }
   }
   const index = items.findIndex((item) => item.id === command.id)
   if (index < 0) throw new MediaError('Этого видео уже нет в очереди.', 409)
@@ -74,11 +95,14 @@ export function applyVideoQueueAction(room, command, now, lead) {
 }
 
 export function advanceVideoQueue(room, observedRevision, now, lead) {
-  if (!room.videoQueue?.length || room.start || room.upload) return
+  if (room.start || room.upload) return
   playbackSnapshot(room, now)
   const { duration } = room.media
   const state = room.active
   if (room.pending.length || state.revision !== observedRevision || !state.playing || duration === null
     || positionAt(state, now, duration) < duration - 1.25) return
-  return playQueuedVideo(room, 0, now, lead)
+  if (room.videoQueue?.length) return playQueuedVideo(room, 0, now, lead)
+  if (room.endedRevision === observedRevision) return
+  room.endedRevision = observedRevision
+  return { changed: true }
 }

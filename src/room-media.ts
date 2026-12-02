@@ -55,6 +55,7 @@ export function mediaToolbarMarkup(host: boolean) {
 }
 
 type MediaRequest = <T>(path: string, body?: object) => Promise<T>
+type MediaChange = { placement?: 'queued' | 'opened' | 'started' }
 
 export function bindRoomMedia(
   toolbar: HTMLElement, roomId: string, role: Role, request: MediaRequest, messageOf: (error: unknown) => string,
@@ -88,7 +89,9 @@ export function bindRoomMedia(
   let removal: { trigger: HTMLButtonElement; panel: HTMLElement } | null = null
 
   const platformPicker = bindPlatformPicker(toolbar, async (selectedUrl) => {
-    const added = await selectVideo(selectedUrl, false)
+    const added = host
+      ? await change('queue', { action: 'select', url: selectedUrl }, { close: true })
+      : await selectVideo(selectedUrl, false)
     if (!added && !closed && !url.value) {
       url.value = selectedUrl
       updateDraft()
@@ -180,8 +183,9 @@ export function bindRoomMedia(
     pending = true
     updateControls()
     showFeedback(operation === 'queue' && !('url' in body) ? 'Обновляем очередь…' : 'Проверяем ссылку…')
+    let result: MediaChange
     try {
-      await request(`${endpoint}/${operation}`, body)
+      result = await request<MediaChange>(`${endpoint}/${operation}`, body)
     } catch (failure) {
       if (!closed) showFeedback(messageOf(failure), true)
       return false
@@ -199,7 +203,8 @@ export function bindRoomMedia(
       setQueueOpen(false)
       platformPicker.close()
     }
-    showFeedback(success, false, Boolean(success))
+    const message = result.placement === 'queued' ? 'Добавлено в очередь.' : success
+    showFeedback(message, false, Boolean(message))
     return true
   }
 

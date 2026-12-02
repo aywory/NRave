@@ -502,9 +502,10 @@ function vkPlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report
   }
 }
 
-function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report, startPosition?: number): Player {
+function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report, startPosition: number | undefined, autoplay: boolean): Player {
   const url = new URL(media.embedUrl!)
-  url.searchParams.set('autoplay', 'false')
+  url.searchParams.set('autoplay', String(autoplay))
+  if (autoplay) url.searchParams.set('autostartmute', String(muted))
   if (startPosition !== undefined) {
     if (startPosition >= 1) url.searchParams.set('t', String(Math.floor(startPosition)))
     else url.searchParams.delete('t')
@@ -978,9 +979,9 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
   }
 }
 
-export function mountPlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report, startPosition?: number): Player {
+export function mountPlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report, startPosition?: number, autoplay = false): Player {
   if (media.provider === 'youtube') return youtubePlayer(stage, media, muted, report)
   if (media.provider === 'vk') return vkPlayer(stage, media, muted, report)
-  if (media.provider === 'rutube') return rutubePlayer(stage, media, muted, report, startPosition)
+  if (media.provider === 'rutube') return rutubePlayer(stage, media, muted, report, startPosition, autoplay)
   return nativePlayer(stage, media, muted, report)
 }
