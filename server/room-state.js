@@ -44,6 +44,7 @@ export function presence(room, now = Date.now()) {
       online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
       issue: peer?.issue ?? null, issueFor: peer?.issue ? Math.max(0, now - peer.issueSince) : 0,
       position: peer?.position ?? null, nickname: room.nicknames?.[role] ?? '',
+      rutubePrimed: peer?.rutubePrimed || undefined,
     }
   }
   return {
@@ -74,6 +75,7 @@ export function playbackSnapshot(room, now) {
     type: 'timeline', media: room.media, mediaVersion: room.mediaVersion,
     active: room.active, pending: room.pending,
     start: room.start && { id: room.start.id, position: room.start.position },
+    rutubeFirstPlay: room.media.provider === 'rutube' && room.rutubeStartedVersion !== room.mediaVersion,
     startError: room.startError, control: room.control ?? DEFAULT_CONTROL, waitingFor: room.waitingFor ?? null,
   }
 }
@@ -91,15 +93,18 @@ export function setPlaybackController(room, role, version, guestEpoch) {
   return true
 }
 
-export function updatePlayerReadiness(peer, { ready, issue, position }, now) {
+export function updatePlayerReadiness(peer, { ready, issue, position, rutubePrimed }, now) {
   if (typeof ready !== 'boolean') return false
   const nextIssue = !ready && (issue === 'ad' || issue === 'loading') ? issue : null
   const nextPosition = Number.isSafeInteger(position) && position >= 0 && position <= MAX_DURATION ? position : null
-  if (peer.ready === ready && (peer.issue ?? null) === nextIssue && (peer.position ?? null) === nextPosition) return false
+  const primed = ready && rutubePrimed === true
+  if (peer.ready === ready && Boolean(peer.rutubePrimed) === primed
+    && (peer.issue ?? null) === nextIssue && (peer.position ?? null) === nextPosition) return false
   if (peer.issue !== nextIssue) peer.issueSince = now
   peer.issue = nextIssue
   peer.ready = ready
   peer.position = nextPosition
+  peer.rutubePrimed = primed
   return true
 }
 
@@ -168,7 +173,13 @@ export function stagePlayback(room, action, requestedPosition, observedRevision,
     if (duration !== null && position >= duration) position = 0
   }
 
-  room.pending.push({ revision: previous.revision + 1, playing, position, effectiveAt, action })
+  const state = { revision: previous.revision + 1, playing, position, effectiveAt, action }
+  if (action === 'play' && room.media.provider === 'rutube' && room.rutubeStartedVersion !== room.mediaVersion) {
+    room.rutubeStartedVersion = room.mediaVersion
+    // Start the clock when the controller confirms that RUTUBE is playing the content.
+    state.advancing = false
+  }
+  room.pending.push(state)
 }
 
 export function prepareStart(room, position, observedRevision, now) {

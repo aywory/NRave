@@ -29,11 +29,12 @@ test('Часы RUTUBE учитывают фактическую позицию �
   room.peers = { host: { ready: true, rtt: 100 }, guest: { ready: true, rtt: 100 } }
   changeSource(room, { media, position: 484 }, 0)
   stagePlayback(room, 'play', undefined, undefined, 0, 200)
+  assert.equal(positionAt(room.pending[0], 4000, null), 484)
   const sample = { position: 484, revision: 2, controlVersion: 0, moving: true }
   assert.equal(observeRutubePlayback(room, 'guest', sample, 4000), false)
   assert.equal(observeRutubePlayback(room, 'host', { ...sample, revision: 1 }, 4000), false)
   observeRutubePlayback(room, 'host', sample, 4000)
-  assert.equal(room.active.advancing, undefined)
+  assert.equal(room.active.advancing, true)
   observeRutubePlayback(room, 'host', { ...sample, position: 484.8 }, 4800)
   assert.equal(room.active.advancing, true)
   assert.ok(Math.abs(positionAt(room.active, 4800, null) - 484.8) < 0.1)
@@ -1601,6 +1602,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
       let seekDelay = 0
       let falsePauseUntil = 0
       let falseSeekAck = false
+      let prerollOnPlay = roundsPausedSeek && start === 708
       const commands = []
       const time = () => position + (playing ? (performance.now() - startedAt) / 1000 : 0)
       const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
@@ -1682,6 +1684,11 @@ test('RUTUBE запускается с таймкода, сохраняет си
         commands.push(command.type)
         if (command.type === 'player:play') {
           if (waitForSeek) return
+          if (prerollOnPlay) {
+            prerollOnPlay = false
+            window.rutube.startAd()
+            return
+          }
           if (deferPlay) pendingPlay = true
           else setPlaying(true)
         }
@@ -1763,7 +1770,6 @@ test('RUTUBE запускается с таймкода, сохраняет си
     return frame
   }
   const frames = await Promise.all(pages.map((page) => loadPlayerAt(page, 708)))
-  await Promise.all(pages.map((page) => readyForSource(page, 'rutube')))
   let hostFrame = frames[0]
   const guestFrame = frames[1]
   const play = () => hostFrame.evaluate(() => window.rutube.play())
@@ -1781,6 +1787,14 @@ test('RUTUBE запускается с таймкода, сохраняет си
   }
   const adNotice = guest.getByText('Идёт реклама. После неё плеер вернётся к общей позиции.')
 
+  await adNotice.waitFor({ state: 'visible', timeout: 2000 })
+  await host.locator('#player-stage[inert]').waitFor({ state: 'attached' })
+  assert.equal(requests.length, 0, 'Первый рекламный блок гостя начинается до нажатия Play ведущим')
+  assert.equal(await hostFrame.evaluate(() => window.rutube.playing), false)
+  await guestFrame.evaluate(() => window.rutube.finishAd())
+  await Promise.all(pages.map((page) => readyForSource(page, 'rutube')))
+  await host.locator('#player-stage[inert]').waitFor({ state: 'detached' })
+  assert.equal(await guestFrame.evaluate(() => window.rutube.playing), false)
   await play()
   await waitForSharedPlayback()
   for (const frame of frames) {

@@ -6,7 +6,7 @@ import { mountPlayer, type Player, type PlayerEvent, type Reading } from './play
 export type Role = RoomRole
 export type Connection = 'connecting' | 'connected' | 'resuming' | 'reconnecting' | 'replaced' | 'closed' | 'removed'
 
-type Member = { online: boolean; ready: boolean; nickname?: string; typingFor?: number; issue?: PlaybackIssue | null; issueFor?: number; position?: number | null }
+type Member = { online: boolean; ready: boolean; nickname?: string; typingFor?: number; issue?: PlaybackIssue | null; issueFor?: number; position?: number | null; rutubePrimed?: boolean }
 export type Presence = { type: 'presence'; host: Member; guest: Member; guestJoined: boolean; guestEpoch: number; mediaVersion?: number }
 export type Suggestion = { url: string; title: string }
 export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
@@ -33,6 +33,7 @@ export type PlayerView = {
   ready: boolean
   buffering: boolean
   preparing: boolean
+  waitingForRutube: boolean
   startError: string | null
   advertising: boolean
   needsActivation: boolean
@@ -96,6 +97,7 @@ export class RoomPlayer {
   private rutubeSeekRetryRevision = -1
   private rutubeRestartRevision = -1
   private rutubeStartup: { revision: number; position: number; startedAt: number } | null = null
+  private rutubeWarmup: { attemptedAt: number; primed: boolean } | null = null
   private rutubeCorrection: RutubeCorrection | null = null
   private lastRutubeCorrectionAt = -Infinity
   private rutubeLoadingSince: number | null = null
@@ -497,6 +499,7 @@ export class RoomPlayer {
     this.lastRutubeCorrectionAt = -Infinity
     this.rutubeLoadingSince = null
     this.rutubeStartup = null
+    this.rutubeWarmup = null
     this.lastPlayAttempt = -Infinity
     this.ignorePlayerEventsUntil = performance.now() + 900
     this.stage.dataset.provider = this.media.provider
@@ -613,6 +616,33 @@ export class RoomPlayer {
       this.expectPlayerEvents()
       if (reading.mode === 'playing') player.pause()
       else if (reading.seekable) player.seek(start.position, false)
+    }
+  }
+
+  private warmRutube(player: Player, reading: Reading, position: number, now: number) {
+    if (!this.rutubeWarmup) {
+      this.rutubeWarmup = { attemptedAt: -Infinity, primed: false }
+      player.setMuted(true)
+    }
+    const warmup = this.rutubeWarmup
+    warmup.primed = false
+    if (!reading.ready || reading.error || reading.mode === 'ad') return
+    if (reading.mode === 'playing') {
+      this.expectPlayerEvents()
+      player.pause()
+    } else if (reading.mode === 'paused' && !reading.seekPending && !reading.pauseFailed) {
+      if (reading.contentStarted) {
+        // The guest has passed the preroll and can resume from the prepared frame.
+        warmup.primed = Math.abs(reading.position - position) <= 0.5 && !reading.playPending
+        if (!warmup.primed && now - warmup.attemptedAt > 650) {
+          warmup.attemptedAt = now
+          this.seekPlayer(player, position, false, now)
+        }
+      } else if (!reading.needsActivation && this.stageInView() && now - warmup.attemptedAt > 650) {
+        warmup.attemptedAt = now
+        this.expectPlayerEvents()
+        player.play()
+      }
     }
   }
 
@@ -733,6 +763,15 @@ export class RoomPlayer {
       this.send({ type: 'duration', mediaVersion: this.mediaVersion, duration: reading.duration, controlVersion: this.controlVersion })
     }
     const duration = this.confirmedDuration ?? reading?.duration
+    if (player && reading && this.timeline.rutubeFirstPlay && this.role !== this.controller) {
+      this.warmRutube(player, reading, positionAt(state, now, duration ?? null), performance.now())
+      this.emitView()
+      return
+    }
+    if (this.rutubeWarmup) {
+      this.rutubeWarmup = null
+      this.player?.setMuted(this.muted)
+    }
     if (reading?.mode === 'ended' && !reading.error && duration != null && state.playing && state.effectiveAt <= now
       && state.revision === (this.timeline.pending.at(-1) ?? this.timeline.active).revision) {
       const remaining = duration - positionAt(state, now, duration)
@@ -787,7 +826,8 @@ export class RoomPlayer {
         this.driftStartedAt = null
         const starting = playing && (state.action === 'play' || this.appliedRevision < 0) && !force
         const seekTolerance = nativeVideo ? (starting ? 0.12 : 0.025)
-          : rutube && (this.role === this.controller || state.action !== 'seek') ? 0.45
+          : rutube && state.action === 'play' ? 0.55
+            : rutube && (this.role === this.controller || state.action !== 'seek') ? 0.45
             : state.action === 'seek' || force ? 0.05 : 0.18
         const needsSeek = seekGap > seekTolerance
         const newCommand = this.appliedRevision >= 0 && state.revision > this.appliedRevision
@@ -866,9 +906,14 @@ export class RoomPlayer {
     const latest = this.timeline?.pending.at(-1) ?? this.timeline?.active
     const reading = this.player?.read()
     const duration = this.confirmedDuration ?? reading?.duration ?? this.media.duration
-    const preparing = Boolean(this.timeline?.start)
-    if (!preparing && this.media.provider !== 'demo' && reading?.muted !== undefined) this.muted = reading.muted
-    const playing = preparing || Boolean(latest?.playing && (duration === null || positionAt(latest, Math.max(latest.effectiveAt, this.serverTime()), duration) < duration))
+    const peer = this.members?.mediaVersion === this.mediaVersion ? this.members[otherRole(this.role)] : undefined
+    const initialRutube = Boolean(this.timeline?.rutubeFirstPlay)
+    const waitingForRutube = initialRutube && this.role === this.controller && Boolean(peer?.online && !peer.rutubePrimed)
+    const warmingRutube = initialRutube && this.role !== this.controller && !this.rutubeWarmup?.primed
+    const preparing = Boolean(this.timeline?.start) || waitingForRutube || warmingRutube
+    if (!preparing && !this.rutubeWarmup && this.media.provider !== 'demo' && reading?.muted !== undefined) this.muted = reading.muted
+    const playing = Boolean(this.timeline?.start || (latest?.playing && (duration === null
+      || positionAt(latest, Math.max(latest.effectiveAt, this.serverTime()), duration) < duration)))
     const ready = Boolean(reading?.ready && !reading.error)
     const now = performance.now()
     const rutube = this.media.provider === 'rutube'
@@ -878,13 +923,14 @@ export class RoomPlayer {
     const buffering = rawBuffering && (!rutube || now - (this.rutubeLoadingSince ?? now) >= RUTUBE_LOADING_DELAY_MS)
     const advertising = reading?.mode === 'ad'
     const consentNeeded = this.media.provider === 'youtube' && !this.youtubeConsent
-    const available = ready && !document.hidden && !reading?.needsActivation && !advertising && !buffering
+    const available = ready && !document.hidden && !reading?.needsActivation && !advertising && !buffering && !warmingRutube
     let issue: PlaybackIssue | null = null
     if (!document.hidden && !reading?.error && !reading?.needsActivation && !consentNeeded) {
       if (advertising) issue = 'ad'
-      else if (buffering || !ready) issue = 'loading'
+      else if (buffering || !ready || warmingRutube) issue = 'loading'
     }
-    const readiness = available ? 'ready' : issue ?? 'unavailable'
+    const rutubePrimed = available && Boolean(this.rutubeWarmup?.primed)
+    const readiness = rutubePrimed ? 'primed' : available ? 'ready' : issue ?? 'unavailable'
     const reported = reading?.reportedPosition === undefined ? reading?.position : reading.reportedPosition
     const position = ready && !document.hidden && !advertising && !preparing && typeof reported === 'number' && Number.isFinite(reported)
       ? Math.max(0, Math.min(MAX_DURATION, Math.floor(reported))) : null
@@ -892,7 +938,7 @@ export class RoomPlayer {
       || now - this.lastPositionSentAt >= PEER_POSITION_INTERVAL_MS)
     const playback = rutube && ready && reading && this.role === this.controller && !document.hidden
       && latest && latest.revision === this.appliedRevision && !reading.seekPending && !reading.seekUnconfirmed
-      && !this.nativeRequest && typeof reported === 'number'
+      && !preparing && !this.nativeRequest && typeof reported === 'number'
       ? { position: reading.mode === 'playing' ? reading.position : reported, revision: latest.revision,
           controlVersion: this.controlVersion, moving: reading.mode === 'playing' } : null
     const sampleChanged = playback && (this.lastRutubeSample?.revision !== playback.revision
@@ -900,13 +946,13 @@ export class RoomPlayer {
     const sampleDue = playback && now - this.lastPositionSentAt >= PEER_POSITION_INTERVAL_MS
       && (playback.moving || latest?.advancing === undefined || Math.abs(playback.position - latest.position) > 0.25)
     if (this.connection === 'connected' && (this.lastReadySent !== readiness || newPosition || sampleChanged || sampleDue)
-      && this.send({ type: 'ready', ready: available, issue, position, playback, mediaVersion: this.mediaVersion, rtt: this.roundTripTime() })) {
+      && this.send({ type: 'ready', ready: available, issue, position, playback, rutubePrimed,
+        mediaVersion: this.mediaVersion, rtt: this.roundTripTime() })) {
       this.lastReadySent = readiness
       this.lastPositionSent = position
       this.lastPositionSentAt = now
       this.lastRutubeSample = playback
     }
-    const peer = this.members?.mediaVersion === this.mediaVersion ? this.members[otherRole(this.role)] : undefined
     this.onView({
       connection: this.connection,
       media: this.media,
@@ -921,9 +967,10 @@ export class RoomPlayer {
       ready,
       buffering,
       preparing,
+      waitingForRutube,
       startError: this.timeline?.startError ?? null,
       advertising,
-      needsActivation: this.connection === 'connected' && playing && Boolean(reading?.needsActivation),
+      needsActivation: this.connection === 'connected' && (playing || warmingRutube) && Boolean(reading?.needsActivation),
       consentNeeded,
       error: reading?.error ?? null,
     })

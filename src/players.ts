@@ -16,6 +16,7 @@ export type Reading = {
   needsActivation: boolean
   muted?: boolean
   playPending?: boolean
+  contentStarted?: boolean
   pauseFailed?: boolean
   seekPending?: boolean
   seekUnconfirmed?: boolean
@@ -519,6 +520,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
   let reportedAt = 0
   let lastAdvanceAt = 0
   let contentReady = false
+  let contentStarted = false
   let playback: 'paused' | 'playing' | 'ended' = 'paused'
   let buffering = false
   let bufferingAt = 0
@@ -708,6 +710,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         buffering = false
         playback = 'playing'
         contentReady = true
+        contentStarted = true
         lastAdvanceAt = now
         positionAt = now
         if (afterAdvert) send(desiredMute ? 'player:mute' : 'player:unMute')
@@ -720,7 +723,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       case 'pause':
       case 'paused': {
         if (advert === 'playing') return
-        if (advert === 'pending' && !advertContentTime) {
+        if (advert === 'pending' && (!contentStarted || !advertContentTime)) {
           pauseDuringAnnouncement = true
           return
         }
@@ -890,8 +893,12 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         startAdvert('playing')
         break
       case 'player:adEnd':
-      case 'player:adError':
         endAdvert()
+        break
+      case 'player:adError':
+        // RUTUBE can try several ad candidates before the initial content starts.
+        if (!contentStarted && advert === 'pending') scheduleAdvertRecovery()
+        else endAdvert()
         break
       case 'player:rollState':
         if (data?.state === 'play') startAdvert('playing')
@@ -921,7 +928,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       const mode = modeAt(now)
       return {
         ready, seekable: ready, position: currentPosition(), reportedPosition, duration, mode,
-        error: error ?? loadWarning, needsActivation: needsActivation(), playPending: playRequestedAt !== null,
+        error: error ?? loadWarning, needsActivation: needsActivation(), playPending: playRequestedAt !== null, contentStarted,
         muted: desiredMute,
         pauseFailed: Boolean(pauseRequest?.startedAt != null && !pauseRequest.confirmed && now - pauseRequest.startedAt >= 1200),
         seekPending: Boolean(seekRequest && (seekConfirmationTimer || now - seekRequest.sentAt < 1600)),

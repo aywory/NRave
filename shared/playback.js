@@ -8,7 +8,7 @@ export const WAIT_LOADING_MS = 3000
 /** @typedef {{provider: 'demo' | 'file' | 'youtube' | 'vk' | 'rutube', url: string, title: string, duration: number | null, id?: string, embedUrl?: string, fileSize?: number}} MediaSource */
 /** @typedef {{revision: number, playing: boolean, position: number, effectiveAt: number, action: 'play' | 'pause' | 'seek', advancing?: boolean}} PlaybackState */
 /** @typedef {{id: number, position: number}} PlaybackStart */
-/** @typedef {{media: MediaSource, mediaVersion: number, active: PlaybackState, pending: PlaybackState[], start: PlaybackStart | null, startError: string | null, control: PlaybackControl, waitingFor: RoomRole | null}} PlaybackTimeline */
+/** @typedef {{media: MediaSource, mediaVersion: number, active: PlaybackState, pending: PlaybackState[], start: PlaybackStart | null, startError: string | null, control: PlaybackControl, waitingFor: RoomRole | null, rutubeFirstPlay?: boolean}} PlaybackTimeline */
 
 /** @param {RoomRole} role @returns {RoomRole} */
 export function otherRole(role) {

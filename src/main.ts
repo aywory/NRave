@@ -413,6 +413,7 @@ function renderRoom(roomId: string, role: Role) {
     connection.hidden = view.connection === 'connected' || view.connection === 'closed' || view.connection === 'removed' || view.connection === 'replaced' || view.connection === 'reconnecting'
     chat.setConnection(view.connection)
     stage.setAttribute('aria-busy', String(view.preparing || view.buffering))
+    stage.inert = view.waitingForRutube
     rememberPosition?.(view)
     renderViewingActions()
 
@@ -451,6 +452,8 @@ function renderRoom(roomId: string, role: Role) {
       notice = 'Нажмите Play в плеере.'
     } else if (view.advertising) {
       notice = 'Идёт реклама. После неё плеер вернётся к общей позиции.'
+    } else if (view.waitingForRutube) {
+      notice = 'Готовим RUTUBE у собеседника…'
     } else if (view.preparing) {
       notice = 'Готовим синхронный запуск…'
     } else if (view.startError) {
