@@ -1,12 +1,10 @@
 import { VIDEO_SEARCH_QUERY_LIMIT, type VideoSearchProvider, type VideoSearchResult } from '../shared/video-search.js'
+import { VIDEO_PLATFORMS } from '../shared/video-platforms.js'
 import { bindIndexedVideoSearch } from './indexed-video-search.js'
 
-const sources = { youtube: 'YouTube', rutube: 'RUTUBE', vk: 'VK Видео', link: 'По ссылке' }
-type Source = keyof typeof sources
+type Source = keyof typeof VIDEO_PLATFORMS
 
-export function videoPickerMarkup(host: boolean) {
-  const linkLabel = host ? 'Ссылка на видео' : 'Предложить видео'
-  const openLabel = host ? 'Открыть видео' : 'Отправить ведущему'
+export function videoPickerMarkup() {
   return `<dialog id="video-picker" class="video-picker" aria-labelledby="video-picker-title">
     <div class="video-picker-body">
       <div class="dialog-header">
@@ -14,20 +12,13 @@ export function videoPickerMarkup(host: boolean) {
         <button id="video-picker-close" class="dialog-close" type="button" aria-label="Закрыть выбор видео">×</button>
       </div>
       <div class="video-picker-sources" role="group" aria-label="Источник видео">
-        ${Object.entries(sources).map(([id, label]) => `<button type="button" data-video-source="${id}" aria-pressed="${id === 'youtube'}">${label}</button>`).join('')}
+        ${Object.entries(VIDEO_PLATFORMS).map(([id, { name }]) => `<button type="button" data-video-source="${id}" aria-pressed="${id === 'youtube'}">${name}</button>`).join('')}
       </div>
       <button id="indexed-search-launch" class="button secondary" type="button" hidden>Искать по названию</button>
       <form id="video-search-form" class="video-search-form">
         <label class="sr-only" for="video-search-query">Название видео</label>
         <input id="video-search-query" type="search" placeholder="Название видео" autocomplete="off" required minlength="2" maxlength="${VIDEO_SEARCH_QUERY_LIMIT}" />
         <button class="button" type="submit">Найти</button>
-      </form>
-      <form id="media-form" class="media-link" hidden>
-        <label for="media-url" class="sr-only">${linkLabel}</label>
-        <input id="media-url" name="url" type="url" inputmode="url" maxlength="2048" placeholder="Вставить ссылку на видео" autocomplete="off" required />
-        <span id="media-provider" class="media-provider" hidden></span>
-        ${host ? '<button id="media-queue-add" class="media-queue-add" type="button" aria-label="Добавить ссылку в очередь" hidden><span aria-hidden="true">+</span> В очередь</button>' : ''}
-        <button id="media-submit" class="media-submit" type="submit" aria-label="${openLabel}" title="${openLabel}"><span class="media-arrow" aria-hidden="true"></span></button>
       </form>
       <p id="video-picker-feedback" class="video-picker-status" role="status" hidden></p>
       <p id="video-search-status" class="video-picker-status" role="status" hidden></p>
@@ -38,19 +29,16 @@ export function videoPickerMarkup(host: boolean) {
 }
 
 export function bindVideoPicker(dialog: HTMLDialogElement, {
-  host, search, pick, sourceChanged, messageOf,
+  host, search, pick, messageOf,
 }: {
   host: boolean
   search: (provider: VideoSearchProvider, query: string, signal: AbortSignal) => Promise<VideoSearchResult[]>
   pick: (url: string, addToQueue: boolean) => void
-  sourceChanged: () => void
   messageOf: (error: unknown) => string
 }) {
   const searchForm = dialog.querySelector<HTMLFormElement>('#video-search-form')!
   const query = dialog.querySelector<HTMLInputElement>('#video-search-query')!
   const submit = searchForm.querySelector<HTMLButtonElement>('button')!
-  const linkForm = dialog.querySelector<HTMLFormElement>('#media-form')!
-  const url = dialog.querySelector<HTMLInputElement>('#media-url')!
   const status = dialog.querySelector<HTMLElement>('#video-search-status')!
   const results = dialog.querySelector<HTMLUListElement>('#video-search-results')!
   const attribution = dialog.querySelector<HTMLAnchorElement>('#video-search-attribution')!
@@ -58,6 +46,7 @@ export function bindVideoPicker(dialog: HTMLDialogElement, {
   const sourceButtons = dialog.querySelectorAll<HTMLButtonElement>('[data-video-source]')
   const indexedLaunch = dialog.querySelector<HTMLButtonElement>('#indexed-search-launch')!
   const indexed = bindIndexedVideoSearch(dialog.closest<HTMLElement>('#room-screen')!, host, pick)
+  if (!indexed) dialog.querySelector<HTMLButtonElement>('[data-video-source="vk"]')!.hidden = true
   let source: Source = 'youtube'
   let lookup: AbortController | null = null
   let disabled = false
@@ -161,7 +150,7 @@ export function bindVideoPicker(dialog: HTMLDialogElement, {
     results.hidden = true
     attribution.hidden = true
     feedback.hidden = true
-    showStatus(`Ищем на ${sources[source]}…`)
+    showStatus(`Ищем на ${VIDEO_PLATFORMS[source].name}…`)
     updateControls()
     try {
       const videos = await search(source, title, controller.signal)
@@ -187,13 +176,9 @@ export function bindVideoPicker(dialog: HTMLDialogElement, {
     showStatus('')
     feedback.hidden = true
     const byIndex = Boolean(indexed) && (source === 'rutube' || source === 'vk')
-    const byLink = source === 'vk' || source === 'link' || byIndex
     indexedLaunch.hidden = !byIndex
-    searchForm.hidden = byLink
-    linkForm.hidden = !byLink
-    url.placeholder = source === 'vk' || source === 'rutube' ? `Ссылка на ролик ${sources[source]}` : 'Вставить ссылку на видео'
+    searchForm.hidden = byIndex
     for (const tab of sourceButtons) tab.setAttribute('aria-pressed', String(tab === button))
-    sourceChanged()
   })
 
   dialog.querySelector('#video-picker-close')!.addEventListener('click', () => dialog.close())
@@ -204,7 +189,6 @@ export function bindVideoPicker(dialog: HTMLDialogElement, {
   })
 
   return {
-    get source() { return source },
     get indexedSearchOpen() { return Boolean(indexed?.open) },
     closeIndexedSearch() { indexed?.close() },
     open() {

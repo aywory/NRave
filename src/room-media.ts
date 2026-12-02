@@ -3,6 +3,7 @@ import type { MediaSource } from '../shared/playback.js'
 import { UPLOAD_LIMIT_MIB } from '../shared/uploads.js'
 import { saveableQueue, VIDEO_QUEUE_LIMIT, type VideoQueue } from '../shared/video-queue.js'
 import type { VideoSearchResult } from '../shared/video-search.js'
+import { bindPlatformPicker, platformPickerMarkup } from './platform-picker.js'
 import { saveQueue } from './room-preferences.js'
 import type { Role, Suggestion } from './sync.js'
 import { bindVideoPicker, videoPickerMarkup } from './video-picker.js'
@@ -25,13 +26,21 @@ function queueTitle(media: MediaSource, service: string, index: number) {
 }
 
 export function mediaToolbarMarkup(host: boolean) {
+  const linkLabel = host ? 'Ссылка на видео' : 'Предложить видео'
+  const openLabel = host ? 'Открыть видео' : 'Отправить ведущему'
   return `<div id="media-toolbar" class="media-toolbar">
-    <button id="choose-video" class="button secondary choose-video" type="button" aria-haspopup="dialog" aria-controls="video-picker"><span class="play-icon" aria-hidden="true"></span> Выбрать видео</button>
+    <form id="media-form" class="media-link">
+      <label for="media-url" class="sr-only">${linkLabel}</label>
+      <input id="media-url" name="url" type="url" inputmode="url" maxlength="2048" placeholder="${host ? 'Вставить ссылку на видео' : linkLabel}" autocomplete="off" required />
+      <span id="media-provider" class="media-provider" hidden></span>
+      ${host ? '<button id="media-queue-add" class="media-queue-add" type="button" aria-label="Добавить ссылку в очередь" title="Добавить ссылку в очередь" hidden><span aria-hidden="true">+</span> В очередь</button>' : ''}
+      <button id="media-submit" class="media-submit" type="submit" aria-label="${openLabel}" title="${openLabel}"><span class="media-arrow" aria-hidden="true"></span></button>
+    </form>
+    ${platformPickerMarkup()}
     ${host ? `<input id="media-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" aria-label="Файл с компьютера" hidden />
       <button id="choose-file" class="media-icon-button" type="button" aria-label="Файл с компьютера" title="Файл с компьютера · MP4 или WebM до ${UPLOAD_LIMIT_MIB} МиБ"><span class="upload-icon" aria-hidden="true"></span></button>` : ''}
     <button id="queue-toggle" class="media-icon-button" type="button" aria-label="Очередь видео" title="Очередь видео" aria-expanded="false" aria-controls="room-queue"><span class="queue-icon" aria-hidden="true"></span><span id="queue-count" class="queue-count" aria-hidden="true" hidden></span></button>
-    <span id="current-media-provider" class="media-provider current-media-provider" hidden></span>
-    ${videoPickerMarkup(host)}
+    ${videoPickerMarkup()}
     <div class="media-popover" id="media-popover" hidden>
       <div id="media-notice" class="media-notice" hidden>
         <p id="media-feedback" role="status"></p>
@@ -54,14 +63,12 @@ export function bindRoomMedia(
 ) {
   const element = <T extends HTMLElement = HTMLElement>(id: string) => toolbar.querySelector<T>(`#${id}`)!
   const host = role === 'host'
-  const launcher = element<HTMLButtonElement>('choose-video')
   const dialog = element<HTMLDialogElement>('video-picker')
   const pickerFeedback = element('video-picker-feedback')
   const form = element<HTMLFormElement>('media-form')
   const url = element<HTMLInputElement>('media-url')
   const submit = element<HTMLButtonElement>('media-submit')
   const badge = element('media-provider')
-  const currentBadge = element('current-media-provider')
   const popover = element('media-popover')
   const notice = element('media-notice')
   const feedback = element('media-feedback')
@@ -90,14 +97,25 @@ export function bindRoomMedia(
       return results
     },
     pick: selectVideo,
-    sourceChanged: updateDraft,
     messageOf,
+  })
+  const platformPicker = bindPlatformPicker(toolbar, () => {
+    setQueueOpen(false)
+    showFeedback('')
+    picker.open()
+  }, async (selectedUrl) => {
+    const added = await selectVideo(selectedUrl, false)
+    if (!added && !closed && !url.value) {
+      url.value = selectedUrl
+      updateDraft()
+    }
+    return added
   })
 
   function updateControls() {
     const disabled = pending || closed
     const full = queue.items.length >= VIDEO_QUEUE_LIMIT
-    launcher.disabled = disabled
+    platformPicker.setDisabled(disabled, closed)
     picker.setControls(disabled, full)
     submit.disabled = disabled
     if (choose) choose.disabled = disabled
@@ -111,11 +129,11 @@ export function bindRoomMedia(
 
   function updateDraft() {
     try { selection = parseMediaLink(url.value).media } catch { selection = null }
-    if ((picker.source === 'vk' || picker.source === 'rutube') && selection?.provider !== picker.source) selection = null
-    badge.hidden = !selection
-    if (selection) {
-      badge.dataset.provider = selection.provider
-      badge.textContent = platform(selection)
+    const source = selection ?? (!url.value && current?.provider !== 'demo' ? current : null)
+    badge.hidden = !source
+    if (source) {
+      badge.dataset.provider = source.provider
+      badge.textContent = platform(source)
     }
     updateControls()
   }
@@ -166,14 +184,14 @@ export function bindRoomMedia(
     operation: 'source' | 'suggestion' | 'queue', body: object,
     { consume = false, close = false, success = '' } = {},
   ) {
-    if (pending || closed) return
+    if (pending || closed) return false
     const draft = url.value
     pending = true
     updateControls()
     showFeedback(operation === 'queue' && !('url' in body) ? 'Обновляем очередь…' : 'Проверяем ссылку…')
     try {
       await request(`${endpoint}/${operation}`, body)
-      if (closed) return
+      if (closed) return false
       if (consume && url.value === draft) {
         url.value = ''
         updateDraft()
@@ -184,8 +202,10 @@ export function bindRoomMedia(
         if (dialog.open) dialog.close()
       }
       showFeedback(success, false, Boolean(success))
+      return true
     } catch (failure) {
       if (!closed) showFeedback(messageOf(failure), true)
+      return false
     } finally {
       pending = false
       updateControls()
@@ -194,30 +214,25 @@ export function bindRoomMedia(
 
   function selectVideo(videoUrl: string, addToQueue: boolean, consume = false) {
     const body = { url: videoUrl }
-    if (addToQueue) void change('queue', { ...body, action: 'add' }, { consume, success: 'Добавлено в очередь.' })
-    else if (host) void change('source', body, { consume, close: true })
-    else void change('suggestion', body, { consume, close: true, success: 'Предложение отправлено.' })
+    if (addToQueue) return change('queue', { ...body, action: 'add' }, { consume, success: 'Добавлено в очередь.' })
+    if (host) return change('source', body, { consume, close: true })
+    return change('suggestion', body, { consume, close: true, success: 'Предложение отправлено.' })
   }
 
   function submitLink(addToQueue = false) {
     if (pending || closed) return
-    try {
-      const { media } = parseMediaLink(url.value)
-      if (picker.source === 'vk' && media.provider !== 'vk') throw new MediaError('Вставьте ссылку на ролик VK Видео.')
-      if (picker.source === 'rutube' && media.provider !== 'rutube') throw new MediaError('Вставьте ссылку на ролик RUTUBE.')
-    } catch (error) {
+    try { parseMediaLink(url.value) } catch (error) {
       showFeedback(error instanceof MediaError ? error.message : messageOf(error), true)
       return
     }
-    selectVideo(url.value, addToQueue, true)
+    void selectVideo(url.value, addToQueue, true)
   }
 
-  launcher.addEventListener('click', () => {
-    setQueueOpen(false)
-    showFeedback('')
-    picker.open()
+  element('choose-video').addEventListener('click', () => setQueueOpen(false))
+  toggle.addEventListener('click', () => {
+    platformPicker.close()
+    setQueueOpen(Boolean(drawer.hidden))
   })
-  toggle.addEventListener('click', () => setQueueOpen(Boolean(drawer.hidden)))
   toolbar.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || drawer.hidden) return
     event.preventDefault()
@@ -236,7 +251,7 @@ export function bindRoomMedia(
   })
   url.addEventListener('input', () => {
     updateDraft()
-    if (!pending && !pickerFeedback.hidden) showFeedback('')
+    if (!pending && !notice.hidden) showFeedback('')
   })
   form.addEventListener('submit', (event) => {
     event.preventDefault()
@@ -302,10 +317,11 @@ export function bindRoomMedia(
 
   return {
     hasDraft() {
-      return pending || dialog.open || picker.indexedSearchOpen || !drawer.hidden
+      return pending || Boolean(url.value) || platformPicker.active || dialog.open || picker.indexedSearchOpen || !drawer.hidden
     },
     closeQueue() {
       setQueueOpen(false)
+      platformPicker.close()
     },
     setMedia(media: MediaSource, terminal: boolean) {
       if (closed !== terminal) {
@@ -322,9 +338,7 @@ export function bindRoomMedia(
       }
       if (current === media) return
       current = media
-      currentBadge.hidden = media.provider === 'demo'
-      currentBadge.dataset.provider = media.provider
-      currentBadge.textContent = platform(media)
+      if (!url.value) updateDraft()
     },
     setSuggestion(value: Suggestion | null) {
       if (!host) return

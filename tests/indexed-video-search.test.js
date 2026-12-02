@@ -45,7 +45,8 @@ test('Поиск и выбор видео в комнате на двоих', { 
     document.querySelector('#member-count')?.textContent === '2 / 2')))
 
   async function showPicker(page, provider) {
-    await page.getByRole('button', { name: 'Выбрать видео', exact: true }).click()
+    await page.getByRole('button', { name: 'Выбрать площадку', exact: true }).click()
+    await page.getByRole('button', { name: 'Поиск по названию в NRAVE', exact: true }).click()
     const picker = page.getByRole('dialog', { name: 'Выбрать видео', exact: true })
     await picker.getByRole('button', { name: provider, exact: true }).click()
     return picker
@@ -142,17 +143,16 @@ test('Поиск и выбор видео в комнате на двоих', { 
   assert.equal(vkSelection.request().postDataJSON().url, proposed)
   await verifySelected(vkSelection, 'vk')
 
-  const links = [['VK Видео', 'vk', 'https://m.vkvideo.ru/video-219793647_456241996']]
+  const links = [['vk', 'https://m.vkvideo.ru/video-219793647_456241996']]
   if (target) links.push(
-    ['По ссылке', 'youtube', `https://youtu.be/${YOUTUBE_DEMO_ID}`],
-    ['RUTUBE', 'rutube', rutubeSelection.request().postDataJSON().url],
+    ['youtube', `https://youtu.be/${YOUTUBE_DEMO_ID}`],
+    ['rutube', rutubeSelection.request().postDataJSON().url],
   )
-  for (const [label, provider, url] of links) {
-    const picker = await showPicker(host, label)
-    await picker.getByRole('textbox', { name: 'Ссылка на видео', exact: true }).fill(url)
+  for (const [provider, url] of links) {
+    await host.getByRole('textbox', { name: 'Ссылка на видео', exact: true }).fill(url)
     const [pasted] = await Promise.all([
       host.waitForResponse((response) => response.url().endsWith('/source')),
-      picker.getByRole('button', { name: 'Открыть видео', exact: true }).click(),
+      host.getByRole('button', { name: 'Открыть видео', exact: true }).click(),
     ])
     await verifySelected(pasted, provider)
     t.diagnostic(`Вставленная ссылка ${provider} открылась у обоих участников.`)

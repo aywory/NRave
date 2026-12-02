@@ -8,8 +8,9 @@
   },
   "scripts": {
     "dev": "node server/index.js --dev",
-    "build": "tsc --noEmit && vite build",
-    "build:site": "tsc --noEmit && vite build --outDir dist/client && node scripts/build-sites.mjs",
+    "build": "tsc --noEmit && vite build && npm run build:extension",
+    "build:extension": "node scripts/build-extension.mjs",
+    "build:site": "tsc --noEmit && vite build --outDir dist/client && npm run build:extension -- dist/client && node scripts/build-sites.mjs",
     "start": "node server.js",
     "test": "npm run build && node --test tests/watch-together.test.js"
   },
@@ -19,6 +20,7 @@
     "ws": "8.23.1"
   },
   "devDependencies": {
+    "fflate": "0.8.3",
     "playwright": "1.65.1",
     "typescript": "7.0.2",
     "vite": "8.4.0"

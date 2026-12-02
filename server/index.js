@@ -18,6 +18,7 @@ const mimeTypes = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
   '.webp': 'image/webp',
+  '.zip': 'application/zip',
 }
 
 function sendMedia(request, response, bytes, contentType) {
@@ -98,17 +99,17 @@ export async function startServer({
       const html = vite ? Buffer.from(await vite.transformIndexHtml(path, index.toString('utf8'))) : index
       return sendFile(request, response, '/index.html', html)
     }
-    if (vite) {
-      vite.middlewares(request, response, () => response.writeHead(404).end())
-      return
-    }
-    if (assetPath.test(path)) {
+    if (path === '/nrave-extension.zip' || (!vite && assetPath.test(path))) {
       try {
-        const asset = await readFile(join(assetRoot, path.slice(1)))
+        const asset = await readFile(join(root, 'dist', path.slice(1)))
         return sendFile(request, response, path, asset)
       } catch (error) {
         if (error.code !== 'ENOENT') throw error
       }
+    }
+    if (vite) {
+      vite.middlewares(request, response, () => response.writeHead(404).end())
+      return
     }
     response.writeHead(404).end()
   }

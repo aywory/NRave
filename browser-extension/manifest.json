@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "NRAVE — выбор видео",
+  "version": "1.0.0",
+  "description": "Открывает выбранный на YouTube, VK Видео или RUTUBE ролик в вашей комнате NRAVE.",
+  "minimum_chrome_version": "106",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://*.youtube.com/*",
+    "https://youtu.be/*",
+    "https://*.vkvideo.ru/*",
+    "https://*.rutube.ru/*"
+  ],
+  "background": { "service_worker": "worker.js", "type": "module" },
+  "content_scripts": [{
+    "matches": ["https://nrave.onrender.com/r/*", "http://127.0.0.1/r/*", "http://localhost/r/*"],
+    "js": ["room.js"],
+    "run_at": "document_start"
+  }]
+}
