@@ -4,6 +4,7 @@ import { saveableQueue } from '../shared/video-queue.js'
 import { MediaError, parseMediaLink, selectMedia, selectResumeMedia, youtubeMetadataLookup } from './media.js'
 import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles, sweepExpiredFiles } from './room-files.js'
 import { advanceVideoQueue, applyVideoQueueAction, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
+import { createVideoSearch } from './video-search.js'
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_CREATION_LIMIT, ROOM_ROUTE, START_ERROR,
   addChatMessage, canStartPlayback, changeSource, chatUpdatesSince, clearStart, controlsPlayback, emptyChat, newRoom,
@@ -18,6 +19,7 @@ const MAX_MESSAGE = 8192
 const ROOM_ENDED = { error: 'Комната закрыта или срок её жизни истёк.' }
 const INVITE_REQUIRED = { error: 'Попросите ведущего прислать действующее приглашение.' }
 const HOST_ONLY = { error: 'Этим действием управляет ведущий.' }
+const searchVideos = createVideoSearch()
 
 function json(status, body, headers) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } })
@@ -176,6 +178,11 @@ async function roomAction(request, env, id, operation, session) {
   if (!current) return json(404, ROOM_ENDED)
   const role = roleOf(current.room, session)
   if (operation === 'join' && role) return json(200, { role })
+  if (operation === 'search') {
+    if (!role) return json(403, { error: 'Поиск доступен участникам комнаты.' })
+    const results = await searchVideos(await readJson(request), env.NRAVE_YOUTUBE_API_KEY)
+    return json(200, { results })
+  }
   if (role !== 'host' && operation !== 'join' && !(operation === 'suggestion' && role === 'guest')) return json(403, HOST_ONLY)
 
   const input = await readJson(request)
