@@ -601,6 +601,54 @@ test('Свайп отвечает в чате, а очередь и ники в�
   assert.deepEqual(saved.map(({ url, position }) => ({ url, position })), sources.map((url, index) => ({ url, position: 12 + index })))
 })
 
+test('Очередь восстанавливается после закрытия вкладки', { timeout: 60_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const context = await browser.newContext()
+  const rooms = []
+  t.after(async () => {
+    for (const room of rooms) {
+      await context.request.post(`${app.origin}/api/rooms/${room}/close`, { headers: { Origin: app.origin } }).catch(() => {})
+    }
+    await browser.close()
+    await app.close?.()
+  })
+
+  async function createRoom() {
+    const page = await context.newPage()
+    await page.goto(app.origin)
+    await page.getByRole('button', { name: 'Создать комнату', exact: true }).click()
+    await page.waitForURL(/\/r\/[A-Za-z0-9_-]{16}$/)
+    rooms.push(new URL(page.url()).pathname.split('/')[2])
+    await page.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected')
+    return page
+  }
+
+  const first = await createRoom()
+  const url = 'https://nrave-queue.test/first.mp4'
+  await first.getByLabel('Ссылка на видео', { exact: true }).fill(`${url}#t=12`)
+  await first.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
+  await first.locator('#queue-count').waitFor({ state: 'visible' })
+  await first.close()
+
+  const next = await createRoom()
+  await next.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  await next.locator('#queue-items').getByText('first.mp4', { exact: true }).waitFor()
+  const saved = await next.evaluate(() => JSON.parse(localStorage.getItem('nrave-saved-queue')))
+  assert.deepEqual(saved.map(({ url, position }) => ({ url, position })), [{ url, position: 12 }])
+  await next.getByRole('button', { name: 'Убрать из очереди first.mp4', exact: true }).click()
+  await next.getByRole('button', { name: 'Убрать', exact: true }).click()
+  await next.locator('#queue-empty').waitFor()
+  await next.close()
+
+  const last = await createRoom()
+  await last.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  await last.locator('#queue-empty').waitFor()
+  assert.equal(await last.locator('#queue-items li').count(), 0)
+  assert.equal(new Set(rooms).size, 3)
+})
+
 test('Чат принимает ответы только на сообщения собеседника из текущей истории', () => {
   const now = Date.UTC(2026, 10, 29, 10, 55)
   const room = newRoom('test-room', 'test-host', now)

@@ -30,5 +30,5 @@ export function saveQueue(items: SavedQueuedVideo[]) {
   try {
     if (items.length) localStorage.setItem(queueStorageKey, JSON.stringify(items))
     else localStorage.removeItem(queueStorageKey)
-  } catch { /* Closing a room does not require browser storage. */ }
+  } catch { /* Watching also works when browser storage is unavailable. */ }
 }

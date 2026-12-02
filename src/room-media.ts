@@ -2,6 +2,7 @@ import { MediaError, parseMediaLink } from '../shared/media-links.js'
 import type { MediaSource } from '../shared/playback.js'
 import { UPLOAD_LIMIT_MIB } from '../shared/uploads.js'
 import { saveableQueue, VIDEO_QUEUE_LIMIT, type VideoQueue } from '../shared/video-queue.js'
+import { saveQueue } from './room-preferences.js'
 import type { Role, Suggestion } from './sync.js'
 
 function platform(media: MediaSource) {
@@ -120,7 +121,14 @@ export function bindRoomMedia(
   }
 
   function setQueueOpen(open: boolean) {
-    if (!open) dismissRemoval()
+    if (open && drawer.hidden) {
+      const surface = popover.hidden ? popover : drawer
+      surface.classList.add('queue-opening')
+    } else if (!open) {
+      dismissRemoval()
+      popover.classList.remove('queue-opening')
+      drawer.classList.remove('queue-opening')
+    }
     drawer.hidden = !open
     toggle.setAttribute('aria-expanded', String(open))
     updatePopover()
@@ -267,9 +275,6 @@ export function bindRoomMedia(
     closeQueue() {
       setQueueOpen(false)
     },
-    savedQueue() {
-      return queue.revision < 0 ? null : saveableQueue(queue.items)
-    },
     setMedia(media: MediaSource, terminal: boolean) {
       if (closed !== terminal) {
         closed = terminal
@@ -296,6 +301,8 @@ export function bindRoomMedia(
     setQueue(value: VideoQueue) {
       if (value.revision <= queue.revision) return
       queue = value
+      // An untouched, empty room should not clear the last saved queue.
+      if (host && (value.revision > 0 || value.items.length > 0)) saveQueue(saveableQueue(value.items))
       count.textContent = String(value.items.length)
       count.hidden = !value.items.length
       empty.hidden = Boolean(value.items.length)

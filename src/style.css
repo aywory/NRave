@@ -1099,10 +1099,24 @@ h1, h2, p, figure { margin: 0; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
+.room-menu[data-open='true'] .room-menu-panel, .queue-opening { animation: panel-fade-in 220ms ease-out; }
+@keyframes panel-fade-in {
+  from { opacity: .15; }
+  to { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .room-menu-toggle, .room-action-button, .room-menu-list :is(button, a) { transition: background-color 150ms, border-color 150ms; }
-  .room-menu-panel { transition: grid-template-columns 230ms cubic-bezier(.22, 1, .36, 1), opacity 170ms ease, visibility 0s linear 230ms; }
-  .room-menu[data-open='true'] .room-menu-panel { transition-delay: 0s; }
+  .room-menu[data-open='true'] .room-menu-panel { animation: room-menu-reveal 250ms ease-out; }
+  @keyframes room-menu-reveal {
+    from { clip-path: inset(0 0 0 100%); opacity: .25; }
+    to { clip-path: inset(0); opacity: 1; }
+  }
+  .queue-opening { animation: queue-slide-in 240ms ease-out; }
+  @keyframes queue-slide-in {
+    from { transform: translateY(-9px); opacity: .15; }
+    to { transform: translateY(0); opacity: 1; }
+  }
   :is(.theme-picker, .room-profile):not([hidden]) { animation: theme-picker-enter 150ms ease-out; }
   @keyframes theme-picker-enter {
     from { opacity: 0; transform: translateY(-4px); }

@@ -76,7 +76,7 @@ function showPrivacy() {
     <h1>Конфиденциальность и условия</h1>
     <p>NRAVE создаёт анонимную сессию в cookie, чтобы браузер мог вернуться на своё место в комнате. Cookie действует два дня с последнего входа. Сервер хранит выбранную ссылку, позицию, очередь видео, роли, последнее предложение и до 80 сообщений. Чат доступен участникам комнаты. Смена гостя очищает чат. Когда ведущий закрывает комнату, сервер удаляет её данные. Через 24 часа комната перестаёт открываться, а данные удаляются при очистке истёкших комнат.</p>
     <p>При загрузке видео NRAVE хранит временную копию для участников комнаты. Доступ заканчивается при смене видео, закрытии комнаты или через 24 часа с её создания. Истёкшие файлы удаляются при очистке комнат.</p>
-    <p>Никнейм хранится в вашем браузере и показывается собеседнику в комнате. При закрытии комнаты браузер ведущего сохраняет оставшуюся очередь для следующей комнаты.</p>
+    <p>Никнейм хранится в вашем браузере и показывается собеседнику в комнате. Браузер ведущего сохраняет изменения очереди для следующей комнаты.</p>
     <p>Для «Продолжить просмотр» браузер ведущего сохраняет ссылку или название файла и последнюю позицию. Закладка удаляется вместе с данными сайта.</p>
     <p>При просмотре браузер обращается к выбранному источнику видео. Плееры YouTube, VK Видео и RUTUBE могут использовать собственные cookie, получать данные подключения и показывать рекламу. NRAVE использует YouTube API Services для проверки возможности встраивания и управления плеером.</p>
     <p>При подключении YouTube вы соглашаетесь с условиями сервиса YouTube и политикой конфиденциальности NRAVE. Согласие хранится в вашем браузере и удаляется вместе с данными сайта. ${youtubeTerms}, ${googlePrivacy}.</p>
@@ -485,7 +485,7 @@ function renderRoom(roomId: string, role: Role) {
   transfer?.addEventListener('click', () => {
     if (presence && player.transferControl(otherRole(view.controller), presence.guestEpoch)) dismissRoomMenu()
   })
-  if (host) bindInvite(roomId, dismissRoomMenu, media.savedQueue)
+  if (host) bindInvite(roomId, dismissRoomMenu)
 }
 
 function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void) {
@@ -661,7 +661,7 @@ async function copyInviteWhenReady(link: Promise<string>) {
   await clipboard.writeText(await link)
 }
 
-function bindInvite(roomId: string, dismissRoomMenu: () => void, localQueue: () => SavedQueuedVideo[] | null) {
+function bindInvite(roomId: string, dismissRoomMenu: () => void) {
   const invite = element<HTMLButtonElement>('invite-room')
   const dialog = element('invite-dialog')
   const url = element<HTMLInputElement>('invite-url')
@@ -721,8 +721,6 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void, localQueue: () 
     if (!window.confirm('Закрыть комнату для обоих участников?')) return
     close.disabled = true
     error.hidden = true
-    const knownQueue = localQueue()
-    if (knownQueue) saveQueue(knownQueue)
     try {
       const { queue } = await post<{ queue?: SavedQueuedVideo[] }>(`/api/rooms/${roomId}/close`)
       if (Array.isArray(queue)) saveQueue(queue)
