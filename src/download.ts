@@ -5,7 +5,6 @@ import type { DownloadInfo, DownloadVariant } from './download-media.js'
 
 type ProviderDownload = {
   title: string
-  provider: 'vk' | 'rutube'
   variants: { height: number | null; width?: number | null; href: string }[]
 }
 
@@ -173,7 +172,7 @@ export function showDownload(app: HTMLElement, header: string) {
       const link = document.createElement('a')
       link.href = href
       link.download = ''
-      if (info.provider === 'vk') {
+      if (link.origin !== location.origin) {
         link.target = '_blank'
         link.rel = 'noopener noreferrer'
       }

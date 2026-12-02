@@ -125,23 +125,24 @@ test('Скачивание по страницам VK Видео и RUTUBE от�
 
   const encrypted = 'https://fixture.rtbcdn.ru/protected.m3u8'
   const direct = 'https://fixture.okcdn.ru/sample.mp4'
+  const vkMaster = 'https://fixture.okcdn.ru/master.m3u8'
   const protectedId = 'f'.repeat(32)
   const app = await startServer({ port: 0, async downloadRequest(resource, options) {
     assert.equal(options.redirect, 'error')
     const url = new URL(resource)
-    if (url.hostname === 'vkvideo.ru') {
+    if (url.hostname === 'vkvideo.ru' || url.hostname === 'vk.com') {
       assert.equal(url.pathname, '/al_video.php')
-      assert.equal(options.body.get('video'), '-10_20')
-      return Response.json({ payload: ['0', [{ player: { params: [{
-        md_title: 'Ролик VK', url720: direct, url480: 'https://other.example/sample.mp4',
-      }] } }]] })
+      const video = options.body.get('video')
+      const player = video === '-10_20' ? { url720: direct, url480: 'https://other.example/sample.mp4' }
+        : { hls: vkMaster }
+      return Response.json({ payload: ['0', [{ player: { params: [{ md_title: 'Ролик VK', ...player }] } }]] })
     }
     if (url.hostname === 'rutube.ru') return Response.json({
       title: 'Ролик RUTUBE', video_balancer: { m3u8: url.pathname.includes(protectedId) ? encrypted : master },
     })
     if (url.href === encrypted) return new Response('#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES\n')
-    assert.equal(url.hostname, 'fixture.rtbcdn.ru')
-    const bytes = assets.get(url.href)
+    assert.ok(['fixture.rtbcdn.ru', 'fixture.okcdn.ru'].includes(url.hostname))
+    const bytes = assets.get(new URL(url.pathname, master).href)
     assert.ok(bytes, `Неизвестная часть тестового потока ${url.pathname}`)
     return new Response(bytes, { headers: { 'Content-Type': url.pathname.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t' } })
   } })
@@ -153,12 +154,18 @@ test('Скачивание по страницам VK Видео и RUTUBE от�
   const vk = 'https://m.vkvideo.ru/video-10_20'
   assert.equal((await inspect(vk, 'https://other.example')).status, 403)
   assert.deepEqual(await (await inspect(vk)).json(), { title: 'Ролик VK', provider: 'vk', variants: [{ height: 720, href: direct }] })
+  const vkStream = await (await inspect('https://vkvideo.ru/video-10_30')).json()
+  assert.equal(vkStream.variants[0].height, height)
+  const vkMp4 = await fetch(app.origin + vkStream.variants[0].href)
+  assert.equal(vkMp4.status, 200)
+  assert.equal(vkMp4.headers.get('content-type'), 'video/mp4')
+  assert.ok((await vkMp4.arrayBuffer()).byteLength > 0)
 
   const rutube = await (await inspect(`https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`)).json()
   assert.equal(rutube.title, 'Ролик RUTUBE')
   assert.equal(rutube.variants[0].height, height)
   assert.equal(rutube.variants[0].width, width)
-  assert.match(rutube.variants[0].href, /^\/api\/download\/rutube\//)
+  assert.match(rutube.variants[0].href, /^\/api\/download\/file\//)
   assert.equal((await fetch(app.origin + rutube.variants[0].href.replace(/\/0$/, '/999'))).status, 404)
   const file = await fetch(app.origin + rutube.variants[0].href)
   assert.equal(file.status, 200)

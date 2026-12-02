@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { MediaError } from '../shared/media-links.js'
-import { inspectProviderDownload, muxRutube } from './download-sources.js'
+import { inspectProviderDownload, muxProviderStream } from './download-sources.js'
 import { readJson, sendJson } from './http-json.js'
 
 const INSPECT = '/api/download/inspect'
-const RUTUBE_FILE = /^\/api\/download\/rutube\/([A-Za-z0-9_-]{22})\/(\d{1,3})$/
+const STREAM_FILE = /^\/api\/download\/file\/([A-Za-z0-9_-]{22})\/(\d{1,3})$/
 const DOWNLOAD_LIFETIME = 15 * 60_000
 const MAX_PREPARED = 128
 const MAX_ACTIVE_REQUESTS = 10
@@ -21,7 +21,7 @@ function fileStream(response, title, height, signal) {
     async write(chunk) {
       signal.throwIfAborted()
       size += chunk.byteLength
-      if (size > MAX_STREAM_BYTES) throw new MediaError('Файл RUTUBE оказался больше 4 ГиБ. Выберите меньшее качество.', 413)
+      if (size > MAX_STREAM_BYTES) throw new MediaError('Файл оказался больше 4 ГиБ. Выберите меньшее качество.', 413)
       if (!response.headersSent) response.writeHead(200, {
         'Content-Type': 'video/mp4',
         'Content-Disposition': `attachment; filename="nrave${suffix}.mp4"; filename*=UTF-8''${encoded}`,
@@ -49,7 +49,7 @@ export function createDownloadService(allowOrigin, request = fetch) {
   }
 
   async function handle(requestIn, response, path) {
-    const file = path.match(RUTUBE_FILE)
+    const file = path.match(STREAM_FILE)
     if (path !== INSPECT && !file) return sendJson(response, 404, { error: 'Ссылка для скачивания не найдена.' })
     if (requestIn.method !== (file ? 'GET' : 'POST')) {
       response.setHeader('Allow', file ? 'GET' : 'POST')
@@ -70,12 +70,12 @@ export function createDownloadService(allowOrigin, request = fetch) {
       if (!file) {
         const info = await inspectProviderDownload((await readJson(requestIn))?.url, request, signal)
         signal.throwIfAborted()
-        if (info.provider === 'vk') return sendJson(response, 200, info)
+        if (info.variants.every(({ href }) => href)) return sendJson(response, 200, info)
         const token = remember(info)
         return sendJson(response, 200, {
           provider: info.provider,
           title: info.title,
-          variants: info.variants.map(({ height, width }, index) => ({ height, width, href: `/api/download/rutube/${token}/${index}` })),
+          variants: info.variants.map(({ height, width }, index) => ({ height, width, href: `/api/download/file/${token}/${index}` })),
         })
       }
       const download = prepared.get(file[1])
@@ -85,7 +85,7 @@ export function createDownloadService(allowOrigin, request = fetch) {
       }
       const variant = download.variants[Number(file[2])]
       if (!variant) return sendJson(response, 404, { error: 'Это качество отсутствует в списке.' })
-      await muxRutube(variant, request, fileStream(response, download.title, variant.height, signal), signal)
+      await muxProviderStream(download.provider, variant, request, fileStream(response, download.title, variant.height, signal), signal)
     } catch (error) {
       if (response.destroyed) return
       if (response.headersSent || signal.aborted) response.destroy()
