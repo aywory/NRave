@@ -521,6 +521,86 @@ async function sendChat(page, text, shortcut = false) {
   else await page.getByRole('button', { name: 'Отправить', exact: true }).click()
 }
 
+test('Свайп отвечает в чате, а очередь и ники возвращаются в новой комнате', { timeout: 85_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  const desktop = await firefox.launch()
+  const mobile = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const host = await desktop.newPage()
+  const guest = await mobile.newPage({ ...devices['iPhone 12'] })
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([desktop.close(), mobile.close(), app.close?.()]))
+  await openRoom(host, guest, app.origin, false)
+
+  for (const [page, nickname] of [[host, 'Лунный киноман'], [guest, 'Тихий зритель 🍿']]) {
+    const menu = await openRoomMenuInPlace(page)
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click()
+    const panel = page.locator('#room-profile')
+    const bounds = await panel.boundingBox()
+    assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width)
+    await page.getByRole('textbox', { name: 'Никнейм', exact: true }).fill(nickname)
+    await panel.getByRole('button', { name: 'Сохранить', exact: true }).click()
+    await panel.waitFor({ state: 'hidden' })
+    await menu.click()
+  }
+  const hostHeading = host.getByRole('heading', { name: 'Тихий зритель 🍿', exact: true })
+  const guestHeading = guest.getByRole('heading', { name: 'Лунный киноман', exact: true })
+  await Promise.all([hostHeading.waitFor(), guestHeading.waitFor()])
+
+  const message = 'Кадр в первой сцене тебе понравился?'
+  await sendChat(host, message)
+  const incoming = chatRow(guest, message).locator('.message-bubble')
+  await incoming.waitFor()
+  const touch = await guest.context().newCDPSession(guest)
+  async function swipe(bubble, dx, dy) {
+    const box = await bubble.boundingBox()
+    const x = box.x + Math.min(24, box.width / 2)
+    const y = box.y + Math.min(16, box.height / 2)
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    for (const fraction of [0.45, 1]) await touch.send('Input.dispatchTouchEvent', {
+      type: 'touchMove', touchPoints: [{ x: x + dx * fraction, y: y + dy * fraction }],
+    })
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  await swipe(incoming, 4, -54)
+  assert.ok(await guest.locator('#chat-reply').isHidden())
+  await swipe(incoming, 65, 4)
+  await guest.locator('#chat-reply').waitFor({ state: 'visible' })
+  assert.equal(await guest.locator('#chat-reply-text').textContent(), message)
+  assert.ok(await guest.locator('#chat-input').evaluate((field) => field === document.activeElement))
+  const answer = 'Да, классный кадр'
+  await sendChat(guest, answer, true)
+  await chatRow(host, answer).locator('.message-quote').waitFor()
+  assert.equal(await chatRow(host, answer).locator('.message-quote').textContent(), message)
+  await guest.locator('#chat-reply').waitFor({ state: 'hidden' })
+  await swipe(chatRow(guest, answer).locator('.message-bubble'), -65, 4)
+  assert.ok(await guest.locator('#chat-reply').isHidden())
+  await touch.detach()
+
+  const sources = ['https://nrave-queue.test/first.mp4', 'https://nrave-queue.test/second.webm']
+  for (const [index, url] of sources.entries()) {
+    await host.getByLabel('Ссылка на видео', { exact: true }).fill(`${url}#t=${12 + index}`)
+    await host.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
+    await host.waitForFunction((count) => document.querySelector('#queue-count').textContent === String(count), index + 1)
+  }
+  const oldRoom = host.url()
+  await openRoomMenuInPlace(host)
+  host.once('dialog', (dialog) => dialog.accept())
+  await host.getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
+  await host.getByRole('button', { name: 'Создать комнату', exact: true }).waitFor()
+
+  await openRoom(host, guest, app.origin, false)
+  assert.notEqual(host.url(), oldRoom)
+  await Promise.all([hostHeading.waitFor(), guestHeading.waitFor()])
+  for (const page of [host, guest]) {
+    await page.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+    await page.locator('#queue-items li').nth(1).waitFor()
+    assert.deepEqual(await page.locator('#queue-items strong').allTextContents(), ['first.mp4', 'second.webm'])
+  }
+  const saved = await host.evaluate(() => JSON.parse(localStorage.getItem('nrave-saved-queue')))
+  assert.deepEqual(saved.map(({ url, position }) => ({ url, position })), sources.map((url, index) => ({ url, position: 12 + index })))
+})
+
 test('Чат принимает ответы только на сообщения собеседника из текущей истории', () => {
   const now = Date.UTC(2026, 10, 29, 10, 55)
   const room = newRoom('test-room', 'test-host', now)

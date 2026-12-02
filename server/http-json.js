@@ -6,12 +6,12 @@ export function sendJson(response, status, body) {
   response.end(JSON.stringify(body))
 }
 
-export async function readJson(request) {
+export async function readJson(request, limit = 8192) {
   let size = 0
   const chunks = []
   for await (const chunk of request) {
     size += chunk.length
-    if (size > 8192) return null
+    if (size > limit) return null
     chunks.push(chunk)
   }
   try {

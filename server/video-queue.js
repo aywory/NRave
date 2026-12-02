@@ -1,11 +1,25 @@
 import { positionAt } from '../shared/playback.js'
 import { VIDEO_QUEUE_LIMIT } from '../shared/video-queue.js'
-import { MediaError, selectMedia } from './media.js'
+import { MediaError, selectMedia, selectResumeMedia, videoTitle } from './media.js'
 import { detachRoomFiles } from './room-files.js'
 import { changeSource, playbackSnapshot, prepareStart, stagePlayback, startWaitingFor } from './room-state.js'
 
 export function videoQueueSnapshot(room) {
   return { revision: room.queueRevision ?? 0, items: room.videoQueue ?? [] }
+}
+
+export async function restoreVideoQueue(entries, lookupYoutube) {
+  if (!Array.isArray(entries)) return []
+  const items = await Promise.all(entries.slice(0, VIDEO_QUEUE_LIMIT).map(async (entry) => {
+    try {
+      const selection = await selectResumeMedia({ resume: entry }, lookupYoutube, async () => videoTitle(entry?.title))
+      return { id: crypto.randomUUID(), ...selection }
+    } catch (error) {
+      if (!(error instanceof MediaError)) throw error
+      return null
+    }
+  }))
+  return items.filter(Boolean)
 }
 
 export async function readVideoQueueAction(input, lookupYoutube) {

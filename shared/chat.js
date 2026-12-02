@@ -1,6 +1,7 @@
 export const CHAT_LIMIT = 600
 export const CHAT_HISTORY = 80
 export const CHAT_TYPING_LIFETIME = 4500
+export const NICKNAME_LIMIT = 32
 export const CHAT_REACTIONS = /** @type {const} */ ([
   { id: 'like', emoji: '👍', label: 'Лайк' },
   { id: 'heart', emoji: '❤️', label: 'Сердце' },
@@ -22,4 +23,11 @@ export function chatExcerpt(text) {
   const compact = text.replace(/\s+/gu, ' ').trim()
   const characters = Array.from(compact)
   return characters.length > 140 ? `${characters.slice(0, 139).join('')}…` : compact
+}
+
+/** @param {unknown} value */
+export function normalizeNickname(value) {
+  if (typeof value !== 'string') return ''
+  const compact = value.replace(/\s+/gu, ' ').replace(/[\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f]/gu, '').trim()
+  return Array.from(compact).slice(0, NICKNAME_LIMIT).join('').trimEnd()
 }

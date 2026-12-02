@@ -1,9 +1,10 @@
-import { CHAT_HISTORY, CHAT_LIMIT, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt } from '../shared/chat.js'
+import { CHAT_HISTORY, CHAT_LIMIT, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, normalizeNickname } from '../shared/chat.js'
 import { clampPosition, DEMO_MEDIA, MAX_DURATION, otherRole, positionAt, shouldWaitForIssue } from '../shared/playback.js'
 
 export const ROOM_LIFETIME = 24 * 60 * 60 * 1000
 export const INVITE_LIFETIME = 30 * 60 * 1000
 export const CONTROLLER_GRACE = 10_000
+export const ROOM_CREATION_LIMIT = 64 * 1024
 const START_TIMEOUT = 14_000
 export const COOKIE_NAME = 'nrave_session'
 export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|replace-guest|close|source|suggestion|queue|socket)$/
@@ -37,19 +38,32 @@ function typingTimeLeft(peer, epoch, now) {
 
 export function presence(room, now = Date.now()) {
   const epoch = room.chat.epoch
-  const member = (peer) => ({
-    online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
-    issue: peer?.issue ?? null, issueFor: peer?.issue ? Math.max(0, now - peer.issueSince) : 0,
-    position: peer?.position ?? null,
-  })
+  const member = (role) => {
+    const peer = room.peers[role]
+    return {
+      online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
+      issue: peer?.issue ?? null, issueFor: peer?.issue ? Math.max(0, now - peer.issueSince) : 0,
+      position: peer?.position ?? null, nickname: room.nicknames?.[role] ?? '',
+    }
+  }
   return {
     type: 'presence',
-    host: member(room.peers.host),
-    guest: member(room.peers.guest),
+    host: member('host'),
+    guest: member('guest'),
     guestJoined: Boolean(room.guest),
     guestEpoch: epoch,
     mediaVersion: room.mediaVersion,
   }
+}
+
+export function updateNickname(room, role, value) {
+  if (typeof value !== 'string') return false
+  const nickname = normalizeNickname(value)
+  if (nickname === (room.nicknames?.[role] ?? '')) return false
+  room.nicknames ??= {}
+  if (nickname) room.nicknames[role] = nickname
+  else delete room.nicknames[role]
+  return true
 }
 
 export function playbackSnapshot(room, now) {

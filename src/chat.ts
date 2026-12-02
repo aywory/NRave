@@ -1,9 +1,10 @@
 import { CHAT_HISTORY, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, type ChatEntry, type ChatReaction } from '../shared/chat.js'
-import type { ChatUpdate, Connection, Role } from './sync.js'
+import type { ChatUpdate, Connection, Presence, Role } from './sync.js'
 
 const adjectives = ['Лунный', 'Северный', 'Рыжий', 'Тихий', 'Синий', 'Зимний', 'Солнечный', 'Янтарный', 'Лесной', 'Мятный', 'Серебряный', 'Пушистый']
 const animals = ['Енот', 'Лис', 'Филин', 'Кит', 'Кот', 'Барс', 'Сокол', 'Волк', 'Дельфин', 'Тигр', 'Ёж', 'Кролик']
 const messageClock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const replySwipeDistance = 52
 const composerEmojis = [
   { emoji: '😀', label: 'Улыбка' },
   ...CHAT_REACTIONS,
@@ -92,6 +93,9 @@ export function bindChat(
   let connection: Connection = 'connecting'
   let epoch: number | null = null
   let names = roomNicknames(roomId, 0)
+  let members: Presence | null = null
+  let swipe: { pointer: number; x: number; y: number; row: HTMLElement; trigger: HTMLButtonElement; entry: ChatEntry; dragging: boolean } | null = null
+  let skipTap: HTMLButtonElement | null = null
   let lastSequence = 0
   let followTail = true
   let tailFrame = 0
@@ -163,6 +167,36 @@ export function bindChat(
     reply.hidden = !entry
     replyAuthor.textContent = entry ? 'Ответ' : ''
     replyText.textContent = entry ? chatExcerpt(entry.text) : ''
+  }
+
+  function beginReply(entry: ChatEntry) {
+    if (connection !== 'connected' || entry.role === role || !messages.has(entry.sequence)) return
+    setReply(entry)
+    closeActions()
+    input.focus({ preventScroll: true })
+  }
+
+  function resetSwipe() {
+    if (!swipe) return
+    swipe.row.style.removeProperty('--reply-slide')
+    delete swipe.row.dataset.replySwipe
+    delete swipe.row.dataset.replySwipeLeft
+    swipe = null
+  }
+
+  function refreshNames() {
+    const currentEpoch = Math.max(epoch ?? 0, members?.guestEpoch ?? 0)
+    const fallback = roomNicknames(roomId, currentEpoch)
+    const guestJoined = members?.guestEpoch === currentEpoch && members.guestJoined
+    const next = {
+      host: members?.host.nickname || fallback.host,
+      guest: guestJoined && members?.guest.nickname || fallback.guest,
+    }
+    const label = members && (role === 'guest' || guestJoined) ? next[peerRole] : 'Чат'
+    if (heading.textContent !== label) heading.textContent = label
+    if (names.host === next.host && names.guest === next.guest) return
+    names = next
+    for (const { entry, trigger } of messages.values()) trigger.setAttribute('aria-label', `${names[entry.role]}: ${entry.text}`)
   }
 
   function closeActions() {
@@ -305,6 +339,13 @@ export function bindChat(
       }
     }
     frame.append(body, footer)
+    if (!own) {
+      const swipeIcon = document.createElement('span')
+      swipeIcon.className = 'message-swipe-icon'
+      swipeIcon.textContent = '↩'
+      swipeIcon.setAttribute('aria-hidden', 'true')
+      row.append(swipeIcon)
+    }
     row.append(frame)
     const message = { entry, chips, trigger: body }
     messages.set(entry.sequence, message)
@@ -429,11 +470,57 @@ export function bindChat(
     input.focus({ preventScroll: true })
   })
   replyAction.addEventListener('click', () => {
-    if (!openActions || openActions.entry.role === role) return
-    setReply(openActions.entry)
-    closeActions()
-    input.focus({ preventScroll: true })
+    if (openActions) beginReply(openActions.entry)
   })
+  list.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary) return
+    resetSwipe()
+    skipTap = null
+    if (event.pointerType !== 'touch' || connection !== 'connected' || !(event.target instanceof Element)) return
+    if (event.target.closest('.message-reactions button')) return
+    const bubble = event.target.closest('.message-peer .message-bubble')
+    const trigger = bubble?.querySelector<HTMLButtonElement>('.message-content')
+    const row = bubble?.closest<HTMLElement>('li')
+    const entry = messages.get(Number(row?.dataset.sequence))?.entry
+    if (trigger && row && entry) swipe = { pointer: event.pointerId, x: event.clientX, y: event.clientY, row, trigger, entry, dragging: false }
+  })
+  list.addEventListener('pointermove', (event) => {
+    if (!swipe || event.pointerId !== swipe.pointer) return
+    const offset = event.clientX - swipe.x
+    const horizontal = Math.abs(offset)
+    const vertical = Math.abs(event.clientY - swipe.y)
+    if (!swipe.dragging) {
+      if (Math.max(horizontal, vertical) < 10) return
+      if (horizontal < vertical * 1.35) return resetSwipe()
+      swipe.dragging = true
+      skipTap = swipe.trigger
+      closeActions()
+    }
+    swipe.row.dataset.replySwipe = horizontal >= replySwipeDistance ? 'ready' : 'dragging'
+    swipe.row.toggleAttribute('data-reply-swipe-left', offset < 0)
+    swipe.row.style.setProperty('--reply-slide', `${Math.min(32, horizontal * 0.6) * Math.sign(offset)}px`)
+  })
+  list.addEventListener('pointerup', (event) => {
+    if (!swipe || event.pointerId !== swipe.pointer) return
+    const { x, y, dragging, entry } = swipe
+    resetSwipe()
+    const horizontal = Math.abs(event.clientX - x)
+    if (dragging && horizontal >= replySwipeDistance && horizontal >= Math.abs(event.clientY - y) * 1.35) beginReply(entry)
+  })
+  list.addEventListener('pointercancel', (event) => {
+    if (swipe?.pointer === event.pointerId) resetSwipe()
+  })
+  list.addEventListener('click', (event) => {
+    if (!event.detail || !skipTap || !(event.target instanceof Node) || !skipTap.contains(event.target)) return
+    skipTap = null
+    event.preventDefault()
+    event.stopPropagation()
+  }, true)
+  list.addEventListener('contextmenu', (event) => {
+    if (!swipe?.dragging) return
+    event.preventDefault()
+    event.stopPropagation()
+  }, true)
   document.addEventListener('click', (event) => {
     if (!(event.target instanceof Node)) return
     if (openActions && !openActions.trigger.contains(event.target)
@@ -476,14 +563,15 @@ export function bindChat(
   newest.addEventListener('click', () => scrollToBottom(true))
 
   return {
-    setPeerName(peerEpoch: number | null) {
-      const label = peerEpoch === null ? 'Чат' : roomNicknames(roomId, peerEpoch)[peerRole]
-      if (heading.textContent !== label) heading.textContent = label
+    setParticipants(presence: Presence) {
+      members = presence
+      refreshNames()
     },
     setConnection(state: Connection) {
       if (connection === state) return
       connection = state
       if (state !== 'connected') {
+        resetSwipe()
         closeActions()
         setEmojiOpen(false)
         typingSentAt = null
@@ -519,7 +607,7 @@ export function bindChat(
         const atBottom = reset || followTail || isAtBottom()
         const scrollTop = log.scrollTop
         epoch = update.chat.epoch
-        if (reset) names = roomNicknames(roomId, epoch)
+        if (reset) refreshNames()
         renderTyping()
         const sequence = update.chat.messages.at(-1)?.sequence ?? 0
         const hasNewMessages = sequence > lastSequence
@@ -529,6 +617,7 @@ export function bindChat(
           for (const entry of update.chat.messages) applyReactions(entry.sequence, entry.reactions)
         } else {
           log.setAttribute('aria-busy', 'true')
+          resetSwipe()
           closeActions()
           messages.clear()
           list.replaceChildren(...update.chat.messages.map(bubble))

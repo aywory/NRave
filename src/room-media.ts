@@ -1,7 +1,7 @@
 import { MediaError, parseMediaLink } from '../shared/media-links.js'
 import type { MediaSource } from '../shared/playback.js'
 import { UPLOAD_LIMIT_MIB } from '../shared/uploads.js'
-import { VIDEO_QUEUE_LIMIT, type VideoQueue } from '../shared/video-queue.js'
+import { saveableQueue, VIDEO_QUEUE_LIMIT, type VideoQueue } from '../shared/video-queue.js'
 import type { Role, Suggestion } from './sync.js'
 
 function platform(media: MediaSource) {
@@ -266,6 +266,9 @@ export function bindRoomMedia(
     },
     closeQueue() {
       setQueueOpen(false)
+    },
+    savedQueue() {
+      return queue.revision < 0 ? null : saveableQueue(queue.items)
     },
     setMedia(media: MediaSource, terminal: boolean) {
       if (closed !== terminal) {

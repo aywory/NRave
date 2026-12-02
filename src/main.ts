@@ -1,10 +1,12 @@
 import { otherRole, shouldWaitForIssue } from '../shared/playback.js'
-import { CHAT_LIMIT } from '../shared/chat.js'
+import { CHAT_LIMIT, NICKNAME_LIMIT, normalizeNickname } from '../shared/chat.js'
 import { uploadedVideoTitle } from '../shared/uploads.js'
+import type { SavedQueuedVideo } from '../shared/video-queue.js'
 import { watchAppUpdates } from './app-updates.js'
 import { bindChat } from './chat.js'
 import { showDownload } from './download.js'
 import { bindRoomMedia, mediaToolbarMarkup } from './room-media.js'
+import { nicknameStorageKey, readNickname, readSavedQueue, saveNickname, saveQueue } from './room-preferences.js'
 import { RoomPlayer, type PlayerView, type Presence, type Role } from './sync.js'
 import { readWatchBookmark, trackWatchBookmark, type WatchBookmark } from './watch-bookmark.js'
 import './style.css'
@@ -74,6 +76,7 @@ function showPrivacy() {
     <h1>Конфиденциальность и условия</h1>
     <p>NRAVE создаёт анонимную сессию в cookie, чтобы браузер мог вернуться на своё место в комнате. Cookie действует два дня с последнего входа. Сервер хранит выбранную ссылку, позицию, очередь видео, роли, последнее предложение и до 80 сообщений. Чат доступен участникам комнаты. Смена гостя очищает чат. Когда ведущий закрывает комнату, сервер удаляет её данные. Через 24 часа комната перестаёт открываться, а данные удаляются при очистке истёкших комнат.</p>
     <p>При загрузке видео NRAVE хранит временную копию для участников комнаты. Доступ заканчивается при смене видео, закрытии комнаты или через 24 часа с её создания. Истёкшие файлы удаляются при очистке комнат.</p>
+    <p>Никнейм хранится в вашем браузере и показывается собеседнику в комнате. При закрытии комнаты браузер ведущего сохраняет оставшуюся очередь для следующей комнаты.</p>
     <p>Для «Продолжить просмотр» браузер ведущего сохраняет ссылку или название файла и последнюю позицию. Закладка удаляется вместе с данными сайта.</p>
     <p>При просмотре браузер обращается к выбранному источнику видео. Плееры YouTube, VK Видео и RUTUBE могут использовать собственные cookie, получать данные подключения и показывать рекламу. NRAVE использует YouTube API Services для проверки возможности встраивания и управления плеером.</p>
     <p>При подключении YouTube вы соглашаетесь с условиями сервиса YouTube и политикой конфиденциальности NRAVE. Согласие хранится в вашем браузере и удаляется вместе с данными сайта. ${youtubeTerms}, ${googlePrivacy}.</p>
@@ -161,8 +164,8 @@ function showHome() {
     try {
       await post('/api/session')
       const selection = bookmark?.kind === 'link'
-        ? { resume: { url: bookmark.url, position: bookmark.position } } : undefined
-      const room = await post<{ id: string }>('/api/rooms', selection)
+        ? { resume: { url: bookmark.url, position: bookmark.position } } : {}
+      const room = await post<{ id: string }>('/api/rooms', { ...selection, queue: readSavedQueue() })
       roomId = room.id
       if (file) {
         upload = new AbortController()
@@ -269,10 +272,16 @@ function renderRoom(roomId: string, role: Role) {
                   <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
                   <a href="/privacy" target="_blank" rel="noopener" aria-label="Конфиденциальность" title="Конфиденциальность"><span class="room-menu-icon" aria-hidden="true">ⓘ</span><span class="room-menu-label">Конфиденциальность</span></a>
                   <button id="theme-toggle" type="button" aria-label="Сменить тему" title="Сменить тему" aria-expanded="false" aria-controls="theme-picker"><span class="theme-icon" aria-hidden="true"></span></button>
+                  <button id="profile-toggle" type="button" aria-label="Профиль" title="Профиль" aria-expanded="false" aria-controls="room-profile"><span class="profile-icon" aria-hidden="true"></span></button>
                 </div>
               </div>
             </div>
             ${themePickerMarkup()}
+            <form id="room-profile" class="room-profile" aria-labelledby="nickname-label" hidden>
+              <label for="room-nickname" id="nickname-label">Никнейм</label>
+              <input id="room-nickname" type="text" maxlength="${NICKNAME_LIMIT}" placeholder="Случайный ник" autocomplete="off" enterkeyhint="done" />
+              <div class="profile-footer"><small>Сохраняется в этом браузере</small><button type="submit" class="button primary">Сохранить</button></div>
+            </form>
           </div>
         </div>
       </div>
@@ -457,7 +466,7 @@ function renderRoom(roomId: string, role: Role) {
     presence = members
     presenceAt = performance.now()
     renderPresence(members, role)
-    chat.setPeerName(!host || members.guestJoined ? members.guestEpoch : null)
+    chat.setParticipants(members)
     chat.setPeerTyping(members[peerRole].typingFor ?? 0, members.guestEpoch)
   }, media.setSuggestion, media.setQueue, chat.receive)
   const screen = element('room-screen')
@@ -465,10 +474,10 @@ function renderRoom(roomId: string, role: Role) {
   fitMobileRoom(screen)
   const chatInput = element<HTMLTextAreaElement>('chat-input')
   const roomMenu = element('room-menu')
-  const dismissRoomMenu = bindRoomMenu(roomMenu)
+  const dismissRoomMenu = bindRoomMenu(roomMenu, (nickname) => player.setNickname(nickname))
   watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
     && roomMenu.dataset.open !== 'true' && !media.hasDraft() && !chatInput.value && !screen.querySelector(
-      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled',
+      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled, #close-room:disabled',
     ))
   playerAction.addEventListener('click', () => actionForMessage?.())
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
@@ -476,14 +485,19 @@ function renderRoom(roomId: string, role: Role) {
   transfer?.addEventListener('click', () => {
     if (presence && player.transferControl(otherRole(view.controller), presence.guestEpoch)) dismissRoomMenu()
   })
-  if (host) bindInvite(roomId, dismissRoomMenu)
+  if (host) bindInvite(roomId, dismissRoomMenu, media.savedQueue)
 }
 
-function bindRoomMenu(menu: HTMLElement) {
+function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void) {
   const toggle = element<HTMLButtonElement>('room-menu-toggle')
   const panel = element('room-menu-panel')
   const themeToggle = element<HTMLButtonElement>('theme-toggle')
   const themePicker = element('theme-picker')
+  const profileToggle = element<HTMLButtonElement>('profile-toggle')
+  const profile = element<HTMLFormElement>('room-profile')
+  const nickname = element<HTMLInputElement>('room-nickname')
+  let preferredName = readNickname()
+  setNickname(preferredName)
 
   function setThemePickerOpen(open: boolean) {
     if (!open && themePicker.contains(document.activeElement)) themeToggle.focus({ preventScroll: true })
@@ -492,10 +506,23 @@ function bindRoomMenu(menu: HTMLElement) {
     if (open) themePicker.querySelector<HTMLInputElement>('input:checked')?.focus({ preventScroll: true })
   }
 
+  function setProfileOpen(open: boolean) {
+    if (open) {
+      setThemePickerOpen(false)
+      nickname.value = preferredName
+    } else if (profile.contains(document.activeElement)) profileToggle.focus({ preventScroll: true })
+    profile.hidden = !open
+    profileToggle.setAttribute('aria-expanded', String(open))
+    if (open) nickname.focus({ preventScroll: true })
+  }
+
   function setOpen(open: boolean) {
     if (!open) {
-      if (panel.contains(document.activeElement) || themePicker.contains(document.activeElement)) toggle.focus({ preventScroll: true })
+      if (panel.contains(document.activeElement) || themePicker.contains(document.activeElement) || profile.contains(document.activeElement)) {
+        toggle.focus({ preventScroll: true })
+      }
       setThemePickerOpen(false)
+      setProfileOpen(false)
     }
     panel.inert = !open
     menu.dataset.open = String(open)
@@ -503,7 +530,23 @@ function bindRoomMenu(menu: HTMLElement) {
   }
 
   toggle.addEventListener('click', () => setOpen(menu.dataset.open !== 'true'))
-  themeToggle.addEventListener('click', () => setThemePickerOpen(Boolean(themePicker.hidden)))
+  themeToggle.addEventListener('click', () => {
+    setProfileOpen(false)
+    setThemePickerOpen(Boolean(themePicker.hidden))
+  })
+  profileToggle.addEventListener('click', () => setProfileOpen(Boolean(profile.hidden)))
+  profile.addEventListener('submit', (event) => {
+    event.preventDefault()
+    preferredName = normalizeNickname(nickname.value)
+    saveNickname(preferredName)
+    setNickname(preferredName)
+    setProfileOpen(false)
+  })
+  window.addEventListener('storage', (event) => {
+    if (event.key !== nicknameStorageKey && event.key !== null) return
+    preferredName = readNickname()
+    setNickname(preferredName)
+  })
   themePicker.addEventListener('change', ({ target }) => {
     if (!(target instanceof HTMLInputElement)) return
     const theme = applyTheme(target.value)
@@ -515,6 +558,10 @@ function bindRoomMenu(menu: HTMLElement) {
   menu.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || menu.dataset.open !== 'true') return
     event.preventDefault()
+    if (!profile.hidden) {
+      setProfileOpen(false)
+      return
+    }
     if (!themePicker.hidden) {
       themeToggle.focus({ preventScroll: true })
       setThemePickerOpen(false)
@@ -614,7 +661,7 @@ async function copyInviteWhenReady(link: Promise<string>) {
   await clipboard.writeText(await link)
 }
 
-function bindInvite(roomId: string, dismissRoomMenu: () => void) {
+function bindInvite(roomId: string, dismissRoomMenu: () => void, localQueue: () => SavedQueuedVideo[] | null) {
   const invite = element<HTMLButtonElement>('invite-room')
   const dialog = element('invite-dialog')
   const url = element<HTMLInputElement>('invite-url')
@@ -622,6 +669,7 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
   const status = element('invite-status')
   const error = element('invite-error')
   const replace = element<HTMLButtonElement>('replace-guest')
+  const close = element<HTMLButtonElement>('close-room')
   let statusTimer = 0
   async function showInvite(operation: 'invite' | 'replace-guest') {
     const button = operation === 'invite' ? invite : replace
@@ -668,15 +716,21 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
       feedback.textContent = 'Скопируйте выделенную ссылку'
     }
   })
-  element('close-room').addEventListener('click', async () => {
+  close.addEventListener('click', async () => {
+    if (close.disabled) return
     if (!window.confirm('Закрыть комнату для обоих участников?')) return
+    close.disabled = true
     error.hidden = true
+    const knownQueue = localQueue()
+    if (knownQueue) saveQueue(knownQueue)
     try {
-      await post(`/api/rooms/${roomId}/close`)
+      const { queue } = await post<{ queue?: SavedQueuedVideo[] }>(`/api/rooms/${roomId}/close`)
+      if (Array.isArray(queue)) saveQueue(queue)
       location.assign('/')
     } catch (failure) {
       error.textContent = messageOf(failure)
       error.hidden = false
+      close.disabled = false
     }
   })
 }

@@ -6,7 +6,7 @@ import { mountPlayer, type Player, type PlayerEvent, type Reading } from './play
 export type Role = RoomRole
 export type Connection = 'connecting' | 'connected' | 'resuming' | 'reconnecting' | 'replaced' | 'closed' | 'removed'
 
-type Member = { online: boolean; ready: boolean; typingFor?: number; issue?: PlaybackIssue | null; issueFor?: number; position?: number | null }
+type Member = { online: boolean; ready: boolean; nickname?: string; typingFor?: number; issue?: PlaybackIssue | null; issueFor?: number; position?: number | null }
 export type Presence = { type: 'presence'; host: Member; guest: Member; guestJoined: boolean; guestEpoch: number; mediaVersion?: number }
 export type Suggestion = { url: string; title: string }
 export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
@@ -89,6 +89,7 @@ export class RoomPlayer {
   private lastResumeAt = -Infinity
   private checkingMembership = false
   private chatCursor: ChatCursor | null = null
+  private nickname = ''
   private retries = 0
   private driftStartedAt: number | null = null
   private lastSeekAt = -Infinity
@@ -196,6 +197,12 @@ export class RoomPlayer {
     return this.send({ type: 'chat-typing', epoch: this.chatCursor.epoch, typing })
   }
 
+  setNickname(nickname: string) {
+    if (nickname === this.nickname) return
+    this.nickname = nickname
+    this.send({ type: 'nickname', nickname })
+  }
+
   sendReaction(sequence: number, reaction: ChatReaction | null) {
     if (this.connection !== 'connected' || !this.chatCursor) return false
     return this.send({ type: 'chat-react', epoch: this.chatCursor.epoch, sequence, reaction })
@@ -220,6 +227,7 @@ export class RoomPlayer {
       if (this.socket !== socket) return
       window.clearTimeout(this.handshakeTimer)
       this.lastMessage = performance.now()
+      this.send({ type: 'nickname', nickname: this.nickname })
       this.requestSync()
     })
     socket.addEventListener('message', (event: MessageEvent<string>) => {

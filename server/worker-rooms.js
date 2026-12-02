@@ -1,13 +1,14 @@
 import { MAX_DURATION, otherRole } from '../shared/playback.js'
 import { ROOM_FILES_LIMIT } from '../shared/uploads.js'
+import { saveableQueue } from '../shared/video-queue.js'
 import { MediaError, parseMediaLink, selectMedia, selectResumeMedia, youtubeMetadataLookup } from './media.js'
 import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles, sweepExpiredFiles } from './room-files.js'
-import { advanceVideoQueue, applyVideoQueueAction, readVideoQueueAction, videoQueueSnapshot } from './video-queue.js'
+import { advanceVideoQueue, applyVideoQueueAction, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
-  CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
+  CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_CREATION_LIMIT, ROOM_ROUTE, START_ERROR,
   addChatMessage, canStartPlayback, changeSource, chatUpdatesSince, clearStart, controlsPlayback, emptyChat, newRoom,
   playbackSnapshot, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
-  observeRutubePlayback, updateChatReaction, updateChatTyping, updatePlayerReadiness, waitForPeer,
+  observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, waitForPeer,
 } from './room-state.js'
 
 const POLL_INTERVAL = 240
@@ -35,7 +36,7 @@ async function hash(value) {
   return base64url(new Uint8Array(bytes))
 }
 
-async function readJson(request) {
+async function readJson(request, limit = MAX_MESSAGE) {
   if (!request.body) return null
   const reader = request.body.getReader()
   const decoder = new TextDecoder()
@@ -46,7 +47,7 @@ async function readJson(request) {
       const { done, value } = await reader.read()
       if (done) break
       size += value.byteLength
-      if (size > MAX_MESSAGE) {
+      if (size > limit) {
         await reader.cancel()
         return null
       }
@@ -153,9 +154,10 @@ async function updateRoom(db, id, transform, initial, reserveUpload = 0) {
   throw new Error('Room state changed repeatedly during an update')
 }
 
-async function createRoom(db, bucket, session, context, selection) {
+async function createRoom(db, bucket, session, context, selection, videos) {
   const now = Date.now()
   const room = newRoom(token(12), session, now)
+  room.videoQueue = videos
   if (selection) changeSource(room, selection, now)
   const [expired, write] = await db.batch([
     db.prepare('DELETE FROM rooms WHERE expires_at <= ? RETURNING state').bind(now),
@@ -231,7 +233,10 @@ async function roomAction(request, env, id, operation, session) {
       }
       return { changed: true }
     }
-    if (operation === 'close') return { changed: true, remove: true, files: detachRoomFiles(room) }
+    if (operation === 'close') return {
+      changed: true, remove: true, files: detachRoomFiles(room),
+      response: json(200, { ok: true, queue: saveableQueue(videoQueueSnapshot(room).items) }),
+    }
     if (operation === 'replace-guest') {
       if (!room.guest || input?.epoch !== room.chat.epoch) {
         return { response: json(409, { error: 'Место гостя уже обновилось. Используйте текущее приглашение.' }) }
@@ -239,6 +244,7 @@ async function roomAction(request, env, id, operation, session) {
       setPlaybackController(room, 'host', room.control?.version ?? 0)
       disconnectPeer(room, 'guest', now)
       room.guest = null
+      if (room.nicknames) delete room.nicknames.guest
       room.suggestion = null
       room.chat = emptyChat(room.chat.epoch + 1)
     } else if (room.guest) {
@@ -335,6 +341,7 @@ async function openSocket(db, bucket, id, session) {
         if (Number.isFinite(message.rtt)) peer.rtt = Math.min(1500, Math.max(0, message.rtt))
       }
       if (resume || pull) return { changed: touch }
+      if (message.type === 'nickname') return { changed: updateNickname(room, role, message.nickname) || touch }
       if (message.type === 'chat-typing') {
         const typingChanged = updateChatTyping(room, role, message, time)
         return { changed: touch || typingChanged }
@@ -463,8 +470,11 @@ export async function handleRoomRequest(request, env, url, context) {
   const session = await hash(cookie)
   try {
     if (url.pathname === '/api/rooms') {
-      const selection = await selectResumeMedia(await readJson(request), youtubeMetadataLookup(env.NRAVE_YOUTUBE_API_KEY))
-      return await createRoom(env.DB, env.BUCKET, session, context, selection)
+      const input = await readJson(request, ROOM_CREATION_LIMIT)
+      const lookupYoutube = youtubeMetadataLookup(env.NRAVE_YOUTUBE_API_KEY)
+      const selection = await selectResumeMedia(input, lookupYoutube)
+      const videos = await restoreVideoQueue(input?.queue, lookupYoutube)
+      return await createRoom(env.DB, env.BUCKET, session, context, selection, videos)
     }
     if (fileRoute) {
       const id = fileRoute[1]

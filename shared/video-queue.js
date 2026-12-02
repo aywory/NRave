@@ -2,3 +2,13 @@ export const VIDEO_QUEUE_LIMIT = 20
 
 /** @typedef {{id: string, media: import('./playback.js').MediaSource, position: number}} QueuedVideo */
 /** @typedef {{revision: number, items: QueuedVideo[]}} VideoQueue */
+/** @typedef {{url: string, title: string, position: number}} SavedQueuedVideo */
+
+/** @param {QueuedVideo[]} items @returns {SavedQueuedVideo[]} */
+export function saveableQueue(items) {
+  return items.map(({ media, position }) => ({
+    url: media.provider === 'vk' ? media.embedUrl ?? media.url : media.url,
+    title: media.title,
+    position,
+  }))
+}

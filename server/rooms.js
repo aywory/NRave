@@ -5,16 +5,17 @@ import { pipeline } from 'node:stream/promises'
 import { WebSocket, WebSocketServer } from 'ws'
 import { MAX_DURATION, otherRole } from '../shared/playback.js'
 import { ROOM_FILES_LIMIT } from '../shared/uploads.js'
+import { saveableQueue } from '../shared/video-queue.js'
 import { readJson, sendJson } from './http-json.js'
 import { createLocalFileBucket } from './local-files.js'
 import { MediaError, parseMediaLink, selectMedia, selectResumeMedia } from './media.js'
 import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles } from './room-files.js'
-import { advanceVideoQueue, applyVideoQueueAction, readVideoQueueAction, videoQueueSnapshot } from './video-queue.js'
+import { advanceVideoQueue, applyVideoQueueAction, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
-  CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_ROUTE, START_ERROR,
+  CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_CREATION_LIMIT, ROOM_ROUTE, START_ERROR,
   addChatMessage, canStartPlayback, changeSource, chatSnapshot, chatUpdatesSince, clearStart, controlsPlayback, emptyChat, newRoom,
   playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
-  observeRutubePlayback, updateChatReaction, updateChatTyping, updatePlayerReadiness, waitForPeer,
+  observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, waitForPeer,
 } from './room-state.js'
 
 function playbackTime() {
@@ -172,8 +173,11 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
 
     if (path === '/api/rooms') {
       let selection
+      let videos
       try {
-        selection = await selectResumeMedia(await readJson(request), lookupYoutube)
+        const input = await readJson(request, ROOM_CREATION_LIMIT)
+        selection = await selectResumeMedia(input, lookupYoutube)
+        videos = await restoreVideoQueue(input?.queue, lookupYoutube)
       } catch (error) {
         if (!(error instanceof MediaError)) throw error
         return sendJson(response, error.status, { error: error.message })
@@ -182,6 +186,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
       const id = randomBytes(12).toString('base64url')
       const now = playbackTime()
       const room = newRoom(id, session, now, Date.now())
+      room.videoQueue = videos
       if (selection) changeSource(room, selection, now)
       rooms.set(id, room)
       return sendJson(response, 201, { id })
@@ -286,6 +291,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
       const previous = room.peers.guest
       room.peers.guest = null
       room.guest = null
+      if (room.nicknames) delete room.nicknames.guest
       room.suggestion = null
       room.chat = emptyChat(room.chat.epoch + 1)
       const returnedControl = setPlaybackController(room, 'host', room.control.version)
@@ -304,8 +310,9 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
       return sendJson(response, 200, { token })
     }
     if (operation === 'close') {
+      const queue = saveableQueue(videoQueueSnapshot(room).items)
       await closeRoom(room)
-      return sendJson(response, 200, { ok: true })
+      return sendJson(response, 200, { ok: true, queue })
     }
     return sendJson(response, 404, { error: 'Этот адрес недоступен.' })
   }
@@ -378,6 +385,8 @@ export function createRoomService(isAllowedOrigin, lookupYoutube) {
         send(peer, { type: 'chat-snapshot', chat: chatSnapshot(room) })
       } else if (message.type === 'chat-sync') {
         for (const update of chatUpdatesSince(room, message.chat)) send(peer, update)
+      } else if (message.type === 'nickname') {
+        if (updateNickname(room, role, message.nickname)) broadcast(room, presence(room))
       } else if (message.type === 'chat-typing') {
         if (updateChatTyping(room, role, message, Date.now())) broadcast(room, presence(room))
       } else if (message.type === 'chat-react') {

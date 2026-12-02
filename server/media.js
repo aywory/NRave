@@ -3,7 +3,7 @@ import { MediaError, parseMediaLink } from '../shared/media-links.js'
 
 export { MediaError, parseMediaLink }
 
-function videoTitle(value) {
+export function videoTitle(value) {
   return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 160).trimEnd() : ''
 }
 
@@ -85,13 +85,13 @@ export async function selectMedia(input, lookupYoutube, lookupTitle = publicVide
   return selection
 }
 
-export async function selectResumeMedia(input, lookupYoutube) {
+export async function selectResumeMedia(input, lookupYoutube, lookupTitle = publicVideoTitle) {
   if (!input || !Object.hasOwn(input, 'resume')) return null
   const { url, position } = input.resume ?? {}
   if (!Number.isFinite(position) || position < 0 || position > MAX_DURATION) {
     throw new MediaError('Сохранённая позиция недоступна.')
   }
-  const selection = await selectMedia({ url }, lookupYoutube)
+  const selection = await selectMedia({ url }, lookupYoutube, lookupTitle)
   if (selection.media.provider === 'rutube') {
     const embed = new URL(selection.media.embedUrl)
     embed.searchParams.set('t', String(position))
