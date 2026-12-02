@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises'
 import { WebSocket, WebSocketServer } from 'ws'
 import { MAX_DURATION, otherRole } from '../shared/playback.js'
 import { ROOM_FILES_LIMIT } from '../shared/uploads.js'
+import { readJson, sendJson } from './http-json.js'
 import { createLocalFileBucket } from './local-files.js'
 import { MediaError, parseMediaLink, selectMedia, selectResumeMedia } from './media.js'
 import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles } from './room-files.js'
@@ -20,32 +21,8 @@ function playbackTime() {
   return performance.timeOrigin + performance.now()
 }
 
-function sendJson(response, status, body) {
-  response.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  })
-  response.end(JSON.stringify(body))
-}
-
 function digest(value) {
   return createHash('sha256').update(value).digest('base64url')
-}
-
-async function readJson(request) {
-  let size = 0
-  const chunks = []
-  for await (const chunk of request) {
-    size += chunk.length
-    if (size > 8192) return null
-    chunks.push(chunk)
-  }
-  try {
-    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    return data && typeof data === 'object' ? data : null
-  } catch {
-    return null
-  }
 }
 
 function send(peer, message) {

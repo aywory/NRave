@@ -1007,6 +1007,7 @@ h1, h2, p, figure { margin: 0; }
 .download-results ul { margin: 0; padding: 0; list-style: none; }
 .download-results li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding-block: 6px; }
 .download-results li + li { border-top: 1px solid var(--border); }
+.download-results li a:hover { background: var(--surface-hover); }
 .download-quality { display: grid; gap: 2px; font-size: .9375rem; }
 .download-quality small { color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
 .download-quality small:empty { display: none; }

@@ -100,6 +100,80 @@ test('Названия VK Видео и RUTUBE сохраняются при в�
   assert.equal((await selectMedia({ url: vk }, undefined, unavailable)).media.title, 'VK Видео')
 })
 
+test('Скачивание по страницам VK Видео и RUTUBE отдаёт выбранный MP4', { timeout: 45_000 }, async (t) => {
+  const { BufferSource, BufferTarget, Conversion, HlsOutputFormat, Input, MP4, MpegTsOutputFormat, Output, PathedTarget } = await import('mediabunny')
+  const master = 'https://fixture.rtbcdn.ru/master.m3u8'
+  const assets = new Map()
+  const demo = await readFile(new URL('../public/demo.mp4', import.meta.url))
+  const input = new Input({ formats: [MP4], source: new BufferSource(demo) })
+  let height, width, duration
+  try {
+    const video = await input.getPrimaryVideoTrack()
+    ;[height, width, duration] = await Promise.all([video.getCodedHeight(), video.getCodedWidth(), video.computeDuration()])
+    const output = new Output({
+      format: new HlsOutputFormat({ segmentFormat: new MpegTsOutputFormat() }),
+      target: new PathedTarget('master.m3u8', ({ path }) => new BufferTarget({
+        onFinalize: (bytes) => { assets.set(new URL(path, master).href, bytes) },
+      })),
+    })
+    const hls = await Conversion.init({ input, output, tracks: 'primary' })
+    assert.ok(hls.isValid)
+    await hls.execute()
+  } finally {
+    input.dispose()
+  }
+
+  const encrypted = 'https://fixture.rtbcdn.ru/protected.m3u8'
+  const direct = 'https://fixture.okcdn.ru/sample.mp4'
+  const protectedId = 'f'.repeat(32)
+  const app = await startServer({ port: 0, async downloadRequest(resource, options) {
+    assert.equal(options.redirect, 'error')
+    const url = new URL(resource)
+    if (url.hostname === 'vkvideo.ru') {
+      assert.equal(url.pathname, '/al_video.php')
+      assert.equal(options.body.get('video'), '-10_20')
+      return Response.json({ payload: ['0', [{ player: { params: [{
+        md_title: 'Ролик VK', url720: direct, url480: 'https://other.example/sample.mp4',
+      }] } }]] })
+    }
+    if (url.hostname === 'rutube.ru') return Response.json({
+      title: 'Ролик RUTUBE', video_balancer: { m3u8: url.pathname.includes(protectedId) ? encrypted : master },
+    })
+    if (url.href === encrypted) return new Response('#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES\n')
+    assert.equal(url.hostname, 'fixture.rtbcdn.ru')
+    const bytes = assets.get(url.href)
+    assert.ok(bytes, `Неизвестная часть тестового потока ${url.pathname}`)
+    return new Response(bytes, { headers: { 'Content-Type': url.pathname.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t' } })
+  } })
+  t.after(app.close)
+  const inspect = (url, origin = app.origin) => fetch(`${app.origin}/api/download/inspect`, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
+  })
+
+  const vk = 'https://m.vkvideo.ru/video-10_20'
+  assert.equal((await inspect(vk, 'https://other.example')).status, 403)
+  assert.deepEqual(await (await inspect(vk)).json(), { title: 'Ролик VK', provider: 'vk', variants: [{ height: 720, href: direct }] })
+
+  const rutube = await (await inspect(`https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`)).json()
+  assert.equal(rutube.title, 'Ролик RUTUBE')
+  assert.equal(rutube.variants[0].height, height)
+  assert.equal(rutube.variants[0].width, width)
+  assert.match(rutube.variants[0].href, /^\/api\/download\/rutube\//)
+  assert.equal((await fetch(app.origin + rutube.variants[0].href.replace(/\/0$/, '/999'))).status, 404)
+  const file = await fetch(app.origin + rutube.variants[0].href)
+  assert.equal(file.status, 200)
+  assert.match(file.headers.get('content-disposition'), /attachment;.*\.mp4/)
+  const result = new Input({ formats: [MP4], source: new BufferSource(await file.arrayBuffer()) })
+  try {
+    const video = await result.getPrimaryVideoTrack()
+    assert.equal(await video.getCodedHeight(), height)
+    assert.ok(Math.abs(await video.computeDuration() - duration) < 0.25)
+  } finally {
+    result.dispose()
+  }
+  assert.equal((await inspect(`https://rutube.ru/video/${protectedId}/`)).status, 422)
+})
+
 async function trackMedia(page) {
   await page.addInitScript(() => {
     window.mediaEvents = []

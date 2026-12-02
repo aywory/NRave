@@ -3,6 +3,14 @@ import { uploadedVideoTitle } from '../shared/uploads.js'
 import { watchAppUpdates } from './app-updates.js'
 import type { DownloadInfo, DownloadVariant } from './download-media.js'
 
+type ProviderDownload = {
+  title: string
+  provider: 'vk' | 'rutube'
+  variants: { height: number | null; width?: number | null; href: string }[]
+}
+
+class ProviderDownloadError extends Error {}
+
 function videoUrl(text: string) {
   try {
     const url = new URL(text.trim())
@@ -18,7 +26,7 @@ function videoUrl(text: string) {
 function embeddedProvider(url: URL) {
   try {
     const { media } = parseMediaLink(url.href)
-    return media.provider === 'file' ? null : media.title
+    return media.provider === 'file' ? null : media.provider
   } catch {
     return null
   }
@@ -31,11 +39,24 @@ function videoName(url: URL) {
   return uploadedVideoTitle(decoded.replace(/\.(mp4|webm)$/i, '').replace(/[<>:"|?*]/g, ' '))
 }
 
+function qualityRow(label: string, dimensions: string, container: string, control: HTMLElement) {
+  const item = document.createElement('li')
+  item.innerHTML = '<span class="download-quality"><strong></strong><small></small></span><span class="download-format"></span>'
+  item.querySelector('strong')!.textContent = label
+  item.querySelector('small')!.textContent = dimensions
+  item.querySelector('.download-format')!.textContent = container.toUpperCase()
+  control.className = 'button secondary'
+  control.textContent = 'Скачать'
+  control.setAttribute('aria-label', `Скачать ${label === 'Оригинал' ? 'оригинал' : label}`)
+  item.append(control)
+  return item
+}
+
 export function showDownload(app: HTMLElement, header: string) {
   document.title = 'Скачать видео — NRAVE'
   app.innerHTML = `${header}<main class="shell download-page">
     <h1>Скачать видео</h1>
-    <p class="download-hint" id="download-hint">Вставьте прямую ссылку на MP4 или WebM, чтобы выбрать разрешение.</p>
+    <p class="download-hint" id="download-hint">Вставьте ссылку на VK Видео, RUTUBE, MP4 или WebM, чтобы выбрать разрешение.</p>
     <div class="download-card">
       <form id="download-form" novalidate>
         <label class="sr-only" for="download-url">Ссылка на видео</label>
@@ -66,6 +87,7 @@ export function showDownload(app: HTMLElement, header: string) {
   const progress = app.querySelector<HTMLProgressElement>('#download-progress')!
   const notice = app.querySelector<HTMLElement>('#download-notice')!
   const results = app.querySelector<HTMLElement>('#download-results')!
+  const title = app.querySelector<HTMLElement>('#download-title')!
   const qualities = app.querySelector<HTMLUListElement>('#download-qualities')!
   const openFile = app.querySelector<HTMLAnchorElement>('#download-original-source')!
   const save = app.querySelector<HTMLAnchorElement>('#save-video')!
@@ -116,7 +138,7 @@ export function showDownload(app: HTMLElement, header: string) {
       const reason = controller.signal.reason
       if (reason?.name === 'TimeoutError') report('Источник отвечает слишком долго. Попробуйте ещё раз.', true)
       else if (controller.signal.aborted) report('Действие отменено.')
-      else if (tools && error instanceof tools.VideoDownloadError) report(error.message, true)
+      else if (error instanceof ProviderDownloadError || (tools && error instanceof tools.VideoDownloadError)) report(error.message, true)
       else report('Браузеру не удалось получить видео по этой ссылке.', true)
     } finally {
       window.clearTimeout(timer)
@@ -131,19 +153,45 @@ export function showDownload(app: HTMLElement, header: string) {
     openFile.hidden = false
   }
 
+  function showResults(name: string, rows: HTMLLIElement[]) {
+    title.textContent = name
+    qualities.replaceChildren(...rows)
+    results.hidden = false
+  }
+
+  async function findProviderVideo(url: URL, signal: AbortSignal) {
+    const response = await fetch('/api/download/inspect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: url.href }),
+      signal,
+    })
+    const info = await response.json() as ProviderDownload & { error?: string }
+    if (!response.ok) throw new ProviderDownloadError(info.error || 'Источник не предоставил видео для скачивания.')
+    signal.throwIfAborted()
+    const rows = info.variants.map(({ height, width, href }) => {
+      const link = document.createElement('a')
+      link.href = href
+      link.download = ''
+      if (info.provider === 'vk') {
+        link.target = '_blank'
+        link.rel = 'noopener noreferrer'
+      }
+      return qualityRow(height ? `${height}p` : 'Оригинал', width && height ? `${width} × ${height}` : '', 'mp4', link)
+    })
+    showResults(info.title, rows)
+  }
+
   function showQualities(url: URL, info: DownloadInfo) {
     const media = tools!
     const name = videoName(url)
-    app.querySelector<HTMLElement>('#download-title')!.textContent = name
     const rows = [undefined, ...info.variants].map((variant: DownloadVariant | undefined) => {
       const container = variant?.container ?? info.container
       const label = variant ? `${variant.height}p` : 'Оригинал'
       const dimensions = variant ? '' : `${info.width} × ${info.height}`
-      const item = document.createElement('li')
-      item.innerHTML = `<span class="download-quality"><strong>${label}</strong><small>${dimensions}</small></span>
-        <span class="download-format">${container.toUpperCase()}</span>
-        <button class="button secondary" type="button" aria-label="Скачать ${variant ? label : 'оригинал'}">Скачать</button>`
-      item.querySelector('button')!.addEventListener('click', () => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.addEventListener('click', () => {
         clearSavedFile()
         openFile.hidden = true
         void run(variant ? `Готовим видео в ${label}…` : 'Получаем оригинал…', async (signal) => {
@@ -163,10 +211,9 @@ export function showDownload(app: HTMLElement, header: string) {
           save.click()
         })
       })
-      return item
+      return qualityRow(label, dimensions, container, button)
     })
-    qualities.replaceChildren(...rows)
-    results.hidden = false
+    showResults(name, rows)
     if (!info.variants.length && info.height > 240) report('Для этого файла в браузере доступно исходное разрешение.')
   }
 
@@ -182,8 +229,12 @@ export function showDownload(app: HTMLElement, header: string) {
       return
     }
     const provider = embeddedProvider(url)
-    if (provider) {
-      report(`Эта ссылка открывает плеер ${provider}. Для скачивания нужна прямая ссылка на файл MP4 или WebM.`, true)
+    if (provider === 'youtube') {
+      report('Сейчас скачивание доступно для VK Видео, RUTUBE и прямых ссылок MP4 или WebM.', true)
+      return
+    }
+    if (provider === 'vk' || provider === 'rutube') {
+      void run('Ищем доступные качества…', (signal) => findProviderVideo(url, signal), true)
       return
     }
     void run('Проверяем видео…', async (signal) => {

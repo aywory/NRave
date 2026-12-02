@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createRoomService } from './rooms.js'
 import { youtubeMetadataLookup } from './media.js'
 import { byteRange } from './byte-range.js'
+import { createDownloadService } from './downloads.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const roomPage = /^\/r\/[A-Za-z0-9_-]{16}\/?$/
@@ -60,7 +61,7 @@ function sendFile(request, response, path, bytes) {
 
 export async function startServer({
   host = '127.0.0.1', port = 4173, dev = false, publicOrigin,
-  youtubeApiKey = process.env.NRAVE_YOUTUBE_API_KEY, youtubeRequest,
+  youtubeApiKey = process.env.NRAVE_YOUTUBE_API_KEY, youtubeRequest, downloadRequest,
 } = {}) {
   const assetRoot = join(root, dev ? 'public' : 'dist')
   const [webm, mp4, poster, index] = await Promise.all([
@@ -73,12 +74,14 @@ export async function startServer({
   let vite
   const allowedOrigins = new Set()
   const rooms = createRoomService((value) => allowedOrigins.has(value), youtubeMetadataLookup(youtubeApiKey, youtubeRequest))
+  const downloads = createDownloadService((value) => allowedOrigins.has(value), downloadRequest)
 
   async function respond(request, response) {
     const path = new URL(request.url, 'http://localhost').pathname
     response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('X-Robots-Tag', 'noindex, nofollow')
     response.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+    if (path.startsWith('/api/download/')) return downloads.handle(request, response, path)
     if (path.startsWith('/api/')) return rooms.handleApi(request, response, path)
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       response.writeHead(405, { Allow: 'GET, HEAD' }).end()
@@ -125,6 +128,7 @@ export async function startServer({
   })
 
   async function close() {
+    downloads.close()
     const closeHttp = async () => {
       await vite?.close()
       if (server.listening) await new Promise((done) => server.close(done))
