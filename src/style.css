@@ -655,6 +655,7 @@ h1, h2, p, figure { margin: 0; }
 .media-icon-button { width: 44px; height: 44px; }
 .media-submit:hover:enabled, .media-icon-button:hover:enabled, .media-icon-button[aria-expanded='true'], .queue-item-button:hover:enabled { background: var(--surface-hover); }
 .media-toolbar .platform-toggle { display: flex; justify-content: center; gap: 3px; width: 64px; }
+:is(.platform-toggle, .platform-option) svg { color: var(--muted); }
 .platform-toggle svg { width: 15px; height: 15px; flex: none; }
 .platform-picker {
   position: absolute;

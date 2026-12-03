@@ -4,13 +4,13 @@ import { VIDEO_PICKER_CHANNEL, VIDEO_PICKER_LIFETIME, VIDEO_PLATFORMS } from '..
 type Platform = keyof typeof VIDEO_PLATFORMS
 
 const marks: Record<Platform, string> = {
-  youtube: '<rect x="1" y="4" width="22" height="16" rx="5" fill="#ff0033"/><path d="m10 8.2 6.3 3.8-6.3 3.8Z" fill="#fff"/>',
-  vk: '<rect x="1" y="1" width="22" height="22" rx="6" fill="#f02742"/><path d="M7.2 6.8c0-.8.9-1.3 1.6-.9l10 5.2a1 1 0 0 1 0 1.8l-10 5.2c-.7.4-1.6-.1-1.6-.9V6.8Z" fill="#fff"/><path d="M5.4 8.1v7.8" stroke="#98c9ff" stroke-width="1.8" stroke-linecap="round"/>',
-  rutube: '<rect x="1" y="1" width="22" height="22" rx="6" fill="#100943"/><path d="M7 18V6.5h5a3.1 3.1 0 0 1 0 6.2H7m4 0 4.4 5.3" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><circle cx="18.5" cy="6.5" r="1.55" fill="#ed143b"/>',
+  youtube: '<rect x="2" y="5" width="20" height="14" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m10 8.5 6 3.5-6 3.5Z"/>',
+  vk: '<rect x="2" y="2" width="20" height="20" rx="5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.5 7.2 18 12l-9.5 4.8Z"/><path d="M5.8 8.5v7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+  rutube: '<rect x="2" y="2" width="20" height="20" rx="5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7 17.5v-11h5a3 3 0 0 1 0 6H7m4 0 4.5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6.8" r="1.4"/>',
 }
 
 function mark(platform: Platform) {
-  return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${marks[platform]}</svg>`
+  return `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">${marks[platform]}</svg>`
 }
 
 export function platformPickerMarkup(linkForm: string) {
