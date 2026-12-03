@@ -253,6 +253,16 @@ h1, h2, p, figure { margin: 0; }
 .home-preview .platform-toggle-label { font-size: .6875rem; }
 .home-preview .platform-toggle svg { width: 11px; height: 11px; }
 .home-preview .platform-picker { inset-inline-start: 8px; width: min(400px, 100% - 16px); }
+@media (hover: hover) and (pointer: fine) {
+  @container home-preview (width > 390px) {
+    .home-preview .platform-picker {
+      --picker-scale: .66;
+      zoom: var(--picker-scale);
+      inset-inline-start: calc(8px / var(--picker-scale));
+      inset-block-start: calc(100% + 6px / var(--picker-scale));
+    }
+  }
+}
 .home-preview-tools { display: flex; align-items: center; gap: 4px; }
 .home-preview-tool {
   display: grid;
