@@ -366,7 +366,7 @@ async function copyInvite(host, { blocked = false } = {}) {
 
 async function openRoom(host, guest, origin, waitForVideo = true) {
   await host.goto(origin)
-  await host.getByRole('button', { name: 'Создать комнату' }).click()
+  await host.getByRole('button', { name: 'Новая комната', exact: true }).click()
   const inviteUrl = await copyInvite(host)
   await guest.goto(inviteUrl)
   const timeout = origin.startsWith('https:') ? 20_000 : 10_000
@@ -633,7 +633,7 @@ test('Свайп отвечает в чате, а очередь и ники в�
   await openRoomMenuInPlace(host)
   host.once('dialog', (dialog) => dialog.accept())
   await host.getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
-  await host.getByRole('button', { name: 'Создать комнату', exact: true }).waitFor()
+  await host.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
 
   await openRoom(host, guest, app.origin, false)
   assert.notEqual(host.url(), oldRoom)
@@ -664,7 +664,7 @@ test('Очередь восстанавливается после закрыт�
   async function createRoom() {
     const page = await context.newPage()
     await page.goto(app.origin)
-    await page.getByRole('button', { name: 'Создать комнату', exact: true }).click()
+    await page.getByRole('button', { name: 'Новая комната', exact: true }).click()
     await page.waitForURL(/\/r\/[A-Za-z0-9_-]{16}$/)
     rooms.push(new URL(page.url()).pathname.split('/')[2])
     await page.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected')
@@ -2192,7 +2192,7 @@ test('При блокировке автозапуска гость продол
     }
   })
   await host.goto(app.origin)
-  await host.getByRole('button', { name: 'Создать комнату' }).click()
+  await host.getByRole('button', { name: 'Новая комната', exact: true }).click()
   const link = await copyInvite(host, { blocked: true })
   await host.waitForFunction(() => document.querySelector('#room-video')?.readyState >= HTMLMediaElement.HAVE_METADATA)
   await seekTo(host, 16)
@@ -2402,15 +2402,40 @@ test('Темы комнаты применяются сразу и сохран�
   assert.equal(await theme(host), 'cinema')
   const home = await hostContext.newPage()
   await home.goto(app.origin)
-  await home.getByRole('button', { name: 'Создать комнату' }).waitFor()
+  await home.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
   assert.equal(await theme(home), 'cinema')
   await home.evaluate(() => localStorage.setItem('nrave-theme', 'unknown'))
   await home.reload()
-  await home.getByRole('button', { name: 'Создать комнату' }).waitFor()
+  await home.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
   assert.equal(await theme(home), 'graphite')
 })
 
 if (process.env.NRAVE_MOBILE_TESTS === '1') {
+  test('Мобильная главная показывает плеер, чат и меню превью', async (t) => {
+    const app = await startServer({ port: 0 })
+    t.after(app.close)
+    const browser = await webkit.launch()
+    t.after(() => browser.close())
+    const page = await browser.newPage({ ...devices['iPhone 12'] })
+    await page.goto(app.origin)
+    const preview = page.getByRole('region', { name: 'Превью комнаты NRAVE' })
+    const player = preview.locator('video')
+    const video = await player.boundingBox()
+    assert.ok(video && video.height >= video.width / 2)
+    await player.evaluate(async (element) => {
+      const poster = new Image()
+      poster.src = element.poster
+      await poster.decode()
+    })
+    assert.ok(await preview.getByRole('button', { name: 'Воспроизвести Spring' }).isVisible())
+    await preview.getByText('Погнали 😀', { exact: true }).waitFor()
+    await preview.getByRole('button', { name: 'Видео', exact: true }).tap()
+    assert.ok(await preview.getByRole('button', { name: 'Файл с ПК' }).isVisible())
+    await preview.getByRole('button', { name: 'Очередь видео' }).tap()
+    await preview.getByText('Очередь пуста', { exact: true }).waitFor()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  })
+
   async function setKeyboardViewport(page, height, offsetTop = 0, layoutHeight = height) {
     await page.evaluate(({ height, offsetTop, layoutHeight }) => {
       Object.defineProperties(visualViewport, {
@@ -2570,7 +2595,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
       }
     })
     await mobile.goto(app.origin)
-    await mobile.getByRole('button', { name: 'Создать комнату' }).tap()
+    await mobile.getByRole('button', { name: 'Новая комната', exact: true }).tap()
     await playVideo(mobile)
     await waitForPosition(mobile, 0.1, false)
     assert.match(await mobile.locator(VIDEO).evaluate((video) => video.currentSrc), /\/demo\.mp4$/)

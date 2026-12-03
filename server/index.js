@@ -10,7 +10,7 @@ import { createVideoSearch } from './video-search.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const roomPage = /^\/r\/[A-Za-z0-9_-]{16}\/?$/
-const assetPath = /^\/assets\/[\w.-]+\.(?:js|css)$/
+const assetPath = /^\/assets\/[\w.-]+\.(?:js|css|webp)$/
 const mimeTypes = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',

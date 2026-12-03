@@ -30,24 +30,46 @@ export function platformPickerMarkup(content: string) {
     </section>`
 }
 
-export function bindPlatformPicker(toolbar: HTMLElement, selectVideo: (url: string) => Promise<boolean>, onClose: () => void) {
+export function bindPlatformPanel(toolbar: HTMLElement, onClose: () => void) {
   const toggle = toolbar.querySelector<HTMLButtonElement>('#choose-video')!
   const panel = toolbar.querySelector<HTMLElement>('#platform-picker')!
-  const status = panel.querySelector<HTMLElement>('#platform-status')!
-  const install = panel.querySelector<HTMLElement>('#platform-install')!
-  const platforms = [...panel.querySelectorAll<HTMLButtonElement>('[data-platform]')]
-  let disabled = false
-  let timer = 0
-  let selection: { id: string; platform: Platform; opened: boolean } | null = null
 
   function setOpen(open: boolean) {
     if (open === !panel.hidden) return
     if (!open && panel.contains(document.activeElement)) toggle.focus({ preventScroll: true })
     panel.hidden = !open
     toggle.setAttribute('aria-expanded', String(open))
-    if (open) platforms.find((button) => !button.disabled)?.focus({ preventScroll: true })
+    if (open) panel.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true })
     else onClose()
   }
+
+  toggle.addEventListener('click', () => setOpen(Boolean(panel.hidden)))
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || panel.hidden) return
+    event.preventDefault()
+    setOpen(false)
+    toggle.focus({ preventScroll: true })
+  })
+  document.addEventListener('click', (event) => {
+    if (event.target instanceof Node && !toggle.contains(event.target) && !panel.contains(event.target)) setOpen(false)
+  })
+
+  return {
+    get isOpen() { return !panel.hidden },
+    open() { setOpen(true) },
+    close() { setOpen(false) },
+  }
+}
+
+export function bindPlatformPicker(toolbar: HTMLElement, selectVideo: (url: string) => Promise<boolean>, onClose: () => void) {
+  const toggle = toolbar.querySelector<HTMLButtonElement>('#choose-video')!
+  const status = toolbar.querySelector<HTMLElement>('#platform-status')!
+  const install = toolbar.querySelector<HTMLElement>('#platform-install')!
+  const platforms = [...toolbar.querySelectorAll<HTMLButtonElement>('[data-platform]')]
+  const panel = bindPlatformPanel(toolbar, onClose)
+  let disabled = false
+  let timer = 0
+  let selection: { id: string; platform: Platform; opened: boolean } | null = null
 
   function showStatus(text = '', offerInstall = false) {
     status.textContent = text
@@ -96,7 +118,7 @@ export function bindPlatformPicker(toolbar: HTMLElement, selectVideo: (url: stri
         clearSelection()
         showStatus()
         if (received) {
-          setOpen(false)
+          panel.close()
           added = await selectVideo(message.url)
         }
       }
@@ -117,7 +139,7 @@ export function bindPlatformPicker(toolbar: HTMLElement, selectVideo: (url: stri
       selection.opened = true
       showStatus(`Выбери ролик в открытой вкладке ${VIDEO_PLATFORMS[selection.platform].name}.`)
       updateControls()
-      setOpen(false)
+      panel.close()
       timer = window.setTimeout(() => {
         clearSelection()
         showStatus('Время выбора истекло. Открой площадку ещё раз.')
@@ -125,27 +147,16 @@ export function bindPlatformPicker(toolbar: HTMLElement, selectVideo: (url: stri
     }
   })
 
-  toggle.addEventListener('click', () => setOpen(Boolean(panel.hidden)))
-  document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || event.defaultPrevented || panel.hidden) return
-    event.preventDefault()
-    setOpen(false)
-    toggle.focus({ preventScroll: true })
-  })
-  document.addEventListener('click', (event) => {
-    if (event.target instanceof Node && !toggle.contains(event.target) && !panel.contains(event.target)) setOpen(false)
-  })
-
   return {
-    get active() { return Boolean(selection) || !panel.hidden },
-    get isOpen() { return !panel.hidden },
-    open() { setOpen(true) },
-    close() { setOpen(false) },
+    get active() { return Boolean(selection) || panel.isOpen },
+    get isOpen() { return panel.isOpen },
+    open: panel.open,
+    close: panel.close,
     setDisabled(value: boolean, terminal: boolean) {
       disabled = value
       if (terminal) {
         clearSelection()
-        setOpen(false)
+        panel.close()
         return
       }
       updateControls()

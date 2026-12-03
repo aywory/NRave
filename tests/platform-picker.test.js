@@ -59,7 +59,7 @@ test('Выбор на площадке открывает первый роли�
     ?? await desktop.waitForEvent('serviceworker', { predicate: isExtension, timeout: 12_000 })
 
   await host.goto(app.origin)
-  await host.getByRole('button', { name: 'Создать комнату', exact: true }).click()
+  await host.getByRole('button', { name: 'Новая комната', exact: true }).click()
   await host.waitForURL(/\/r\/[A-Za-z0-9_-]{16}$/)
   const roomUrl = host.url()
   const roomId = new URL(roomUrl).pathname.split('/').at(-1)

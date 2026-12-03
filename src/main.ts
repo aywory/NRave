@@ -5,6 +5,7 @@ import type { SavedQueuedVideo } from '../shared/video-queue.js'
 import { watchAppUpdates } from './app-updates.js'
 import { bindChat } from './chat.js'
 import { showDownload } from './download.js'
+import { bindHomePreview, homePreviewMarkup } from './home-preview.js'
 import { bindRoomMedia, mediaToolbarMarkup } from './room-media.js'
 import { nicknameStorageKey, readNickname, readSavedQueue, saveNickname, saveQueue } from './room-preferences.js'
 import { RoomPlayer, type PlayerView, type Presence, type Role } from './sync.js'
@@ -90,11 +91,11 @@ function showPrivacy() {
 function showHome() {
   app.innerHTML = `<div class="home-page">
     ${header(true)}
-    <main class="shell home">
-      <div class="home-copy">
-        <h1>Видео и чат. <span>Одна комната.</span></h1>
-        <p>Друг войдёт по твоей ссылке и увидит видео с той же позиции.</p>
-        <button class="button primary create-button" id="create-room" type="button">Создать комнату<span class="home-arrow" aria-hidden="true"></span></button>
+    <main class="shell home" aria-label="Главная NRAVE">
+      <section class="home-actions" aria-label="Просмотр">
+        <button class="button primary create-button" id="create-room" type="button">Новая комната
+          <svg class="home-door" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 21h16M6 21V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v16M7 4l8-2v19l-8 1V4m5 8v.02"/></svg>
+        </button>
         <div class="home-resume" id="home-resume" hidden>
           <button class="home-resume-button" id="resume-room" type="button">
             <span class="home-resume-icon" aria-hidden="true"><span class="play-icon"></span></span>
@@ -109,38 +110,12 @@ function showHome() {
         </div>
         <p class="error-text" id="create-error" role="alert" hidden></p>
         <ul class="home-sources" aria-label="Источники видео"><li>YouTube</li><li>VK Видео</li><li>RUTUBE</li><li>Свой файл</li></ul>
-      </div>
-      <figure class="home-preview" aria-label="Пример комнаты с видео и чатом">
-        <div class="home-preview-frame" aria-hidden="true">
-          <div class="home-preview-header">
-            <span class="brand home-preview-brand"><span class="brand-mark"></span>NRAVE</span>
-            <span class="home-preview-address">youtu.be/R6MlUcmOul8</span>
-          </div>
-          <div class="home-preview-layout">
-            <div class="home-preview-stage"><img id="home-preview-image" width="960" height="400" alt="" /></div>
-            <div class="home-preview-chat">
-              <p class="home-preview-peer">Северный Енот</p>
-              <div class="home-preview-messages">
-                <p>Я на месте.<time>21:14</time></p>
-                <p>Включаю!<time>21:14</time></p>
-              </div>
-              <div class="home-preview-compose">Сообщение</div>
-            </div>
-          </div>
-        </div>
-        <figcaption>
-          <span>Пример комнаты</span>
-          <span class="home-preview-credit"><a href="https://mango.blender.org/about/" target="_blank" rel="noopener">Tears of Steel</a> · Blender Foundation · <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a> · кадр обрезан</span>
-        </figcaption>
-      </figure>
+      </section>
+      ${homePreviewMarkup()}
     </main>
   </div>`
 
-  const image = element<HTMLImageElement>('home-preview-image')
-  void import('./assets/home-room-preview.jpg?inline').then(({ default: source }) => {
-    image.src = source
-  }).catch(() => { /* The landing page works if the preview image fails to load. */ })
-
+  const previewIdle = bindHomePreview(element('home-preview'))
   const create = element<HTMLButtonElement>('create-room')
   const resume = element<HTMLButtonElement>('resume-room')
   const resumeFile = element<HTMLInputElement>('resume-file')
@@ -149,7 +124,7 @@ function showHome() {
   const uploadProgress = element<HTMLProgressElement>('resume-upload-progress')
   const uploadPanel = element('resume-upload')
   let upload: AbortController | undefined
-  watchAppUpdates(() => !create.disabled)
+  watchAppUpdates(() => !create.disabled && previewIdle())
   if (saved) {
     element('resume-title').textContent = saved.title
     element('resume-time').textContent = formatTime(saved.position)
