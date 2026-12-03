@@ -38,22 +38,23 @@ function queueChanged(room) {
   room.queueRevision = (room.queueRevision ?? 0) + 1
 }
 
-function openVideo(room, selection, now, lead, autoplay) {
+function openVideo(room, selection, now, autoplay) {
   const files = detachRoomFiles(room)
   changeSource(room, selection, now)
-  if (autoplay && room.media.provider === 'rutube') {
-    stagePlayback(room, 'play', undefined, undefined, now, lead)
-  } else if (autoplay) {
+  if (autoplay) {
     prepareStart(room, room.active.position, room.active.revision, now)
     if (!room.peers.guest) startWaitingFor(room, 'guest', false)
   }
   return { changed: true, sourceChanged: true, files }
 }
 
-function playQueuedVideo(room, index, now, lead) {
+function playQueuedVideo(room, index, now, directRutubeLead) {
   const [item] = room.videoQueue.splice(index, 1)
   queueChanged(room)
-  return openVideo(room, item, now, lead, true)
+  const direct = directRutubeLead !== undefined && item.media.provider === 'rutube'
+  const result = openVideo(room, item, now, !direct)
+  if (direct) stagePlayback(room, 'play', undefined, undefined, now, directRutubeLead)
+  return result
 }
 
 function platformPlacement(room, now) {
@@ -77,7 +78,7 @@ export function applyVideoQueueAction(room, command, now, lead) {
       queueChanged(room)
     } else {
       room.sourceRequest += 1
-      result = openVideo(room, command.item, now, lead, placement === 'started')
+      result = openVideo(room, command.item, now, placement === 'started')
     }
     const suggestionChanged = room.suggestion?.url === command.url
     if (suggestionChanged) room.suggestion = null
@@ -94,14 +95,14 @@ export function applyVideoQueueAction(room, command, now, lead) {
   return playQueuedVideo(room, index, now, lead)
 }
 
-export function advanceVideoQueue(room, observedRevision, now, lead) {
+export function advanceVideoQueue(room, observedRevision, now) {
   if (room.start || room.upload) return
   playbackSnapshot(room, now)
   const { duration } = room.media
   const state = room.active
   if (room.pending.length || state.revision !== observedRevision || !state.playing || duration === null
     || positionAt(state, now, duration) < duration - 1.25) return
-  if (room.videoQueue?.length) return playQueuedVideo(room, 0, now, lead)
+  if (room.videoQueue?.length) return playQueuedVideo(room, 0, now)
   if (room.endedRevision === observedRevision) return
   room.endedRevision = observedRevision
   return { changed: true }

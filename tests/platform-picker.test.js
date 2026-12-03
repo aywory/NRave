@@ -141,23 +141,47 @@ test('Выбор на площадке открывает первый роли�
       contentType: 'text/html; charset=utf-8',
       body: `<!doctype html><body data-playing="false"><script>
         const origin = ${JSON.stringify(app.origin)}
-        const videoId = ${JSON.stringify(rutubeId)}
+        let videoId = ${JSON.stringify(rutubeId)}
+        const duration = 6
         const send = (type, data) => parent.postMessage(JSON.stringify({ type, data }), origin)
         let position = 0, lastPlayed = 0
         let started = false
+        let playCount = 0
+        document.body.dataset.videoId = videoId
         function clock() { return position + (lastPlayed ? (performance.now() - lastPlayed) / 1000 : 0) }
-        function time() { send('player:currentTime', { time: clock(), duration: 120, videoId }) }
+        function time() {
+          const time = Math.min(duration, clock())
+          document.body.dataset.position = String(time)
+          send('player:currentTime', { time, duration, videoId })
+          if (lastPlayed && time === duration) {
+            position = time
+            lastPlayed = 0
+            document.body.dataset.playing = 'false'
+            send('player:playComplete', { videoId })
+          }
+        }
         function play() {
           started = true
           lastPlayed = performance.now()
           document.body.dataset.playing = 'true'
+          document.body.dataset.playCount = String(++playCount)
           send('player:changeState', { state: 'playing' })
         }
         addEventListener('message', (event) => {
           if (event.source !== parent || event.origin !== origin) return
           const { type, data } = JSON.parse(event.data)
           if (type === 'player:play' && started && !lastPlayed) play()
-          else if (type === 'player:pause' && lastPlayed) {
+          else if (type === 'player:changeVideo') {
+            videoId = data.id
+            position = 0
+            lastPlayed = 0
+            playCount = 0
+            document.body.dataset.videoId = videoId
+            document.body.dataset.playing = 'false'
+            send('player:playOptionsLoaded', { videoId, duration })
+            send('player:canPlay', { videoId })
+            time()
+          } else if (type === 'player:pause' && lastPlayed) {
             position = clock()
             lastPlayed = 0
             document.body.dataset.playing = 'false'
@@ -214,7 +238,21 @@ test('Выбор на площадке открывает первый роли�
   await Promise.all([host, guest].map((page) => page.waitForFunction(() => document.querySelector('#room-video')?.ended)))
   await chooseOnPlatform('rutube', 'started')
   await waitForProvider('rutube')
-  await Promise.all([host, guest].map((page) => page.frameLocator('#player-stage iframe')
-    .locator('body[data-playing=true]').waitFor({ state: 'attached', timeout: 8000 })))
+  const nextRutubeId = '9f304dd5eed9f5cf5793da2a6549d267'
+  const next = await host.request.post(`${endpoint}/queue`, { headers: { Origin: app.origin },
+    data: { action: 'add', url: `https://rutube.ru/video/${nextRutubeId}/` } })
+  assert.ok(next.ok(), await next.text())
+  const frames = await Promise.all([host, guest].map(async (page) => (await page.locator('#player-stage iframe').elementHandle()).contentFrame()))
+  const waitForSharedPlayback = (frame, id) => frame.waitForFunction((expected) => {
+    const { videoId, playing, playCount } = document.body.dataset
+    return videoId === expected && playing === 'true' && Number(playCount) >= 2
+  }, id, { timeout: 12_000 }).catch(async (cause) => {
+    const state = await frame.evaluate(() => ({ ...document.body.dataset })).catch(() => null)
+    const notice = await frame.page().locator('#player-message-text').textContent()
+    throw new Error(`Плеер RUTUBE ${frame.page() === host ? 'ведущего' : 'гостя'} ${JSON.stringify({ state, notice })}`, { cause })
+  })
+  await Promise.all(frames.map((frame) => waitForSharedPlayback(frame, rutubeId)))
   t.diagnostic('После окончания тестового видео RUTUBE автоматически запустился у ведущего и гостя.')
+  await Promise.all(frames.map((frame) => waitForSharedPlayback(frame, nextRutubeId)))
+  t.diagnostic('Следующий ролик RUTUBE запустился у обоих внутри прежнего плеера.')
 })

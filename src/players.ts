@@ -34,6 +34,7 @@ export type Player = {
   seek: (position: number, playing: boolean) => void
   setMuted: (muted: boolean) => void
   setRate?: (rate: number) => void
+  replaceVideo?: (media: MediaSource, report: Report) => Player | null
   destroy: () => void
 }
 
@@ -502,7 +503,10 @@ function vkPlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report
   }
 }
 
-function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report, startPosition: number | undefined, autoplay: boolean): Player {
+type RutubeFrame = { iframe: HTMLIFrameElement; previousId?: string }
+
+function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report, startPosition: number | undefined,
+  autoplay: boolean, reuse?: RutubeFrame): Player {
   const url = new URL(media.embedUrl!)
   url.searchParams.set('autoplay', String(autoplay))
   if (autoplay) url.searchParams.set('autostartmute', String(muted))
@@ -510,7 +514,9 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     if (startPosition >= 1) url.searchParams.set('t', String(Math.floor(startPosition)))
     else url.searchParams.delete('t')
   }
-  const frame = iframeFor(media, url)
+  let frame = reuse?.iframe ?? iframeFor(media, url)
+  let switchingVideo = Boolean(reuse)
+  let switchTimeout = 0
   const listeners = new AbortController()
   let ready = false
   let error: string | null = null
@@ -800,7 +806,14 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     const { type, data } = message as { type?: string; data?: Record<string, unknown> }
     const identifiesContent = type === 'player:init' || type === 'player:ready' || type === 'player:playOptionsLoaded'
       || ((type === 'player:currentTime' || type === 'player:canPlay') && !advert)
+    if (switchingVideo) {
+      if (!identifiesContent || data?.videoId !== media.id) return
+      switchingVideo = false
+      window.clearTimeout(switchTimeout)
+      markReady()
+    }
     if (identifiesContent && typeof data?.videoId === 'string' && data.videoId !== media.id) {
+      if (reuse && !contentStarted && data.videoId === reuse.previousId) return
       fail('В плеере RUTUBE открыт другой ролик. Вернитесь к видео комнаты.')
       return
     }
@@ -877,6 +890,8 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         if (!ready) markReady()
         contentReady = true
         buffering = false
+        // A Play sent before the decoder was ready may have gone unanswered.
+        if (first && autoplay && playback === 'paused') playRequestedAt = null
         if (advert === 'finished') {
           finishAdvert()
           report('resync')
@@ -922,7 +937,25 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     report()
   }, 18_000)
   window.addEventListener('message', onMessage, { signal: listeners.signal })
-  stage.replaceChildren(frame)
+  if (reuse) {
+    frame.title = media.title
+    send('player:mute')
+    send('player:changeVideo', { id: media.id })
+    switchTimeout = window.setTimeout(() => {
+      // A player that did not confirm the new video falls back to a fresh embed.
+      switchingVideo = false
+      frame = iframeFor(media, url)
+      stage.replaceChildren(frame)
+    }, 4000)
+  } else stage.replaceChildren(frame)
+
+  function release() {
+    window.clearTimeout(timeout)
+    window.clearTimeout(switchTimeout)
+    window.clearTimeout(advertTimeout)
+    clearSeek()
+    listeners.abort()
+  }
 
   return {
     read() {
@@ -969,11 +1002,15 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       desiredMute = value
       if (ready) send(value ? 'player:mute' : 'player:unMute')
     },
+    replaceVideo(next, nextReport) {
+      if (!contentStarted || error || !next.embedUrl || next.provider !== 'rutube' || next.id === media.id) return null
+      const nextUrl = new URL(next.embedUrl)
+      if (nextUrl.origin !== url.origin || url.searchParams.has('p') || nextUrl.searchParams.has('p')) return null
+      release()
+      return rutubePlayer(stage, next, true, nextReport, 0, true, { iframe: frame, previousId: media.id })
+    },
     destroy() {
-      window.clearTimeout(timeout)
-      window.clearTimeout(advertTimeout)
-      clearSeek()
-      listeners.abort()
+      release()
       frame.remove()
     },
   }

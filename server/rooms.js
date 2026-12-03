@@ -416,7 +416,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, searchVideos) 
       } else if (message.mediaVersion !== room.mediaVersion) {
         send(peer, playbackSnapshot(room))
       } else if (message.type === 'ended' && controlsPlayback(room, role, message.controlVersion)) {
-        const result = advanceVideoQueue(room, message.observedRevision, playbackTime(), playbackLead(room))
+        const result = advanceVideoQueue(room, message.observedRevision, playbackTime())
         if (result) {
           publishQueueChange(room, result)
           void discardRoomFiles(bucket, result.files)

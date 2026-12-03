@@ -490,7 +490,7 @@ export class RoomPlayer {
 
   private openPlayer({ recoveringPlayback = false, autoplay = false } = {}) {
     const epoch = ++this.playerEpoch
-    this.player?.destroy()
+    const previousPlayer = this.player
     this.player = null
     this.appliedRevision = -1
     this.nativeRequest = null
@@ -506,20 +506,28 @@ export class RoomPlayer {
     this.lastPlayAttempt = -Infinity
     this.ignorePlayerEventsUntil = performance.now() + 900
     this.stage.dataset.provider = this.media.provider
+    const preparingRutube = this.media.provider === 'rutube' && Boolean(this.timeline?.start)
+    const now = this.serverTime()
+    const current = this.timeline?.pending.filter((state) => state.effectiveAt <= now).at(-1) ?? this.timeline?.active
+    const startPosition = this.media.provider === 'rutube' && current ? positionAt(current, now, this.confirmedDuration) : undefined
+    const report = (event?: PlayerEvent, nativeControl?: boolean) => {
+      if (epoch === this.playerEpoch) this.handlePlayerEvent(event, nativeControl)
+    }
+    if (preparingRutube && startPosition === 0) {
+      this.player = previousPlayer?.replaceVideo?.(this.media, report) ?? null
+      if (this.player) return
+    }
+    previousPlayer?.destroy()
     const placeholder = document.createElement('span')
     placeholder.className = 'player-placeholder'
     placeholder.textContent = this.media.provider === 'youtube' && !this.youtubeConsent ? 'YouTube' : 'Загружаем видео…'
     this.stage.replaceChildren(placeholder)
     if (this.media.provider === 'youtube' && !this.youtubeConsent) return
-    const now = this.serverTime()
-    const current = this.timeline?.pending.filter((state) => state.effectiveAt <= now).at(-1) ?? this.timeline?.active
-    const startPosition = this.media.provider === 'rutube' && current ? positionAt(current, now, this.confirmedDuration) : undefined
     if (recoveringPlayback && current && startPosition !== undefined) {
       this.rutubeStartup = { revision: current.revision, position: Math.floor(startPosition), startedAt: performance.now() }
     }
-    this.player = mountPlayer(this.stage, this.media, this.media.provider === 'demo' || this.muted, (event, nativeControl) => {
-      if (epoch === this.playerEpoch) this.handlePlayerEvent(event, nativeControl)
-    }, startPosition, autoplay)
+    const muted = preparingRutube || this.media.provider === 'demo' || this.muted
+    this.player = mountPlayer(this.stage, this.media, muted, report, startPosition, autoplay || preparingRutube)
   }
 
   private handlePlayerEvent(event?: PlayerEvent, nativeControl = false) {
@@ -591,8 +599,10 @@ export class RoomPlayer {
       }
       return
     }
-    if (!reading.ready || reading.error || reading.mode === 'ad' || preparation.phase === 'ready') return
+    if (!reading.ready || reading.error || reading.mode === 'ad' || reading.seekPending || preparation.phase === 'ready') return
 
+    const rutube = this.media.provider === 'rutube'
+    const tolerance = rutube ? 0.5 : 0.28
     if (preparation.phase === 'starting') {
       if (reading.mode === 'playing') {
         preparation.phase = 'pausing'
@@ -601,7 +611,8 @@ export class RoomPlayer {
         player.pause()
       } else if (reading.mode !== 'buffering' && !reading.needsActivation
         && document.visibilityState === 'visible' && this.stageInView() && now - preparation.attemptedAt > 650) {
-        if (preparation.attemptedAt === -Infinity && reading.seekable && Math.abs(reading.position - start.position) > 0.18) {
+        if (preparation.attemptedAt === -Infinity && reading.seekable && (!rutube || reading.contentReady)
+          && Math.abs(reading.position - start.position) > (rutube ? tolerance : 0.18)) {
           player.seek(start.position, false)
         }
         preparation.attemptedAt = now
@@ -611,7 +622,7 @@ export class RoomPlayer {
       return
     }
 
-    if (reading.mode === 'paused' && Math.abs(reading.position - start.position) <= 0.28) {
+    if (reading.mode === 'paused' && Math.abs(reading.position - start.position) <= tolerance) {
       preparation.phase = 'ready'
       this.send({ type: 'prepared', mediaVersion: this.mediaVersion, startId: start.id })
     } else if (reading.mode !== 'buffering' && now - preparation.attemptedAt > 600) {
@@ -806,6 +817,11 @@ export class RoomPlayer {
       const nativeVideo = Boolean(player.setRate)
       const rutube = reading.seekPending !== undefined
       const seekGap = Math.abs(position - reading.position)
+      // Give the RUTUBE player time to emit its completion event if the room clock reached the end first.
+      if (rutube && !playing && state.playing && reading.mode === 'playing' && seekGap <= 1) {
+        this.emitView()
+        return
+      }
       if (!playing && reading.pauseFailed && !(this.timeline.pending.at(-1) ?? state).playing
         && this.rutubeRestartRevision !== state.revision) {
         this.rutubeRestartRevision = state.revision
