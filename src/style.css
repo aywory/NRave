@@ -172,6 +172,48 @@ h1, h2, p, figure { margin: 0; }
 .home-actions .error-text { margin: 0; text-align: center; }
 .home .create-button { min-height: 50px; gap: 13px; padding-inline: 17px 14px; border-radius: 8px; font-weight: 720; }
 .home-door { width: 19px; height: 19px; flex: none; }
+.room-tv { display: contents; }
+.room-tv-drawing { display: none; }
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .room-tv {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    width: min(340px, 100%);
+    min-height: 124px;
+    aspect-ratio: 340 / 174;
+    place-items: center;
+    padding-block-start: 7px;
+  }
+  .room-tv::before {
+    position: absolute;
+    z-index: -1;
+    inset: -18px -14px -9px;
+    background: radial-gradient(ellipse at 50% 49%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%);
+    pointer-events: none;
+    content: '';
+  }
+  .room-tv-drawing {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    color: var(--accent);
+    pointer-events: none;
+  }
+  .room-tv .create-button {
+    position: relative;
+    box-shadow: 0 8px 26px color-mix(in srgb, var(--accent) 13%, transparent);
+  }
+  .room-tv:has(.create-button:is(:hover, :focus-visible)) .room-tv-drawing {
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 18%, transparent));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .room-tv-drawing { transition: filter 180ms ease-out; }
+}
 .home-resume { width: 100%; }
 .home-resume-button {
   display: grid;

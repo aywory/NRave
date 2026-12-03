@@ -2418,6 +2418,8 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     t.after(() => browser.close())
     const page = await browser.newPage({ ...devices['iPhone 12'] })
     await page.goto(app.origin)
+    await page.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
+    assert.ok(await page.locator('.room-tv-drawing').isHidden())
     const preview = page.getByRole('region', { name: 'Превью комнаты NRAVE' })
     const player = preview.locator('video')
     const video = await player.boundingBox()
