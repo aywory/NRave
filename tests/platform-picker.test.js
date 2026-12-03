@@ -239,6 +239,12 @@ test('Выбор на площадке открывает первый роли�
 
   await player.evaluate((video) => { video.currentTime = video.duration - 2 })
   await Promise.all([host, guest].map((page) => page.waitForFunction(() => document.querySelector('#room-video')?.ended)))
+  const hostStage = host.locator('#player-stage')
+  await hostStage.evaluate((stage) => {
+    new MutationObserver(() => {
+      if (stage.inert) stage.dataset.blockedDuringStart = 'true'
+    }).observe(stage, { attributes: true, attributeFilter: ['inert'] })
+  })
   await chooseOnPlatform('rutube', 'started')
   await waitForProvider('rutube')
   const nextRutubeId = '9f304dd5eed9f5cf5793da2a6549d267'
@@ -257,5 +263,6 @@ test('Выбор на площадке открывает первый роли�
   await Promise.all(frames.map((frame) => waitForSharedPlayback(frame, rutubeId)))
   t.diagnostic('После окончания тестового видео RUTUBE автоматически запустился у ведущего и гостя.')
   await Promise.all(frames.map((frame) => waitForSharedPlayback(frame, nextRutubeId)))
+  assert.equal(await hostStage.getAttribute('data-blocked-during-start'), null)
   t.diagnostic('Следующий ролик RUTUBE запустился у обоих внутри прежнего плеера.')
 })

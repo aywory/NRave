@@ -942,7 +942,7 @@ export class RoomPlayer {
     const reading = this.player?.read()
     const duration = this.confirmedDuration ?? reading?.duration ?? this.media.duration
     const peer = this.members?.mediaVersion === this.mediaVersion ? this.members[otherRole(this.role)] : undefined
-    const initialRutube = Boolean(this.timeline?.rutubeFirstPlay)
+    const initialRutube = Boolean(this.timeline?.rutubeFirstPlay && !this.timeline.start)
     const waitingForRutube = initialRutube && this.role === this.controller && Boolean(peer?.online && !peer.rutubePrimed)
     const warmingRutube = initialRutube && this.role !== this.controller && !this.rutubeWarmup?.primed
     const preparing = Boolean(this.timeline?.start) || waitingForRutube || warmingRutube

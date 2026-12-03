@@ -449,7 +449,9 @@ function renderRoom(roomId: string, role: Role) {
       buttonLabel = 'Повторить загрузку'
       actionForMessage = () => player.retryMedia()
     } else if (view.needsActivation) {
-      notice = 'Нажмите Play в плеере.'
+      notice = view.media.provider === 'rutube' && view.preparing
+        ? 'RUTUBE не запустился автоматически. Проверьте фильтры браузера или нажмите Play в плеере.'
+        : 'Нажмите Play в плеере.'
     } else if (view.advertising) {
       notice = 'Идёт реклама. После неё плеер вернётся к общей позиции.'
     } else if (view.waitingForRutube) {
