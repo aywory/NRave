@@ -34,22 +34,22 @@ export function mediaToolbarMarkup(host: boolean) {
       <button id="media-submit" class="media-submit" type="submit" aria-label="${openLabel}" title="${openLabel}"><span class="media-arrow" aria-hidden="true"></span></button>
     </form>
     <p class="platform-status" id="media-link-feedback" role="status" hidden></p>`
-  return `<div id="media-toolbar" class="media-toolbar">
-    ${platformPickerMarkup(linkForm)}
-    ${host ? `<input id="media-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" aria-label="Файл с компьютера" hidden />
-      <button id="choose-file" class="media-icon-button" type="button" aria-label="Файл с компьютера" title="Файл с компьютера · MP4 или WebM до ${UPLOAD_LIMIT_MIB} МиБ"><span class="upload-icon" aria-hidden="true"></span></button>` : ''}
-    <button id="queue-toggle" class="media-icon-button" type="button" aria-label="Очередь видео" title="Очередь видео" aria-expanded="false" aria-controls="room-queue"><span class="queue-icon" aria-hidden="true"></span><span id="queue-count" class="queue-count" aria-hidden="true" hidden></span></button>
-    <div class="media-popover" id="media-popover" hidden>
-      <div id="media-notice" class="media-notice" hidden>
-        <p id="media-feedback" role="status"></p>
-        ${host ? '<progress id="upload-progress" max="100" value="0" aria-label="Загрузка файла" hidden></progress><button id="cancel-upload" class="text-button" type="button" hidden>Отменить загрузку</button>' : ''}
-      </div>
-      <section id="room-queue" class="video-queue" aria-labelledby="queue-title" hidden>
-        <div class="queue-heading"><h2 id="queue-title">Очередь</h2>${host ? '<button id="queue-skip" class="button secondary queue-skip" type="button" aria-label="Пропустить текущее видео" title="Включить следующее видео" disabled>Пропустить <span aria-hidden="true">⏭</span></button>' : ''}</div>
+  const actions = `<div class="platform-actions">
+      ${host ? `<input id="media-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" aria-label="Файл с компьютера" hidden />
+        <button id="choose-file" class="platform-action" type="button" title="MP4 или WebM до ${UPLOAD_LIMIT_MIB} МиБ"><span class="upload-icon" aria-hidden="true"></span>Файл с ПК</button>` : ''}
+      <button id="queue-toggle" class="platform-action" type="button" aria-label="Очередь видео" title="Очередь видео" aria-expanded="false" aria-controls="room-queue"><span class="queue-icon" aria-hidden="true"></span>Очередь<span id="queue-count" class="queue-count" aria-hidden="true" hidden></span></button>
+    </div>
+    <section id="room-queue" class="video-queue" aria-label="Очередь" hidden>
+        ${host ? '<button id="queue-skip" class="button secondary queue-skip" type="button" aria-label="Пропустить текущее видео" title="Включить следующее видео" disabled>Пропустить <span aria-hidden="true">⏭</span></button>' : ''}
         ${host ? '<div id="source-suggestion" class="source-suggestion" hidden><div><strong>Гость предложил видео</strong><span id="suggestion-title"></span></div><div class="suggestion-actions"><button id="open-suggestion" class="button secondary" type="button">Открыть</button><button id="queue-suggestion" class="button secondary" type="button">В очередь</button><button id="dismiss-suggestion" class="text-button" type="button">Отклонить</button></div></div>' : ''}
         <p id="queue-empty" class="queue-empty">Очередь пуста</p>
         <ol id="queue-items" class="queue-items" aria-label="Видео в очереди"></ol>
-      </section>
+    </section>`
+  return `<div id="media-toolbar" class="media-toolbar">
+    ${platformPickerMarkup(`${linkForm}${actions}`)}
+    <div id="media-notice" class="media-popover media-notice" hidden>
+      <p id="media-feedback" role="status"></p>
+      ${host ? '<progress id="upload-progress" max="100" value="0" aria-label="Загрузка файла" hidden></progress><button id="cancel-upload" class="text-button" type="button" hidden>Отменить загрузку</button>' : ''}
     </div>
   </div>`
 }
@@ -67,9 +67,10 @@ export function bindRoomMedia(
   const url = element<HTMLInputElement>('media-url')
   const submit = element<HTMLButtonElement>('media-submit')
   const badge = element('media-provider')
-  const popover = element('media-popover')
   const notice = element('media-notice')
   const feedback = element('media-feedback')
+  const pickerToggle = element<HTMLButtonElement>('choose-video')
+  const pickerTitle = pickerToggle.title
   const toggle = element<HTMLButtonElement>('queue-toggle')
   const count = element('queue-count')
   const drawer = element('room-queue')
@@ -96,13 +97,12 @@ export function bindRoomMedia(
       url.value = selectedUrl
       updateDraft()
       if (!pending) {
-        setQueueOpen(false)
         platformPicker.open()
         showFeedback(feedback.textContent, true)
       }
     }
     return added
-  })
+  }, () => setQueueOpen(false))
 
   function updateControls() {
     const disabled = pending || closed
@@ -129,10 +129,6 @@ export function bindRoomMedia(
     updateControls()
   }
 
-  function updatePopover() {
-    popover.hidden = drawer.hidden && notice.hidden
-  }
-
   function dismissRemoval(restoreFocus = false) {
     if (!removal) return
     const { trigger, panel } = removal
@@ -143,17 +139,10 @@ export function bindRoomMedia(
   }
 
   function setQueueOpen(open: boolean) {
-    if (open && drawer.hidden) {
-      const surface = popover.hidden ? popover : drawer
-      surface.classList.add('queue-opening')
-    } else if (!open) {
-      dismissRemoval()
-      popover.classList.remove('queue-opening')
-      drawer.classList.remove('queue-opening')
-    }
+    if (!open) dismissRemoval()
+    drawer.classList.toggle('queue-opening', open)
     drawer.hidden = !open
     toggle.setAttribute('aria-expanded', String(open))
-    updatePopover()
   }
 
   function showFeedback(text: string, error = false, temporary = false) {
@@ -166,11 +155,9 @@ export function bindRoomMedia(
     message.textContent = text
     message.classList.toggle('error-text', error)
     surface.hidden = !text
-    updatePopover()
     if (temporary) feedbackTimer = window.setTimeout(() => {
       message.textContent = ''
       surface.hidden = true
-      updatePopover()
     }, 2800)
   }
 
@@ -198,11 +185,7 @@ export function bindRoomMedia(
       url.value = ''
       updateDraft()
     }
-    if (close) {
-      if (drawer.contains(document.activeElement)) toggle.focus({ preventScroll: true })
-      setQueueOpen(false)
-      platformPicker.close()
-    }
+    if (close) platformPicker.close()
     const message = result.placement === 'queued' ? 'Добавлено в очередь.' : success
     showFeedback(message, false, Boolean(message))
     return true
@@ -224,12 +207,9 @@ export function bindRoomMedia(
     void selectVideo(url.value, addToQueue, true)
   }
 
-  element('choose-video').addEventListener('click', () => {
-    setQueueOpen(false)
-    showFeedback('')
-  })
+  pickerToggle.addEventListener('click', () => showFeedback(''))
   toggle.addEventListener('click', () => {
-    platformPicker.close()
+    toggle.focus({ preventScroll: true })
     setQueueOpen(Boolean(drawer.hidden))
   })
   toolbar.addEventListener('keydown', (event) => {
@@ -244,7 +224,6 @@ export function bindRoomMedia(
   })
   document.addEventListener('click', (event) => {
     if (event.target instanceof Node && !toolbar.contains(event.target)) {
-      if (!drawer.hidden) setQueueOpen(false)
       if (!pending && !notice.hidden) showFeedback('')
     }
   })
@@ -274,6 +253,7 @@ export function bindRoomMedia(
       const selected = file.files?.[0]
       file.value = ''
       if (!selected || pending || closed) return
+      platformPicker.close()
       const controller = new AbortController()
       upload = controller
       pending = true
@@ -290,7 +270,6 @@ export function bindRoomMedia(
           const label = percent < 100 ? `Загружаем видео… ${percent}%` : 'Готовим видео для комнаты…'
           if (feedback.textContent !== label) feedback.textContent = label
         })
-        setQueueOpen(false)
         showFeedback('')
       } catch (error) {
         showFeedback(controller.signal.aborted ? 'Загрузка отменена.'
@@ -316,10 +295,9 @@ export function bindRoomMedia(
 
   return {
     hasDraft() {
-      return pending || Boolean(url.value) || platformPicker.active || !drawer.hidden
+      return pending || Boolean(url.value) || platformPicker.active
     },
     closeQueue() {
-      setQueueOpen(false)
       platformPicker.close()
     },
     setMedia(media: MediaSource, terminal: boolean) {
@@ -327,10 +305,7 @@ export function bindRoomMedia(
         closed = terminal
         url.disabled = terminal
         toggle.disabled = terminal
-        if (closed) {
-          setQueueOpen(false)
-          showFeedback('')
-        }
+        if (closed) showFeedback('')
         updateControls()
       }
       if (current === media) return
@@ -343,7 +318,8 @@ export function bindRoomMedia(
       element('source-suggestion').hidden = !value
       element('suggestion-title').textContent = value ? new URL(value.url).hostname + ' · ' + value.title : ''
       toggle.title = value ? 'Очередь видео · гость предложил видео' : 'Очередь видео'
-      toggle.classList.toggle('has-suggestion', Boolean(value))
+      pickerToggle.title = value ? 'Видео · гость предложил видео' : pickerTitle
+      pickerToggle.classList.toggle('has-suggestion', Boolean(value))
     },
     setQueue(value: VideoQueue) {
       if (value.revision <= queue.revision) return

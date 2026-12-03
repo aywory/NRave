@@ -415,6 +415,13 @@ async function openVideoLinks(page) {
   return picker
 }
 
+async function openVideoQueue(page) {
+  const picker = await openVideoLinks(page)
+  const queue = picker.getByRole('region', { name: 'Очередь', exact: true })
+  if (!await queue.isVisible()) await picker.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  return queue
+}
+
 function closeTestRoom(t, host, guest, origin) {
   t.after(async () => {
     const match = host.url().match(/\/r\/([A-Za-z0-9_-]{16})\/?$/)
@@ -632,7 +639,7 @@ test('Свайп отвечает в чате, а очередь и ники в�
   assert.notEqual(host.url(), oldRoom)
   await Promise.all([hostHeading.waitFor(), guestHeading.waitFor()])
   for (const page of [host, guest]) {
-    await page.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+    await openVideoQueue(page)
     await page.locator('#queue-items li').nth(1).waitFor()
     assert.deepEqual(await page.locator('#queue-items strong').allTextContents(), ['first.mp4', 'second.webm'])
   }
@@ -673,7 +680,7 @@ test('Очередь восстанавливается после закрыт�
   await first.close()
 
   const next = await createRoom()
-  await next.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  await openVideoQueue(next)
   await next.locator('#queue-items').getByText('first.mp4', { exact: true }).waitFor()
   const saved = await next.evaluate(() => JSON.parse(localStorage.getItem('nrave-saved-queue')))
   assert.deepEqual(saved.map(({ url, position }) => ({ url, position })), [{ url, position: 12 }])
@@ -683,7 +690,7 @@ test('Очередь восстанавливается после закрыт�
   await next.close()
 
   const last = await createRoom()
-  await last.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  await openVideoQueue(last)
   await last.locator('#queue-empty').waitFor()
   assert.equal(await last.locator('#queue-items li').count(), 0)
   assert.equal(new Set(rooms).size, 3)
@@ -996,9 +1003,10 @@ test('Новая сборка подхватывается после паузы
 })
 
 async function chooseFile(page, payload) {
+  const picker = await openVideoLinks(page)
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Файл с компьютера' }).click(),
+    picker.getByRole('button', { name: 'Файл с ПК', exact: true }).click(),
   ])
   await chooser.setFiles(payload)
 }
@@ -1048,7 +1056,7 @@ test('Ссылка под тремя площадками открывает в�
   assert.ok(box.x >= 0 && box.x + box.width <= guest.viewportSize().width)
   await guest.getByLabel('Предложить видео', { exact: true }).fill('https://vkvideo.ru/video-10_20')
   await guest.getByRole('button', { name: 'Отправить ведущему', exact: true }).click()
-  await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  await openVideoQueue(host)
   await host.getByText('Гость предложил видео', { exact: true }).waitFor()
 })
 
@@ -1072,9 +1080,6 @@ test('Ссылки в меню площадок и общая очередь в 
   await openRoom(host, guest, app.origin)
   await openVideoLinks(host)
   const url = host.getByLabel('Ссылка на видео', { exact: true })
-  const openQueue = async (page) => {
-    if (await page.locator('#room-queue').isHidden()) await page.getByRole('button', { name: 'Очередь видео', exact: true }).click()
-  }
   const list = (page) => page.locator('#queue-items li')
   const first = 'первый.webm'
   const second = 'второй.mp4'
@@ -1099,12 +1104,12 @@ test('Ссылки в меню площадок и общая очередь в 
   await url.fill(clip(first))
   await host.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
   assert.equal(await host.locator('#room-queue').isHidden(), true)
-  await openQueue(guest)
+  await openVideoQueue(guest)
   await list(guest).first().getByText(first, { exact: true }).waitFor()
   await url.fill(clip(second))
   await host.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
   assert.equal(await host.locator('#room-queue').isHidden(), true)
-  await openQueue(host)
+  await openVideoQueue(host)
   assert.equal(await host.locator('#room-queue input').count(), 0)
   assert.equal(await host.locator('#media-links').count(), 0)
   for (const page of pages) await list(page).nth(1).getByText(second, { exact: true }).waitFor()
@@ -1112,7 +1117,7 @@ test('Ссылки в меню площадок и общая очередь в 
   await guest.getByLabel('Предложить видео', { exact: true }).fill(clip(removed))
   await guest.getByRole('button', { name: 'Отправить ведущему', exact: true }).click()
   await host.getByRole('button', { name: 'В очередь', exact: true }).click()
-  await openQueue(guest)
+  await openVideoQueue(guest)
   await list(guest).nth(2).getByText(removed, { exact: true }).waitFor()
   assert.equal(await host.locator('#player-stage').getAttribute('data-provider'), 'demo')
   const remove = host.getByRole('button', { name: `Убрать из очереди ${removed}` })
@@ -1132,7 +1137,7 @@ test('Ссылки в меню площадок и общая очередь в 
   await confirm.getByRole('button', { name: 'Убрать', exact: true }).click()
   await list(guest).filter({ hasText: removed }).waitFor({ state: 'detached' })
   await guest.reload()
-  await openQueue(guest)
+  await openVideoQueue(guest)
   await list(guest).nth(1).getByText(second, { exact: true }).waitFor()
   assert.match(await list(guest).first().textContent(), /^первый\.webm/u)
 
@@ -1148,7 +1153,7 @@ test('Ссылки в меню площадок и общая очередь в 
   assert.ok(gap <= MAX_GAP_SECONDS, `Расхождение после перехода: ${Math.round(gap * 1000)} мс`)
   t.diagnostic(`Расхождение после перехода: ${Math.round(gap * 1000)} мс`)
   await list(guest).first().getByText(second, { exact: true }).waitFor()
-  await openQueue(host)
+  await openVideoQueue(host)
   await host.getByRole('button', { name: 'Пропустить текущее видео', exact: true }).click()
   await Promise.all(pages.map((page) => waitForClip(page, second)))
   await guest.getByText('Очередь пуста', { exact: true }).waitFor()
@@ -1197,7 +1202,7 @@ test('Локальный файл доступен только двум уча�
   const room = new URL(host.url()).pathname.split('/')[2]
   const api = `${app.origin}/api/rooms/${room}`
   const headers = { Origin: app.origin }
-  assert.equal(await guest.getByRole('button', { name: 'Файл с компьютера' }).count(), 0)
+  assert.equal(await guest.locator('#choose-file').count(), 0)
   const asGuest = await guest.request.post(api + '/uploads', { headers, data: {} })
   assert.equal(asGuest.status(), 403)
 
@@ -1395,7 +1400,7 @@ async function openSource(host, guest, source) {
     await openVideoLinks(guest)
     await guest.getByLabel('Предложить видео').fill(source.link)
     await guest.getByRole('button', { name: 'Отправить ведущему' }).click()
-    await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+    await openVideoQueue(host)
     submit = host.getByRole('button', { name: 'Открыть', exact: true })
   } else {
     await openVideoLinks(host)
@@ -1918,7 +1923,7 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await openVideoLinks(host)
   await host.getByLabel('Ссылка на видео', { exact: true }).fill('https://rutube.ru/video/' + SAMPLE_RUTUBE_ID + '/?t=45')
   await host.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
-  await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  await openVideoQueue(host)
   await host.getByRole('button', { name: 'Пропустить текущее видео', exact: true }).click()
   const queuedFrames = await Promise.all(pages.map((page) => loadPlayerAt(page, 45)))
   hostFrame = queuedFrames[0]
@@ -2344,7 +2349,7 @@ test('На широком экране видео и чат используют
   assert.ok(await toggle.evaluate((button) => button === document.activeElement))
   await host.waitForFunction(() => document.querySelector('#room-menu-panel').clientWidth === 0)
 
-  await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  await openVideoQueue(host)
   await host.waitForFunction(() => {
     const queue = document.querySelector('#room-queue')
     const toolbar = document.querySelector('#media-toolbar').getBoundingClientRect()
@@ -2488,6 +2493,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await guest.waitForFunction(() => document.querySelector('#room-screen').style.getPropertyValue('--visible-height') === '852px')
     const chatBefore = await guest.locator('#chat-panel').boundingBox()
     const videoBefore = await guest.locator('#player-stage').boundingBox()
+    await guest.getByRole('button', { name: 'Видео', exact: true }).tap()
     await guest.getByRole('button', { name: 'Очередь видео', exact: true }).tap()
     await guest.locator('#room-queue').waitFor({ state: 'visible' })
     await guest.getByRole('button', { name: 'Свернуть панель видео' }).tap()

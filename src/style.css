@@ -693,12 +693,7 @@ h1, h2, p, figure { margin: 0; }
   box-shadow: 0 8px 22px #0005;
 }
 .platform-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
-.platform-option {
-  display: grid;
-  justify-items: center;
-  gap: 5px;
-  min-height: 60px;
-  padding: 7px 4px;
+.platform-option, .platform-action {
   border: 1px solid var(--border);
   border-radius: var(--control-radius);
   background: var(--surface);
@@ -706,10 +701,29 @@ h1, h2, p, figure { margin: 0; }
   font-size: .8125rem;
   font-weight: 650;
 }
+.platform-option {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  min-height: 60px;
+  padding: 7px 4px;
+}
 .platform-option svg { width: 21px; height: 21px; }
-.platform-option:hover:enabled { background: var(--surface-hover); }
-.platform-option:focus-visible { outline-offset: -2px; }
+:is(.platform-option, .platform-action):hover:enabled, .platform-action[aria-expanded='true'] { background: var(--surface-hover); }
+:is(.platform-option, .platform-action):focus-visible { outline-offset: -2px; }
 .platform-picker .media-link { margin-block-start: 8px; }
+.platform-actions { display: flex; gap: 5px; margin-block-start: 8px; }
+.platform-action {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px;
+}
+.platform-action :is(.upload-icon, .queue-icon) { flex: none; color: var(--muted); }
 .platform-status, .platform-install { margin: 8px 3px 3px; color: var(--muted); font-size: .8125rem; }
 .platform-status { overflow-wrap: anywhere; }
 .platform-status.error-text { color: var(--danger); }
@@ -726,8 +740,8 @@ h1, h2, p, figure { margin: 0; }
 .upload-icon::after { inset-block-end: 7px; width: 7px; height: 7px; border: solid currentColor; border-width: 1.5px 0 0 1.5px; transform: translateX(-50%) rotate(45deg); }
 .queue-icon { position: relative; width: 11px; height: 2px; margin-inline-start: 5px; border-radius: 2px; background: currentColor; box-shadow: 0 5px, 0 -5px; }
 .queue-icon::before { position: absolute; inset-inline-start: -5px; width: 2px; height: 2px; border-radius: 50%; background: currentColor; box-shadow: 0 5px, 0 -5px; content: ''; }
-.queue-count { position: absolute; inset-block-start: 3px; inset-inline-end: 3px; min-width: 15px; height: 15px; border-radius: 4px; padding-inline: 3px; color: var(--text); background: var(--surface-hover); font-size: .65rem; font-weight: 680; line-height: 15px; }
-.has-suggestion::after { position: absolute; inset-block-start: 6px; inset-inline-start: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--online); content: ''; }
+.queue-count { display: grid; place-items: center; min-width: 17px; height: 17px; border-radius: 4px; padding-inline: 4px; color: var(--text); background: var(--accent-surface); font-size: .6875rem; line-height: 1; }
+.platform-toggle.has-suggestion::after { position: absolute; inset-block-start: 5px; inset-inline-end: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--online); content: ''; }
 .media-popover {
   position: absolute;
   inset-block-start: calc(100% + 8px);
@@ -741,14 +755,11 @@ h1, h2, p, figure { margin: 0; }
   background: var(--overlay);
   box-shadow: 0 8px 22px #0005;
 }
-.media-notice, .video-queue { padding: 10px; }
-.media-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--text); font-size: .875rem; overflow-wrap: anywhere; }
-.media-notice:has(+ .video-queue:not([hidden])) { border-bottom: 1px solid var(--border); }
+.media-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px; color: var(--text); font-size: .875rem; overflow-wrap: anywhere; }
 .media-notice progress { flex: 1 1 95px; height: 8px; accent-color: var(--accent); }
 .media-notice .text-button { min-height: 30px; margin: 0; }
-.queue-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.queue-heading h2 { font-size: 1rem; }
-.queue-heading .button { min-height: 36px; padding: 5px 10px; font-size: .8125rem; }
+.video-queue { margin-block-start: 8px; padding-block-start: 8px; border-block-start: 1px solid var(--border); }
+.queue-skip { display: flex; width: fit-content; min-height: 36px; margin-inline-start: auto; padding: 5px 10px; font-size: .8125rem; }
 .queue-skip span { font-size: .9rem; }
 .queue-empty { margin: 10px 0 2px; color: var(--muted); font-size: .875rem; }
 .queue-items { margin: 6px 0 0; padding: 0; list-style: none; }

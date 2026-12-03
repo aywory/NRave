@@ -69,12 +69,22 @@ test('Выбор на площадке открывает первый роли�
   await guest.goto(`${roomUrl}#invite=${(await invite.json()).token}`)
   await Promise.all([host, guest].map((page) => page.waitForFunction(() => document.getElementById('member-count')?.textContent === '2 / 2')))
   assert.ok(await host.locator('#media-url').isHidden())
+  assert.equal(await host.locator('#media-toolbar > button').count(), 1)
+  assert.ok(await host.locator('#choose-file').isHidden())
+  assert.ok(await host.locator('#queue-toggle').isHidden())
 
   await guest.getByRole('button', { name: 'Видео', exact: true }).click()
   const guestMenu = guest.getByRole('region', { name: 'Видеоплощадки' })
   const menuBox = await guestMenu.boundingBox()
   assert.ok(menuBox.x >= 0 && menuBox.x + menuBox.width <= guest.viewportSize().width)
   assert.ok(await guestMenu.getByLabel('Предложить видео', { exact: true }).isVisible())
+  assert.equal(await guestMenu.locator('#choose-file').count(), 0)
+  await guestMenu.getByRole('button', { name: 'Очередь видео', exact: true }).click()
+  const guestQueue = guestMenu.getByRole('region', { name: 'Очередь', exact: true })
+  assert.ok(await guestQueue.isVisible())
+  await guest.keyboard.press('Escape')
+  assert.ok(await guestMenu.isVisible())
+  assert.ok(await guestQueue.isHidden())
   await guestMenu.getByRole('button', { name: 'YouTube', exact: true }).click()
   await guestMenu.getByRole('link', { name: 'Скачать расширение', exact: true }).waitFor()
   await guest.keyboard.press('Escape')
@@ -95,11 +105,12 @@ test('Выбор на площадке открывает первый роли�
   async function chooseOnPlatform(provider, placement) {
     const { name, home } = VIDEO_PLATFORMS[provider]
     const url = videos[provider]
-    await host.getByRole('button', { name: 'Видео', exact: true }).click()
-    assert.ok(await host.getByRole('region', { name: 'Видеоплощадки' }).getByLabel('Ссылка на видео', { exact: true }).isVisible())
+    const picker = host.getByRole('region', { name: 'Видеоплощадки' })
+    if (!await picker.isVisible()) await host.getByRole('button', { name: 'Видео', exact: true }).click()
+    assert.ok(await picker.getByLabel('Ссылка на видео', { exact: true }).isVisible())
     const [site] = await Promise.all([
       desktop.waitForEvent('page'),
-      host.getByRole('region', { name: 'Видеоплощадки' }).getByRole('button', { name, exact: true }).click(),
+      picker.getByRole('button', { name, exact: true }).click(),
     ])
     await site.waitForURL(home)
     const roomTab = await worker.evaluate(async () => {
@@ -226,6 +237,7 @@ test('Выбор на площадке открывает первый роли�
   await Promise.all([host, guest].map(playingDemo))
   t.diagnostic('VK Видео попало в очередь при паузе, RUTUBE добавился во время просмотра.')
 
+  await host.getByRole('button', { name: 'Видео', exact: true }).click()
   await host.getByRole('button', { name: 'Очередь видео', exact: true }).click()
   const queue = host.locator('#queue-items')
   assert.deepEqual(await queue.locator('.queue-platform').allTextContents(), ['VK Видео', 'RUTUBE'])
