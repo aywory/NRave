@@ -150,14 +150,17 @@ test('Выбор на площадке открывает первый роли�
         document.body.dataset.videoId = videoId
         function clock() { return position + (lastPlayed ? (performance.now() - lastPlayed) / 1000 : 0) }
         function time() {
-          const time = Math.min(duration, clock())
+          const finished = lastPlayed && clock() >= duration
+          const time = Math.min(duration - 0.35, clock())
           document.body.dataset.position = String(time)
           send('player:currentTime', { time, duration, videoId })
-          if (lastPlayed && time === duration) {
+          if (finished) {
             position = time
             lastPlayed = 0
             document.body.dataset.playing = 'false'
-            send('player:playComplete', { videoId })
+            // The embed can announce a pause before reporting the end of the same video.
+            send('player:changeState', { state: 'pause' })
+            setTimeout(() => send('player:changeState', { state: 'completed' }), 80)
           }
         }
         function play() {

@@ -1,4 +1,4 @@
-import { DEMO_MEDIA, MAX_DURATION, otherRole, positionAt, type MediaSource, type PlaybackIssue, type PlaybackStart, type PlaybackState, type PlaybackTimeline, type RoomRole } from '../shared/playback.js'
+import { DEMO_MEDIA, MAX_DURATION, PLAYBACK_END_WINDOW_SECONDS, otherRole, positionAt, type MediaSource, type PlaybackIssue, type PlaybackStart, type PlaybackState, type PlaybackTimeline, type RoomRole } from '../shared/playback.js'
 import { CHAT_LIMIT, type ChatCursor, type ChatEntry, type ChatReaction, type ChatReactions, type ChatSnapshot } from '../shared/chat.js'
 import type { VideoQueue } from '../shared/video-queue.js'
 import { mountPlayer, type Player, type PlayerEvent, type Reading } from './players.js'
@@ -794,13 +794,21 @@ export class RoomPlayer {
       this.rutubeWarmup = null
       this.player?.setMuted(this.muted)
     }
-    if (reading?.mode === 'ended' && !reading.error && duration != null && state.playing && state.effectiveAt <= now
-      && state.revision === (this.timeline.pending.at(-1) ?? this.timeline.active).revision) {
+    if (reading?.mode === 'ended' && !reading.error && duration != null) {
+      const latest = this.timeline.pending.at(-1) ?? this.timeline.active
+      const sameRevision = state.revision === latest.revision
       const remaining = duration - positionAt(state, now, duration)
-      if (remaining <= 1.25) {
-        if (this.role === this.controller && remaining <= 0.7 && state.revision !== this.endedRevision
-          && this.send({ type: 'ended', mediaVersion: this.mediaVersion, observedRevision: state.revision,
-            controlVersion: this.controlVersion })) this.endedRevision = state.revision
+      const rutube = this.media.provider === 'rutube'
+      const pausedAtEnd = !latest.playing && latest.action === 'pause' && duration - latest.position <= PLAYBACK_END_WINDOW_SECONDS
+      const waitAtRutubeEnd = rutube && (state.revision === this.appliedRevision || pausedAtEnd)
+      const reachedEnd = !rutube && state.playing && state.effectiveAt <= now && sameRevision && remaining <= PLAYBACK_END_WINDOW_SECONDS
+      if (waitAtRutubeEnd || reachedEnd) {
+        const canReport = waitAtRutubeEnd ? (sameRevision || pausedAtEnd) : remaining <= 0.7
+        if (canReport && this.role === this.controller && latest.revision !== this.endedRevision
+          && this.send({ type: 'ended', mediaVersion: this.mediaVersion, observedRevision: latest.revision,
+            controlVersion: this.controlVersion, position: rutube ? reading.reportedPosition ?? reading.position : undefined })) {
+          this.endedRevision = latest.revision
+        }
         // Let the room reach the end without restarting an already ended local player.
         this.emitView()
         return

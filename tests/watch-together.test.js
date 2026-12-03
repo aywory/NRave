@@ -6,6 +6,7 @@ import { chromium, firefox, devices, webkit } from 'playwright'
 import { startServer } from '../server/index.js'
 import { parseMediaLink, publicVideoTitle, selectMedia, youtubeMetadataLookup } from '../server/media.js'
 import { addChatMessage, changeSource, chatUpdatesSince, emptyChat, newRoom, observeRutubePlayback, presence, stagePlayback, updateChatReaction, updateChatTyping } from '../server/room-state.js'
+import { advanceVideoQueue } from '../server/video-queue.js'
 import siteWorker from '../server/worker.js'
 import { positionAt } from '../shared/playback.js'
 import { UPLOAD_PART_BYTES } from '../shared/uploads.js'
@@ -44,6 +45,27 @@ test('Часы RUTUBE учитывают фактическую позицию �
   stagePlayback(room, 'seek', 1580, undefined, 6000, 200)
   assert.equal(observeRutubePlayback(room, 'host', { ...sample, position: 485 }, 6050), false)
   assert.equal(room.pending[0].position, 1580)
+})
+
+test('Окончание RUTUBE подтверждает переход после финальной паузы', () => {
+  const room = newRoom('test-room', 'host', 0)
+  const current = parseMediaLink(`https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`)
+  const next = parseMediaLink('https://rutube.ru/video/9f304dd5eed9f5cf5793da2a6549d267/')
+  changeSource(room, { ...current, media: { ...current.media, duration: 10 } }, 0)
+  room.videoQueue = [{ id: 'next', ...next }]
+  stagePlayback(room, 'play', 0, room.active.revision, 0, 100)
+  const playingRevision = room.pending[0].revision
+  stagePlayback(room, 'pause', 9.65, playingRevision, 8500, 200)
+
+  assert.equal(advanceVideoQueue(room, playingRevision - 1, 8600, 9.65), undefined)
+  assert.equal(advanceVideoQueue(room, playingRevision, 8600, 8), undefined)
+  assert.equal(room.videoQueue.length, 1)
+
+  assert.equal(advanceVideoQueue(room, playingRevision, 8600, 9.65)?.sourceChanged, true)
+  assert.equal(room.media.id, next.media.id)
+  assert.equal(room.videoQueue.length, 0)
+  assert.ok(room.start)
+  assert.equal(advanceVideoQueue(room, playingRevision, 8601, 9.65), undefined)
 })
 
 test('Распознавание ссылок и проверка метаданных', async () => {

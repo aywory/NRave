@@ -370,7 +370,7 @@ async function openSocket(db, bucket, id, session) {
       }
       if (message.mediaVersion !== room.mediaVersion) return { changed: touch, response: playbackSnapshot(room, time) }
       const ownsPlayback = controlsPlayback(room, role, message.controlVersion)
-      if (message.type === 'ended' && ownsPlayback) return advanceVideoQueue(room, message.observedRevision, time) ?? { changed: touch }
+      if (message.type === 'ended' && ownsPlayback) return advanceVideoQueue(room, message.observedRevision, time, message.position) ?? { changed: touch }
       if (message.type === 'ready') {
         const changed = updatePlayerReadiness(peer, message, time)
         if (changed && Number.isFinite(message.rtt)) peer.rtt = Math.min(1500, Math.max(0, message.rtt))

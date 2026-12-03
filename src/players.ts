@@ -1,4 +1,4 @@
-import type { MediaSource } from '../shared/playback.js'
+import { PLAYBACK_END_WINDOW_SECONDS, type MediaSource } from '../shared/playback.js'
 
 export type PlayerEvent = 'update' | 'play' | 'pause' | 'seek' | 'ended' | 'activated' | 'resync'
 type Report = (event?: PlayerEvent, nativeControl?: boolean) => void
@@ -701,6 +701,19 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
     send(desiredMute ? 'player:mute' : 'player:unMute')
   }
 
+  function finishPlayback() {
+    if (!contentStarted || playback === 'ended') return
+    if (advert === 'playing' && (duration === null || reportedPosition === null
+      || duration - reportedPosition > PLAYBACK_END_WINDOW_SECONDS)) return
+    finishAdvert()
+    clearSeek()
+    position = duration ?? position
+    playback = 'ended'
+    buffering = false
+    playRequestedAt = null
+    report('ended')
+  }
+
   function changeState(state: unknown, fromProvider = true) {
     switch (state) {
       case 'advert':
@@ -730,7 +743,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
       }
       case 'pause':
       case 'paused': {
-        if (advert === 'playing') return
+        if (advert === 'playing' || playback === 'ended') return
         if (advert === 'pending' && (!contentStarted || !advertContentTime)) {
           pauseDuringAnnouncement = true
           return
@@ -740,6 +753,10 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         const now = performance.now()
         // Only treat a pause as a command acknowledgement if we sent a pause.
         const nativePause = playback === 'playing' && !awaitingPause(now)
+        if (nativePause && !seekRequest && duration !== null && reportedPosition !== null && reportedPosition >= duration) {
+          finishPlayback()
+          return
+        }
         if (pauseRequest) pauseRequest.confirmed = true
         position = currentPosition()
         if (playback === 'playing') playRequestedAt = null
@@ -782,13 +799,9 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         return
       }
       case 'stopped':
+      case 'completed':
       case 'ended':
-        if (advert === 'playing') return
-        finishAdvert()
-        playback = 'ended'
-        buffering = false
-        playRequestedAt = null
-        report('ended')
+        finishPlayback()
         return
       default:
         return
@@ -831,7 +844,7 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         break
       case 'player:currentTime': {
         const time = data?.time
-        if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) return
+        if (typeof time !== 'number' || !Number.isFinite(time) || time < 0 || (playback === 'ended' && !seekRequest)) return
         const receivedAt = performance.now()
         if (advert) {
           if (advert === 'playing' || (typeof data?.videoId === 'string' && data.videoId !== media.id)) return
@@ -851,6 +864,10 @@ function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, re
         reportedAt = receivedAt
         positionAt = receivedAt
         if (typeof data?.duration === 'number') duration = validDuration(data.duration) ?? duration
+        if (playback === 'playing' && !nativeSeek && !seekRequest && duration !== null && time >= duration) {
+          finishPlayback()
+          return
+        }
         if (nativeSeek) clearSeek()
         else followSeek(moving)
         if (moving) {

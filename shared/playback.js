@@ -1,6 +1,7 @@
 export const DEMO_DURATION = 60
 export const MAX_DURATION = 24 * 60 * 60
 export const WAIT_LOADING_MS = 3000
+export const PLAYBACK_END_WINDOW_SECONDS = 1.25
 
 /** @typedef {'host' | 'guest'} RoomRole */
 /** @typedef {'ad' | 'loading'} PlaybackIssue */

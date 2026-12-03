@@ -1,4 +1,4 @@
-import { positionAt } from '../shared/playback.js'
+import { PLAYBACK_END_WINDOW_SECONDS, positionAt } from '../shared/playback.js'
 import { VIDEO_QUEUE_LIMIT } from '../shared/video-queue.js'
 import { MediaError, selectMedia, selectResumeMedia, videoTitle } from './media.js'
 import { detachRoomFiles } from './room-files.js'
@@ -95,15 +95,28 @@ export function applyVideoQueueAction(room, command, now, lead) {
   return playQueuedVideo(room, index, now, lead)
 }
 
-export function advanceVideoQueue(room, observedRevision, now) {
+export function advanceVideoQueue(room, observedRevision, now, observedPosition) {
   if (room.start || room.upload) return
   playbackSnapshot(room, now)
-  const { duration } = room.media
-  const state = room.active
-  if (room.pending.length || state.revision !== observedRevision || !state.playing || duration === null
-    || positionAt(state, now, duration) < duration - 1.25) return
+  const { duration, provider } = room.media
+  if (duration === null) return
+  const state = room.pending.at(-1) ?? room.active
+  if (room.endedRevision === state.revision) return
+  const atEnd = duration - positionAt(state, now, duration) <= PLAYBACK_END_WINDOW_SECONDS
+  const reportedEnd = provider === 'rutube' && Number.isFinite(observedPosition)
+    && Math.abs(duration - observedPosition) <= PLAYBACK_END_WINDOW_SECONDS
+  // RUTUBE can send a final pause before notifying the controller that the clip ended.
+  const finalPause = reportedEnd && atEnd && !state.playing && state.action === 'pause'
+    && (observedRevision === state.revision || observedRevision === state.revision - 1)
+  const playingAtEnd = !room.pending.length && state.revision === observedRevision && state.playing && (atEnd || reportedEnd)
+  if (!finalPause && !playingAtEnd) return
   if (room.videoQueue?.length) return playQueuedVideo(room, 0, now)
-  if (room.endedRevision === observedRevision) return
-  room.endedRevision = observedRevision
+  if (provider === 'rutube') {
+    room.pending = []
+    room.active = { revision: state.revision + 1, position: duration, effectiveAt: now, playing: false, action: 'pause' }
+    room.endedRevision = room.active.revision
+    return { changed: true, playbackChanged: true }
+  }
+  room.endedRevision = state.revision
   return { changed: true }
 }

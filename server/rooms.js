@@ -82,11 +82,9 @@ function suggestionMessage(room) {
 }
 
 function publishQueueChange(room, result) {
-  if (result.sourceChanged) {
-    if (room.start) armStartTimeout(room, room.start)
-    broadcast(room, playbackSnapshot(room))
-    broadcast(room, presence(room))
-  }
+  if (result.sourceChanged && room.start) armStartTimeout(room, room.start)
+  if (result.sourceChanged || result.playbackChanged) broadcast(room, playbackSnapshot(room))
+  if (result.sourceChanged) broadcast(room, presence(room))
   broadcast(room, { type: 'video-queue', queue: videoQueueSnapshot(room) })
   if (result.suggestionChanged) broadcast(room, suggestionMessage(room))
 }
@@ -416,7 +414,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, searchVideos) 
       } else if (message.mediaVersion !== room.mediaVersion) {
         send(peer, playbackSnapshot(room))
       } else if (message.type === 'ended' && controlsPlayback(room, role, message.controlVersion)) {
-        const result = advanceVideoQueue(room, message.observedRevision, playbackTime())
+        const result = advanceVideoQueue(room, message.observedRevision, playbackTime(), message.position)
         if (result) {
           publishQueueChange(room, result)
           void discardRoomFiles(bucket, result.files)
