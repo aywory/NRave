@@ -411,7 +411,7 @@ async function openRoomMenuInPlace(page) {
 
 async function openVideoLinks(page) {
   const picker = page.getByRole('region', { name: 'Видеоплощадки', exact: true })
-  if (!await picker.isVisible()) await page.getByRole('button', { name: 'Выбрать площадку', exact: true }).click()
+  if (!await picker.isVisible()) await page.getByRole('button', { name: 'Видео', exact: true }).click()
   return picker
 }
 

@@ -1,3 +1,10 @@
+@font-face {
+  font-family: Manrope;
+  src: url('./assets/manrope-video-600.woff2') format('woff2');
+  font-weight: 600;
+  font-display: swap;
+}
+
 :root {
   font-family: Inter, 'Segoe UI', system-ui, sans-serif;
   color: var(--text);
@@ -654,7 +661,20 @@ h1, h2, p, figure { margin: 0; }
 .media-queue-add:focus-visible { outline-offset: -2px; }
 .media-icon-button { width: 44px; height: 44px; }
 .media-submit:hover:enabled, .media-icon-button:hover:enabled, .media-icon-button[aria-expanded='true'], .queue-item-button:hover:enabled { background: var(--surface-hover); }
-.media-toolbar .platform-toggle { display: flex; justify-content: center; gap: 3px; width: 64px; }
+.media-toolbar .platform-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: auto;
+  padding-inline: 11px;
+}
+.platform-toggle-label {
+  color: var(--muted);
+  font: 600 .875rem/1 Manrope, Inter, 'Segoe UI', system-ui, sans-serif;
+  white-space: nowrap;
+}
+.platform-toggle-marks { display: flex; gap: 3px; }
 :is(.platform-toggle, .platform-option) svg { color: var(--muted); }
 .platform-toggle svg { width: 15px; height: 15px; flex: none; }
 .platform-picker {
@@ -1245,7 +1265,7 @@ h1, h2, p, figure { margin: 0; }
   .media-toolbar .media-icon-button { width: 40px; }
   .media-link { gap: 3px; padding-inline-start: 7px; }
   .media-provider { padding-inline: 4px; font-size: .6875rem; }
-  .media-toolbar .platform-toggle { width: 58px; }
+  .media-toolbar .platform-toggle { width: auto; padding-inline: 8px; }
   .media-submit { width: 29px; }
   .media-queue-add { gap: 3px; padding-inline: 5px; font-size: .75rem; }
   .media-queue-add span { display: none; }

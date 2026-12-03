@@ -70,7 +70,7 @@ test('Выбор на площадке открывает первый роли�
   await Promise.all([host, guest].map((page) => page.waitForFunction(() => document.getElementById('member-count')?.textContent === '2 / 2')))
   assert.ok(await host.locator('#media-url').isHidden())
 
-  await guest.getByRole('button', { name: 'Выбрать площадку', exact: true }).click()
+  await guest.getByRole('button', { name: 'Видео', exact: true }).click()
   const guestMenu = guest.getByRole('region', { name: 'Видеоплощадки' })
   const menuBox = await guestMenu.boundingBox()
   assert.ok(menuBox.x >= 0 && menuBox.x + menuBox.width <= guest.viewportSize().width)
@@ -95,7 +95,7 @@ test('Выбор на площадке открывает первый роли�
   async function chooseOnPlatform(provider, placement) {
     const { name, home } = VIDEO_PLATFORMS[provider]
     const url = videos[provider]
-    await host.getByRole('button', { name: 'Выбрать площадку', exact: true }).click()
+    await host.getByRole('button', { name: 'Видео', exact: true }).click()
     assert.ok(await host.getByRole('region', { name: 'Видеоплощадки' }).getByLabel('Ссылка на видео', { exact: true }).isVisible())
     const [site] = await Promise.all([
       desktop.waitForEvent('page'),

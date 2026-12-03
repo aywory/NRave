@@ -15,7 +15,10 @@ function mark(platform: Platform) {
 
 export function platformPickerMarkup(linkForm: string) {
   const platforms = Object.keys(VIDEO_PLATFORMS) as Platform[]
-  return `<button id="choose-video" class="media-icon-button platform-toggle" type="button" aria-label="Выбрать площадку" title="Выбрать площадку или вставить ссылку" aria-controls="platform-picker" aria-expanded="false">${platforms.map(mark).join('')}</button>
+  return `<button id="choose-video" class="media-icon-button platform-toggle" type="button" title="Выбрать площадку или вставить ссылку" aria-controls="platform-picker" aria-expanded="false">
+      <span class="platform-toggle-label">Видео</span>
+      <span class="platform-toggle-marks" aria-hidden="true">${platforms.map(mark).join('')}</span>
+    </button>
     <section class="platform-picker" id="platform-picker" aria-label="Видеоплощадки" hidden>
       <div class="platform-options">${platforms.map((platform) => `<button type="button" class="platform-option" data-platform="${platform}">${mark(platform)}<span>${VIDEO_PLATFORMS[platform].name}</span></button>`).join('')}</div>
       ${linkForm}
