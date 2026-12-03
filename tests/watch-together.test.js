@@ -2429,11 +2429,22 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     })
     assert.ok(await preview.getByRole('button', { name: 'Воспроизвести Spring' }).isVisible())
     await preview.getByText('Погнали 😀', { exact: true }).waitFor()
-    await preview.getByRole('button', { name: 'Видео', exact: true }).tap()
+    const toggle = preview.getByRole('button', { name: 'Видео', exact: true })
+    const picker = preview.getByRole('region', { name: 'Видеоплощадки' })
+    const queue = preview.getByRole('button', { name: 'Очередь видео' })
+    await toggle.tap()
     assert.ok(await preview.getByRole('button', { name: 'Файл с ПК' }).isVisible())
-    await preview.getByRole('button', { name: 'Очередь видео' }).tap()
+    await queue.tap()
     await preview.getByText('Очередь пуста', { exact: true }).waitFor()
+    const [menu, stage] = await Promise.all([picker.boundingBox(), player.boundingBox()])
+    assert.ok(menu && stage && menu.y + menu.height <= stage.y)
+    for (const control of [toggle, queue]) {
+      const box = await control.boundingBox()
+      assert.ok(box && box.width >= 44 && box.height >= 44)
+    }
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await toggle.tap()
+    assert.ok(await picker.isHidden())
   })
 
   async function setKeyboardViewport(page, height, offsetTop = 0, layoutHeight = height) {
