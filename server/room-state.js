@@ -8,7 +8,7 @@ export const ROOM_CREATION_LIMIT = 64 * 1024
 const START_TIMEOUT = 14_000
 const RUTUBE_START_TIMEOUT = 38_000
 export const COOKIE_NAME = 'nrave_session'
-export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|replace-guest|close|source|suggestion|queue|search|socket)$/
+export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|replace-guest|close|source|suggestion|queue|socket)$/
 const DEFAULT_CONTROL = { role: 'host', version: 0 }
 
 export function sessionCookie(cookies = '') {

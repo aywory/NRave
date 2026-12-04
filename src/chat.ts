@@ -1,5 +1,5 @@
 import { CHAT_HISTORY, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, type ChatEntry, type ChatReaction } from '../shared/chat.js'
-import type { ChatUpdate, Connection, Presence, Role } from './sync.js'
+import type { ChatUpdate, Connection, Presence, Role } from './room-protocol.js'
 
 const adjectives = ['Лунный', 'Северный', 'Рыжий', 'Тихий', 'Синий', 'Зимний', 'Солнечный', 'Янтарный', 'Лесной', 'Мятный', 'Серебряный', 'Пушистый']
 const animals = ['Енот', 'Лис', 'Филин', 'Кит', 'Кот', 'Барс', 'Сокол', 'Волк', 'Дельфин', 'Тигр', 'Ёж', 'Кролик']

@@ -22,8 +22,20 @@ async function retryTransfer<T>(send: () => Promise<T>, signal: AbortSignal) {
     } catch (error) {
       signal.throwIfAborted()
       const status = error instanceof UploadError ? error.status : 0
-      if (attempt >= 2 || (status && status !== 429 && (status < 500 || status === 507))) throw error
-      await new Promise((resolve) => window.setTimeout(resolve, 500 * (attempt + 1)))
+      const busy = status === 429
+      if (attempt >= (busy ? 4 : 2) || (!busy && status && (status < 500 || status === 507))) throw error
+      const delay = (busy ? 2000 : 500) * (attempt + 1)
+      await new Promise<void>((resolve, reject) => {
+        const cancel = () => {
+          window.clearTimeout(timer)
+          reject(signal.reason)
+        }
+        const timer = window.setTimeout(() => {
+          signal.removeEventListener('abort', cancel)
+          resolve()
+        }, delay)
+        signal.addEventListener('abort', cancel, { once: true })
+      })
     }
   }
 }

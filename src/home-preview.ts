@@ -1,6 +1,6 @@
 import springPoster from './assets/home-spring-poster.webp'
-import { bindPlatformPanel } from './platform-picker.js'
-import { mediaToolbarMarkup } from './room-media.js'
+import { bindPlatformPanel } from './platform-panel.js'
+import { mediaToolbarMarkup } from './media-toolbar.js'
 
 const springId = '3d95fb3d-c866-42c8-9db1-fe82f48ccb95'
 const springVideo = `https://video.blender.org/object-storage/web_videos/${springId}-720.mp4#t=31,48`

@@ -1,6 +1,6 @@
 import { PLAYBACK_END_WINDOW_SECONDS, positionAt } from '../shared/playback.js'
-import { VIDEO_QUEUE_LIMIT } from '../shared/video-queue.js'
-import { MediaError, selectMedia, selectResumeMedia, videoTitle } from './media.js'
+import { needsYoutubeMetadata, VIDEO_QUEUE_LIMIT } from '../shared/video-queue.js'
+import { MediaError, selectMedia, selectResumeMedia, videoTitle, videoTitleKey } from './media.js'
 import { detachRoomFiles } from './room-files.js'
 import { changeSource, playbackSnapshot, prepareStart, stagePlayback, startWaitingFor } from './room-state.js'
 
@@ -11,8 +11,18 @@ export function videoQueueSnapshot(room) {
 export async function restoreVideoQueue(entries, lookupYoutube) {
   if (!Array.isArray(entries)) return []
   const items = await Promise.all(entries.slice(0, VIDEO_QUEUE_LIMIT).map(async (entry) => {
+    const title = videoTitle(entry?.title)
     try {
-      const selection = await selectResumeMedia({ resume: entry }, lookupYoutube, async () => videoTitle(entry?.title))
+      const selection = await selectResumeMedia({ resume: entry }, async (id) => {
+        try {
+          return await lookupYoutube(id)
+        } catch (error) {
+          if (!(error instanceof MediaError) || (error.status !== 429 && (error.status < 500 || error.status >= 600))) throw error
+          // Leave duration unset until YouTube can verify that the video is playable.
+          return { title: title || 'YouTube' }
+        }
+      })
+      if (title && videoTitleKey(selection.media)) selection.media.title = title
       return { id: crypto.randomUUID(), ...selection }
     } catch (error) {
       if (!(error instanceof MediaError)) throw error
@@ -22,20 +32,45 @@ export async function restoreVideoQueue(entries, lookupYoutube) {
   return items.filter(Boolean)
 }
 
-export async function readVideoQueueAction(input, lookupYoutube) {
+export async function readVideoQueueAction(input, lookupYoutube, room) {
   const action = input?.action
   if (action === 'add' || action === 'select') {
     const selection = await selectMedia({ url: input.url }, lookupYoutube)
     return { action, url: input.url.trim(), item: { id: crypto.randomUUID(), ...selection } }
   }
   if ((action === 'play' || action === 'remove') && typeof input.id === 'string' && /^[a-f0-9-]{36}$/.test(input.id)) {
-    return { action, id: input.id }
+    const command = { action, id: input.id }
+    const item = action === 'play' && room.videoQueue?.find(({ id }) => id === command.id)
+    if (!item || !needsYoutubeMetadata(item.media)) return command
+    const { mediaVersion, sourceRequest } = room
+    const metadata = await lookupYoutube(item.media.id)
+    return { ...command, mediaVersion, sourceRequest, media: { ...item.media, ...metadata } }
   }
   throw new MediaError('Действие с очередью недоступно.', 400)
 }
 
 function queueChanged(room) {
   room.queueRevision = (room.queueRevision ?? 0) + 1
+}
+
+export function applyVideoTitles(room, titles) {
+  const withTitle = (media) => {
+    const title = titles.get(videoTitleKey(media))
+    return title && title !== media.title ? { ...media, title } : media
+  }
+  const current = withTitle(room.media)
+  const playbackChanged = current !== room.media
+  room.media = current
+
+  let queueTitleChanged = false
+  for (const item of room.videoQueue ?? []) {
+    const media = withTitle(item.media)
+    if (media === item.media) continue
+    item.media = media
+    queueTitleChanged = true
+  }
+  if (queueTitleChanged) queueChanged(room)
+  return { changed: playbackChanged || queueTitleChanged, playbackChanged, queueTitleChanged }
 }
 
 function openVideo(room, selection, now, autoplay) {
@@ -91,6 +126,13 @@ export function applyVideoQueueAction(room, command, now, lead) {
     queueChanged(room)
     return { changed: true }
   }
+  const item = items[index]
+  if (needsYoutubeMetadata(item.media)) {
+    if (!command.media || command.mediaVersion !== room.mediaVersion || command.sourceRequest !== room.sourceRequest) {
+      throw new MediaError('Видео в комнате изменилось. Попробуйте ещё раз.', 409)
+    }
+    items[index] = { ...item, media: command.media }
+  }
   room.sourceRequest += 1
   return playQueuedVideo(room, index, now, lead)
 }
@@ -110,7 +152,8 @@ export function advanceVideoQueue(room, observedRevision, now, observedPosition)
     && (observedRevision === state.revision || observedRevision === state.revision - 1)
   const playingAtEnd = !room.pending.length && state.revision === observedRevision && state.playing && (atEnd || reportedEnd)
   if (!finalPause && !playingAtEnd) return
-  if (room.videoQueue?.length) return playQueuedVideo(room, 0, now)
+  const next = room.videoQueue?.findIndex(({ media }) => !needsYoutubeMetadata(media)) ?? -1
+  if (next >= 0) return playQueuedVideo(room, next, now)
   if (provider === 'rutube') {
     room.pending = []
     room.active = { revision: state.revision + 1, position: duration, effectiveAt: now, playing: false, action: 'pause' }

@@ -12,7 +12,7 @@
     "build:extension": "node scripts/build-extension.mjs",
     "build:site": "tsc --noEmit && vite build --outDir dist/client && node scripts/build-sites.mjs",
     "start": "node server.js",
-    "test": "npm run build && node --test tests/watch-together.test.js"
+    "test": "npm run build && node --test --test-concurrency=1 tests/room-files.test.js tests/video-queue.test.js tests/watch-together.test.js tests/platform-picker.test.js"
   },
   "dependencies": {
     "entities": "9.0.0",

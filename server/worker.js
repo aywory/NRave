@@ -2,6 +2,7 @@ import { handleRoomRequest } from './worker-rooms.js'
 import { byteRange } from './byte-range.js'
 
 const ROOM_PAGE = /^\/r\/[A-Za-z0-9_-]{16}\/?$/
+const DOWNLOAD_PAGE = /^\/download\/?$/
 const LEGACY_ORIGIN = 'https://nrave.epic-mouse-9960.chatgpt.site'
 const PUBLIC_HOME = 'https://nrave.onrender.com/'
 
@@ -38,9 +39,11 @@ async function mediaResponse(request, assets, url, type) {
 export default {
   async fetch(request, env, context) {
     const url = new URL(request.url)
+    const isDownload = DOWNLOAD_PAGE.test(url.pathname)
     if (url.origin === LEGACY_ORIGIN) {
-      if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
-        return new Response(null, { status: 307, headers: { Location: PUBLIC_HOME, 'Cache-Control': 'no-store' } })
+      if ((url.pathname === '/' || isDownload) && (request.method === 'GET' || request.method === 'HEAD')) {
+        const location = isDownload ? new URL('/download' + url.search, PUBLIC_HOME).href : PUBLIC_HOME
+        return new Response(null, { status: 307, headers: { Location: location, 'Cache-Control': 'no-store' } })
       }
       if (url.pathname === '/api/rooms' && request.method === 'POST') {
         return Response.json({ error: 'Новые комнаты открываются на nrave.onrender.com. Перейдите на главную страницу.' },
@@ -51,7 +54,7 @@ export default {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } })
     }
-    const isPage = url.pathname === '/' || url.pathname === '/privacy' || /^\/download\/?$/.test(url.pathname) || ROOM_PAGE.test(url.pathname)
+    const isPage = url.pathname === '/' || url.pathname === '/privacy' || isDownload || ROOM_PAGE.test(url.pathname)
     if (isPage) url.pathname = '/'
     const media = url.pathname.match(/^\/demo\.(mp4|webm)$/)
     if (media) url.pathname = `/media${url.pathname}`

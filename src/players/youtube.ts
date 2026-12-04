@@ -1,0 +1,174 @@
+import type { MediaSource } from '../../shared/playback.js'
+import { iframeActions, iframeFor, loadSdk } from './iframe.js'
+import { validDuration, type Player, type Report } from './player.js'
+
+type Youtube = {
+  playVideo: () => void
+  pauseVideo: () => void
+  seekTo: (time: number, allowSeekAhead: boolean) => void
+  cueVideoById: (options: { videoId: string; startSeconds: number }) => void
+  getPlayerState: () => number
+  getCurrentTime: () => number
+  getDuration: () => number
+  getVideoUrl: () => string
+  isMuted: () => boolean
+  mute: () => void
+  unMute: () => void
+  destroy: () => void
+}
+
+type YoutubeEvents = {
+  onReady: (event: { target: Youtube }) => void
+  onStateChange: (event: { data: number }) => void
+  onError: (event: { data: number }) => void
+  onAutoplayBlocked: () => void
+}
+
+declare global {
+  interface Window {
+    YT?: { Player?: new (iframe: HTMLIFrameElement, options: { events: YoutubeEvents }) => Youtube }
+    onYouTubeIframeAPIReady?: () => void
+  }
+}
+
+function youtubeError(code: number) {
+  if (code === 100) return 'Ролик YouTube удалён или закрыт.'
+  if (code === 101 || code === 150) return 'Владелец ролика запретил воспроизведение на других сайтах.'
+  if (code === 153) return 'YouTube не принял адрес сайта. Откройте комнату напрямую в браузере.'
+  return 'YouTube не смог воспроизвести этот ролик.'
+}
+
+export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report): Player {
+  let api: Youtube | null = null
+  let iframe: HTMLIFrameElement | null = null
+  let ready = false
+  let destroyed = false
+  let error: string | null = null
+  let activation = false
+  let cue: number | null = null
+  let desiredMute = muted
+  let lastPosition: { time: number; at: number } | null = null
+  let requestedSeek: { position: number; until: number } | null = null
+  const videoId = media.id!
+  const actions = iframeActions(report)
+
+  // YouTube exposes the playhead through its API, with no seek event for the built-in timeline.
+  const monitorPosition = window.setInterval(() => {
+    if (!ready || !api || error || cue !== null || api.getPlayerState() === -1) return
+    const time = api.getCurrentTime()
+    if (!Number.isFinite(time)) return
+    const now = performance.now()
+    const previous = lastPosition
+    lastPosition = { time, at: now }
+    if (requestedSeek) {
+      if (Math.abs(time - requestedSeek.position) <= 0.65 || now >= requestedSeek.until) requestedSeek = null
+      return
+    }
+    if (previous && (time < previous.time - 0.65 || time - previous.time > Math.max(0.65, (now - previous.at) / 500 + 0.35))) {
+      report('seek', true)
+    }
+  }, 200)
+
+  function fail(detail: string) {
+    if (destroyed) return
+    window.clearTimeout(timeout)
+    error = detail
+    report()
+  }
+  const timeout = window.setTimeout(() => fail('Плеер YouTube не ответил. Проверьте доступ к YouTube и повторите загрузку.'), 18_000)
+  void loadSdk('https://www.youtube.com/iframe_api', () => Boolean(window.YT?.Player), true).then(() => {
+    if (destroyed) return
+    const url = new URL(`/embed/${videoId}`, 'https://www.youtube.com')
+    url.search = new URLSearchParams({ enablejsapi: '1', origin: location.origin, playsinline: '1', autoplay: '0' }).toString()
+    iframe = iframeFor(media, url)
+    stage.replaceChildren(iframe)
+    api = new window.YT!.Player!(iframe, { events: {
+      onReady(event) {
+        if (destroyed) return
+        window.clearTimeout(timeout)
+        error = null
+        ready = true
+        if (desiredMute) event.target.mute()
+        report()
+      },
+      onStateChange(event) {
+        if (destroyed) return
+        if (event.data === 1) {
+          const current = api?.getVideoUrl()
+          if (current) {
+            const activeId = new URL(current).searchParams.get('v')
+            if (activeId && activeId !== videoId) {
+              fail('В плеере YouTube открыт другой ролик. Вернитесь к видео комнаты.')
+              return
+            }
+          }
+          const startedAfterBlock = activation
+          activation = false
+          cue = null
+          actions.received('play', startedAfterBlock ? 'activated' : 'play')
+        } else if (event.data === 2) {
+          cue = null
+          actions.received('pause')
+        } else if (event.data === 0) report('ended')
+        else report()
+      },
+      onError: (event) => fail(youtubeError(event.data)),
+      onAutoplayBlocked() {
+        if (destroyed) return
+        activation = true
+        actions.clear('play')
+        report()
+      },
+    } })
+  }).catch(() => fail('Не удалось загрузить API плеера YouTube.'))
+
+  return {
+    read() {
+      const code = ready ? api?.getPlayerState() : undefined
+      const mode = !ready ? 'loading' : code === 1 ? 'playing' : code === 3 ? 'buffering' : code === 0 ? 'ended' : 'paused'
+      const duration = (ready && api ? validDuration(api.getDuration()) : null) ?? media.duration
+      const position = cue ?? (ready ? api?.getCurrentTime() ?? 0 : 0)
+      return { ready, seekable: ready && duration !== null, position, duration, mode, error, needsActivation: activation,
+        muted: ready ? api?.isMuted() : undefined }
+    },
+    play() {
+      activation = false
+      actions.expect('play')
+      api?.playVideo()
+    },
+    pause() {
+      actions.expect('pause')
+      api?.pauseVideo()
+    },
+    seek(position, playing) {
+      if (!api) return
+      requestedSeek = { position, until: performance.now() + 1800 }
+      const state = api.getPlayerState()
+      if (!playing && (state === -1 || state === 0 || state === 5)) {
+        cue = position
+        api.cueVideoById({ videoId, startSeconds: position })
+      } else {
+        cue = null
+        if (!playing && state !== 2) {
+          actions.expect('pause')
+          api.pauseVideo()
+        }
+        api.seekTo(position, true)
+      }
+    },
+    setMuted(value) {
+      desiredMute = value
+      if (ready) {
+        if (value) api?.mute()
+        else api?.unMute()
+      }
+    },
+    destroy() {
+      destroyed = true
+      window.clearTimeout(timeout)
+      window.clearInterval(monitorPosition)
+      api?.destroy()
+      iframe?.remove()
+    },
+  }
+}

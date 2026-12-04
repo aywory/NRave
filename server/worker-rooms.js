@@ -1,13 +1,12 @@
-import { MAX_DURATION, otherRole } from '../shared/playback.js'
 import { ROOM_FILES_LIMIT } from '../shared/uploads.js'
 import { saveableQueue } from '../shared/video-queue.js'
-import { MediaError, parseMediaLink, selectMedia, selectResumeMedia, youtubeMetadataLookup } from './media.js'
-import { ROOM_FILE_ROUTE, detachRoomFiles, discardRoomFiles, handleRoomFiles, sweepExpiredFiles } from './room-files.js'
-import { advanceVideoQueue, applyVideoQueueAction, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
-import { createVideoSearch } from './video-search.js'
+import { createVideoTitleLookup, MediaError, parseMediaLink, resolveVideoTitles, selectMedia, selectResumeMedia, youtubeMetadataLookup } from './media.js'
+import { ROOM_MESSAGE_LIMIT, checkControlCommand, checkPlaybackMessage, parseRoomCommand, roomMessageTooLarge } from './room-commands.js'
+import { ROOM_FILE_ROUTE, createRoomFileHandler, detachRoomFiles, discardRoomFiles, sweepExpiredFiles } from './room-files.js'
+import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_CREATION_LIMIT, ROOM_ROUTE, START_ERROR,
-  addChatMessage, canStartPlayback, changeSource, chatUpdatesSince, clearStart, controlsPlayback, emptyChat, newRoom,
+  addChatMessage, changeSource, chatUpdatesSince, clearStart, emptyChat, newRoom,
   playbackSnapshot, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, waitForPeer,
 } from './room-state.js'
@@ -15,11 +14,11 @@ import {
 const POLL_INTERVAL = 240
 const PEER_LEASE = 25_000
 const LEASE_REFRESH = 8000
-const MAX_MESSAGE = 8192
 const ROOM_ENDED = { error: 'Комната закрыта или срок её жизни истёк.' }
 const INVITE_REQUIRED = { error: 'Попросите ведущего прислать действующее приглашение.' }
 const HOST_ONLY = { error: 'Этим действием управляет ведущий.' }
-const searchVideos = createVideoSearch()
+const handleRoomFiles = createRoomFileHandler()
+const lookupVideoTitle = createVideoTitleLookup()
 
 function json(status, body, headers) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } })
@@ -38,7 +37,7 @@ async function hash(value) {
   return base64url(new Uint8Array(bytes))
 }
 
-async function readJson(request, limit = MAX_MESSAGE) {
+async function readJson(request, limit = ROOM_MESSAGE_LIMIT) {
   if (!request.body) return null
   const reader = request.body.getReader()
   const decoder = new TextDecoder()
@@ -156,6 +155,12 @@ async function updateRoom(db, id, transform, initial, reserveUpload = 0) {
   throw new Error('Room state changed repeatedly during an update')
 }
 
+function refreshVideoTitles(db, context, id, sources) {
+  const update = resolveVideoTitles(sources, lookupVideoTitle, (titles) =>
+    updateRoom(db, id, (room) => applyVideoTitles(room, titles)))
+  if (update) context.waitUntil(update)
+}
+
 async function createRoom(db, bucket, session, context, selection, videos) {
   const now = Date.now()
   const room = newRoom(token(12), session, now)
@@ -169,26 +174,23 @@ async function createRoom(db, bucket, session, context, selection, videos) {
   ])
   if (bucket) context.waitUntil(sweepExpiredFiles(bucket, now, expired.results.map(({ state }) => JSON.parse(state))))
   if (write.meta.changes !== 1) return json(503, { error: 'Достигнут предел открытых комнат.' })
+  refreshVideoTitles(db, context, room.id, [room.media, ...videos.map(({ media }) => media)])
   return json(201, { id: room.id })
 }
 
-async function roomAction(request, env, id, operation, session) {
+async function roomAction(request, env, id, operation, session, context) {
   const db = env.DB
   const current = await findRoom(db, id, Date.now())
   if (!current) return json(404, ROOM_ENDED)
   const role = roleOf(current.room, session)
   if (operation === 'join' && role) return json(200, { role })
-  if (operation === 'search') {
-    if (!role) return json(403, { error: 'Поиск доступен участникам комнаты.' })
-    const results = await searchVideos(await readJson(request), env.NRAVE_YOUTUBE_API_KEY)
-    return json(200, { results })
-  }
   if (role !== 'host' && operation !== 'join' && !(operation === 'suggestion' && role === 'guest')) return json(403, HOST_ONLY)
 
   const input = await readJson(request)
   if (operation === 'queue') {
-    const command = await readVideoQueueAction(input, youtubeMetadataLookup(env.NRAVE_YOUTUBE_API_KEY))
+    const command = await readVideoQueueAction(input, youtubeMetadataLookup(env.NRAVE_YOUTUBE_API_KEY), current.room)
     const result = await updateRoom(db, id, (room, now) => applyVideoQueueAction(room, command, now, leadTime(room)))
+    if (result) refreshVideoTitles(db, context, id, [result.sourceChanged ? result.room.media : command.item?.media])
     await discardRoomFiles(env.BUCKET, result?.files)
     return result ? json(200, { ok: true, placement: result.placement }) : json(404, ROOM_ENDED)
   }
@@ -206,6 +208,7 @@ async function roomAction(request, env, id, operation, session) {
       if (typeof input?.url === 'string' && input.url.trim() === room.suggestion?.url) room.suggestion = null
       return { changed: true, files }
     })
+    if (result?.changed && !result.response) refreshVideoTitles(db, context, id, [result.room.media])
     await discardRoomFiles(env.BUCKET, result?.files)
     return result ? result.response ?? json(200, { ok: true }) : json(404, ROOM_ENDED)
   }
@@ -289,9 +292,7 @@ async function openSocket(db, bucket, id, session) {
   let lastQueueRevision = -1
   let lastPull = -Infinity
   let pullQueued = false
-  let controlWindow = 0
-  let controls = 0
-  let newestCommand = 0
+  let controlState
 
   function send(message) {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
@@ -361,16 +362,18 @@ async function openSocket(db, bucket, id, session) {
         const chat = addChatMessage(room, role, message, time)
         return { changed: touch || Boolean(chat?.update), response: chat?.response }
       }
-      if (message.type === 'transfer-control' && role === 'host') {
+      const validation = checkPlaybackMessage(room, role, message)
+      if (validation === 'stale') return { changed: touch, response: playbackSnapshot(room, time) }
+      if (validation !== 'accepted') return { changed: touch }
+
+      if (message.type === 'transfer-control') {
         if (setPlaybackController(room, message.role, message.controlVersion, message.guestEpoch)) {
           room.pauseAt = null
           return { changed: true }
         }
         return { changed: touch, response: playbackSnapshot(room, time) }
       }
-      if (message.mediaVersion !== room.mediaVersion) return { changed: touch, response: playbackSnapshot(room, time) }
-      const ownsPlayback = controlsPlayback(room, role, message.controlVersion)
-      if (message.type === 'ended' && ownsPlayback) return advanceVideoQueue(room, message.observedRevision, time, message.position) ?? { changed: touch }
+      if (message.type === 'ended') return advanceVideoQueue(room, message.observedRevision, time, message.position) ?? { changed: touch }
       if (message.type === 'ready') {
         const changed = updatePlayerReadiness(peer, message, time)
         if (changed && Number.isFinite(message.rtt)) peer.rtt = Math.min(1500, Math.max(0, message.rtt))
@@ -378,38 +381,29 @@ async function openSocket(db, bucket, id, session) {
         return { changed: touch || changed || playbackChanged }
       } else if (message.type === 'wait-for-peer') {
         return { changed: waitForPeer(room, role, time, leadTime(room)) || touch }
-      } else if (message.type === 'prepared' && room.start?.id === message.startId) {
+      } else if (message.type === 'prepared') {
         startWaitingFor(room, role, false)
         finishStart(room, time)
-      } else if (message.type === 'duration' && (role === 'host' || ownsPlayback) && room.media.duration === null
-        && Number.isFinite(message.duration) && message.duration > 0 && message.duration <= MAX_DURATION) {
+      } else if (message.type === 'duration') {
         room.media.duration = message.duration
-      } else if (message.type === 'control' && ownsPlayback) {
+      } else if (message.type === 'control') {
+        const command = checkControlCommand(room, role, message, controlState, time)
+        if (!command) return { changed: touch }
+        if (command.limited) return { changed: touch, response: playbackSnapshot(room, time) }
+        if (!command.allowed) return { changed: touch, control: command.state }
         const { action, position, observedRevision } = message
-        if (!Number.isSafeInteger(message.id) || message.id <= newestCommand
-          || (action !== 'play' && action !== 'pause' && (action !== 'seek' || !Number.isFinite(position)))) return { changed: touch }
-        if (controlWindow + 1000 <= time) {
-          controlWindow = time
-          controls = 0
-        }
-        if (controls >= 12) return { changed: touch, response: playbackSnapshot(room, time) }
-        if (action === 'play' && !canStartPlayback(room)) return { changed: touch }
-        const prepare = room.media.provider === 'youtube' || Boolean(room.file)
-        if (action === 'play' && prepare && room.peers[otherRole(role)]?.ready) prepareStart(room, position, observedRevision, time)
+        if (command.prepare) prepareStart(room, position, observedRevision, time)
         else {
           clearStart(room)
           stagePlayback(room, action, position, observedRevision, time, leadTime(room))
         }
-        return { changed: true, command: message.id }
+        return { changed: true, control: command.state }
       } else return { changed: touch }
       return { changed: true }
     }, current)
     if (!result) return close(4004, 'room-closed')
     if (result.close) return close(result.close, 'room-peer-changed')
-    if (result.command) {
-      newestCommand = result.command
-      controls += 1
-    }
+    if (result.control) controlState = result.control
     expiresAt = result.room.peers[role].expiresAt
     if (resume || chatBehind || revision !== result.revision) publish(result.room, resume && message, cursor)
     revision = result.revision
@@ -419,18 +413,16 @@ async function openSocket(db, bucket, id, session) {
 
   socket.accept()
   socket.addEventListener('message', ({ data }) => {
-    if (typeof data !== 'string' || data.length > MAX_MESSAGE) {
+    if (typeof data !== 'string' || roomMessageTooLarge(data)) {
       close(1009, 'message-too-large')
       return
     }
-    let message
-    try { message = JSON.parse(data) } catch { return }
-    if (!message || typeof message !== 'object') return
-    if (message.type === 'ping' && Number.isFinite(message.clientTime)) {
+    const message = parseRoomCommand(data)
+    if (!message) return
+    if (message.type === 'ping') {
       send({ type: 'pong', clientTime: message.clientTime, serverTime: Date.now() })
       return
     }
-    if (message.type === 'resume' && (!Number.isSafeInteger(message.id) || !Number.isFinite(message.clientTime))) return
     const pull = message.type === 'pull' || message.type === 'chat-sync'
     if (pull) {
       const now = Date.now()
@@ -493,7 +485,7 @@ export async function handleRoomRequest(request, env, url, context) {
     }
     if (!route) return json(404, { error: 'Этот адрес недоступен.' })
     if (upgrade) return await openSocket(env.DB, env.BUCKET, route[1], session)
-    return await roomAction(request, env, route[1], route[2], session)
+    return await roomAction(request, env, route[1], route[2], session, context)
   } catch (error) {
     if (error instanceof MediaError) return json(error.status, { error: error.message })
     console.error('NRAVE room request failed', error.message)

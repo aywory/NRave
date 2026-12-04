@@ -7,8 +7,10 @@
     <meta name="description" content="Приватная комната для совместного просмотра видео вдвоём" />
     <title>NRAVE — совместный просмотр</title>
     <script>
-      if (location.origin === 'https://aywory.github.io' ||
-          (location.origin === 'https://nrave.epic-mouse-9960.chatgpt.site' && location.pathname === '/')) {
+      const legacySite = location.origin === 'https://nrave.epic-mouse-9960.chatgpt.site'
+      if (legacySite && /^\/download\/?$/.test(location.pathname)) {
+        location.replace('https://nrave.onrender.com/download' + location.search + location.hash)
+      } else if (location.origin === 'https://aywory.github.io' || (legacySite && location.pathname === '/')) {
         location.replace('https://nrave.onrender.com/')
       }
     </script>

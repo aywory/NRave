@@ -1,10 +1,9 @@
 import { MediaError, parseMediaLink } from '../shared/media-links.js'
 import type { MediaSource } from '../shared/playback.js'
-import { UPLOAD_LIMIT_MIB } from '../shared/uploads.js'
-import { saveableQueue, VIDEO_QUEUE_LIMIT, type VideoQueue } from '../shared/video-queue.js'
-import { bindPlatformPicker, platformPickerMarkup } from './platform-picker.js'
+import { needsYoutubeMetadata, saveableQueue, VIDEO_QUEUE_LIMIT, type VideoQueue } from '../shared/video-queue.js'
+import { bindPlatformPicker } from './platform-picker.js'
 import { saveQueue } from './room-preferences.js'
-import type { Role, Suggestion } from './sync.js'
+import type { Role, Suggestion } from './room-protocol.js'
 
 function platform(media: MediaSource) {
   if (media.provider === 'file') {
@@ -21,37 +20,6 @@ function queueTitle(media: MediaSource, service: string, index: number) {
   if (media.provider !== 'file' || media.url.startsWith('/')) return media.title
   const filename = new URL(media.url).pathname.split('/').at(-1) || media.title
   try { return decodeURIComponent(filename) } catch { return filename }
-}
-
-export function mediaToolbarMarkup(host: boolean) {
-  const linkLabel = host ? 'Ссылка на видео' : 'Предложить видео'
-  const openLabel = host ? 'Открыть видео' : 'Отправить ведущему'
-  const linkForm = `<form id="media-form" class="media-link">
-      <label for="media-url" class="sr-only">${linkLabel}</label>
-      <input id="media-url" name="url" type="url" inputmode="url" maxlength="2048" placeholder="${host ? 'Вставить ссылку на видео' : linkLabel}" autocomplete="off" required />
-      <span id="media-provider" class="media-provider" hidden></span>
-      ${host ? '<button id="media-queue-add" class="media-queue-add" type="button" aria-label="Добавить ссылку в очередь" title="Добавить ссылку в очередь" hidden><span aria-hidden="true">+</span> В очередь</button>' : ''}
-      <button id="media-submit" class="media-submit" type="submit" aria-label="${openLabel}" title="${openLabel}"><span class="media-arrow" aria-hidden="true"></span></button>
-    </form>
-    <p class="platform-status" id="media-link-feedback" role="status" hidden></p>`
-  const actions = `<div class="platform-actions">
-      ${host ? `<input id="media-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" aria-label="Файл с компьютера" hidden />
-        <button id="choose-file" class="platform-action" type="button" title="MP4 или WebM до ${UPLOAD_LIMIT_MIB} МиБ"><span class="upload-icon" aria-hidden="true"></span>Файл с ПК</button>` : ''}
-      <button id="queue-toggle" class="platform-action" type="button" aria-label="Очередь видео" title="Очередь видео" aria-expanded="false" aria-controls="room-queue"><span class="queue-icon" aria-hidden="true"></span>Очередь<span id="queue-count" class="queue-count" aria-hidden="true" hidden></span></button>
-    </div>
-    <section id="room-queue" class="video-queue" aria-label="Очередь" hidden>
-        ${host ? '<button id="queue-skip" class="button secondary queue-skip" type="button" aria-label="Пропустить текущее видео" title="Включить следующее видео" disabled>Пропустить <span aria-hidden="true">⏭</span></button>' : ''}
-        ${host ? '<div id="source-suggestion" class="source-suggestion" hidden><div><strong>Гость предложил видео</strong><span id="suggestion-title"></span></div><div class="suggestion-actions"><button id="open-suggestion" class="button secondary" type="button">Открыть</button><button id="queue-suggestion" class="button secondary" type="button">В очередь</button><button id="dismiss-suggestion" class="text-button" type="button">Отклонить</button></div></div>' : ''}
-        <p id="queue-empty" class="queue-empty">Очередь пуста</p>
-        <ol id="queue-items" class="queue-items" aria-label="Видео в очереди"></ol>
-    </section>`
-  return `<div id="media-toolbar" class="media-toolbar">
-    ${platformPickerMarkup(`${linkForm}${actions}`)}
-    <div id="media-notice" class="media-popover media-notice" hidden>
-      <p id="media-feedback" role="status"></p>
-      ${host ? '<progress id="upload-progress" max="100" value="0" aria-label="Загрузка файла" hidden></progress><button id="cancel-upload" class="text-button" type="button" hidden>Отменить загрузку</button>' : ''}
-    </div>
-  </div>`
 }
 
 type MediaRequest = <T>(path: string, body?: object) => Promise<T>
@@ -143,6 +111,22 @@ export function bindRoomMedia(
     drawer.classList.toggle('queue-opening', open)
     drawer.hidden = !open
     toggle.setAttribute('aria-expanded', String(open))
+  }
+
+  function updateQueueLabels(row: Element, media: MediaSource, index: number) {
+    const service = platform(media)
+    const name = queueTitle(media, service, index)
+    const needsCheck = needsYoutubeMetadata(media)
+    const title = row.querySelector('strong')!
+    title.textContent = name
+    title.title = name
+    row.querySelector('.queue-platform')!.textContent = needsCheck ? `${service} · нужна проверка` : service
+    const play = row.querySelector<HTMLButtonElement>('.queue-play')
+    if (play) {
+      play.title = needsCheck ? 'Проверить и включить' : 'Включить'
+      play.setAttribute('aria-label', `Включить ${name}`)
+      row.querySelector('.queue-remove')!.setAttribute('aria-label', `Убрать из очереди ${name}`)
+    }
   }
 
   function showFeedback(text: string, error = false, temporary = false) {
@@ -323,12 +307,18 @@ export function bindRoomMedia(
     },
     setQueue(value: VideoQueue) {
       if (value.revision <= queue.revision) return
+      const sameItems = value.items.length === queue.items.length
+        && value.items.every(({ id }, index) => id === queue.items[index].id)
       queue = value
       // An untouched, empty room should not clear the last saved queue.
       if (host && (value.revision > 0 || value.items.length > 0)) saveQueue(saveableQueue(value.items))
       count.textContent = String(value.items.length)
       count.hidden = !value.items.length
       empty.hidden = Boolean(value.items.length)
+      if (sameItems) {
+        value.items.forEach(({ media }, index) => updateQueueLabels(items.children[index], media, index))
+        return
+      }
       if (items.contains(document.activeElement)) toggle.focus({ preventScroll: true })
       dismissRemoval()
       items.replaceChildren(...value.items.map(({ id, media }, index) => {
@@ -338,29 +328,20 @@ export function bindRoomMedia(
         row.append(line)
         const copy = document.createElement('div')
         copy.className = 'queue-copy'
-        const title = document.createElement('strong')
-        const service = platform(media)
-        const name = queueTitle(media, service, index)
-        title.textContent = name
-        title.title = name
         const label = document.createElement('span')
         label.className = 'queue-platform'
-        label.textContent = service
-        copy.append(title, label)
+        copy.append(document.createElement('strong'), label)
         line.append(copy)
         if (host) {
           const play = document.createElement('button')
           play.className = 'queue-item-button queue-play'
           play.type = 'button'
-          play.title = 'Включить'
-          play.setAttribute('aria-label', `Включить ${name}`)
           play.innerHTML = '<span class="play-icon" aria-hidden="true"></span>'
           play.addEventListener('click', () => void change('queue', { action: 'play', id }, { close: true }))
           const remove = document.createElement('button')
           remove.className = 'queue-item-button queue-remove'
           remove.type = 'button'
           remove.title = 'Убрать из очереди'
-          remove.setAttribute('aria-label', `Убрать из очереди ${name}`)
           remove.textContent = '×'
 
           const confirm = document.createElement('div')
@@ -393,6 +374,7 @@ export function bindRoomMedia(
           line.append(play, remove)
           row.append(confirm)
         }
+        updateQueueLabels(row, media, index)
         return row
       }))
       updateControls()

@@ -1,7 +1,8 @@
-import { parseMediaLink } from '../shared/media-links.js'
-import { uploadedVideoTitle } from '../shared/uploads.js'
-import { watchAppUpdates } from './app-updates.js'
-import type { DownloadInfo, DownloadVariant } from './download-media.js'
+import { header } from '../site-shell.js'
+import { parseMediaLink } from '../../shared/media-links.js'
+import { uploadedVideoTitle } from '../../shared/uploads.js'
+import { watchAppUpdates } from '../app-updates.js'
+import type { DownloadInfo, DownloadVariant } from '../download-media.js'
 
 type ProviderDownload = {
   title: string
@@ -51,9 +52,9 @@ function qualityRow(label: string, dimensions: string, container: string, contro
   return item
 }
 
-export function showDownload(app: HTMLElement, header: string) {
+export function showDownload(app: HTMLElement) {
   document.title = 'Скачать видео — NRAVE'
-  app.innerHTML = `${header}<main class="shell download-page">
+  app.innerHTML = `${header()}<main class="shell download-page">
     <h1>Скачать видео</h1>
     <p class="download-hint" id="download-hint">Вставьте ссылку на VK Видео, RUTUBE, MP4 или WebM, чтобы выбрать разрешение.</p>
     <div class="download-card">
@@ -91,7 +92,7 @@ export function showDownload(app: HTMLElement, header: string) {
   const openFile = app.querySelector<HTMLAnchorElement>('#download-original-source')!
   const save = app.querySelector<HTMLAnchorElement>('#save-video')!
   let operation: AbortController | null = null
-  let tools: typeof import('./download-media.js') | undefined
+  let tools: typeof import('../download-media.js') | undefined
 
   function report(message: string, error = false) {
     notice.textContent = message
@@ -237,7 +238,7 @@ export function showDownload(app: HTMLElement, header: string) {
       return
     }
     void run('Проверяем видео…', async (signal) => {
-      tools ??= await import('./download-media.js')
+      tools ??= await import('../download-media.js')
       let info: DownloadInfo
       try {
         info = await tools.inspectDownload(url, signal)

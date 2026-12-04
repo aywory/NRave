@@ -3,10 +3,9 @@ import { createServer } from 'node:http'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRoomService } from './rooms.js'
-import { youtubeMetadataLookup } from './media.js'
+import { createVideoTitleLookup, youtubeMetadataLookup } from './media.js'
 import { byteRange } from './byte-range.js'
 import { createDownloadService } from './downloads.js'
-import { createVideoSearch } from './video-search.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const roomPage = /^\/r\/[A-Za-z0-9_-]{16}\/?$/
@@ -63,7 +62,8 @@ function sendFile(request, response, path, bytes) {
 
 export async function startServer({
   host = '127.0.0.1', port = 4173, dev = false, publicOrigin,
-  youtubeApiKey = process.env.NRAVE_YOUTUBE_API_KEY, youtubeRequest, rutubeSearchRequest, downloadRequest,
+  youtubeApiKey = process.env.NRAVE_YOUTUBE_API_KEY, youtubeRequest, downloadRequest,
+  videoTitleRequest,
 } = {}) {
   const assetRoot = join(root, dev ? 'public' : 'dist')
   const [webm, mp4, poster, index] = await Promise.all([
@@ -75,9 +75,8 @@ export async function startServer({
   let origin
   let vite
   const allowedOrigins = new Set()
-  const search = createVideoSearch({ youtubeRequest, rutubeRequest: rutubeSearchRequest })
   const rooms = createRoomService((value) => allowedOrigins.has(value), youtubeMetadataLookup(youtubeApiKey, youtubeRequest),
-    (input) => search(input, youtubeApiKey))
+    createVideoTitleLookup(videoTitleRequest, { coalesce: true }))
   const downloads = createDownloadService((value) => allowedOrigins.has(value), downloadRequest)
 
   async function respond(request, response) {

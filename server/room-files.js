@@ -8,6 +8,8 @@ const FILE_PREFIX = 'room-video/'
 const FILE_MISSING = { error: 'Файл недоступен в этой комнате.' }
 const UPLOAD_MISSING = { error: 'Эта загрузка уже завершена или отменена. Выберите файл ещё раз.' }
 const REQUEST_LIMIT = 16 * 1024
+const MAX_ACTIVE_UPLOADS = 4
+const UPLOAD_BUSY = { error: 'Другие части видео ещё обрабатываются. Повторите попытку чуть позже.' }
 const STORAGE_BUSY = { error: 'Временное хранилище NRAVE заполнено. Попробуйте позже.' }
 
 export const ROOM_FILE_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(?:uploads(?:\/([a-f0-9]{32})(?:\/([1-9]\d{0,2}))?)?|file\/([a-f0-9]{32}))$/
@@ -129,7 +131,7 @@ async function readVideo(request, bucket, file) {
   return new Response(head ? null : object.body, { status: range ? 206 : 200, headers })
 }
 
-async function beginUpload(request, bucket, initial, apply) {
+async function beginUpload(request, bucket, initial, apply, createUpload) {
   const input = await readFileJson(request)
   const type = typeof input?.name === 'string' && videoFileType(input.name)
   if (!type) return json(415, { error: 'Выберите видео в формате MP4 или WebM.' })
@@ -149,10 +151,12 @@ async function beginUpload(request, bucket, initial, apply) {
   if (initial.file?.id === input.id || initial.upload?.id === input.id) return json(409, UPLOAD_MISSING)
   const title = uploadedVideoTitle(input.name)
   const key = newStorageKey(initial)
-  const created = await bucket.createMultipartUpload(key, { httpMetadata: { contentType: type } })
+  const created = await createUpload(key, input.size, type)
+  if (!created) return json(507, STORAGE_BUSY)
   const upload = { id: input.id, key, storageId: created.uploadId, title, type, size: input.size, position }
   let accepted
   try {
+    if (request.signal.aborted) return json(409, UPLOAD_MISSING)
     const result = await apply((room) => {
       if (room.file?.id === upload.id) return { conflict: true }
       if (room.upload?.id === upload.id) {
@@ -230,7 +234,15 @@ async function completeUpload(request, bucket, upload, apply) {
   return json(200, { ok: true })
 }
 
-export async function handleRoomFiles(request, route, { bucket, room, session, apply }) {
+export function createRoomFileHandler() {
+  const activeUploads = new Set()
+  return (request, route, options) => handleRoomFiles(request, route, options, activeUploads)
+}
+
+async function handleRoomFiles(request, route, {
+  bucket, room, session, apply,
+  createUpload = (key, _size, type) => bucket.createMultipartUpload(key, { httpMetadata: { contentType: type } }),
+}, activeUploads) {
   const [, , uploadId, part, fileId] = route
   const role = room && roleOf(room, session)
   if (!role) return json(404, FILE_MISSING)
@@ -242,11 +254,11 @@ export async function handleRoomFiles(request, route, { bucket, room, session, a
   if (role !== 'host') return json(403, { error: 'Видео с компьютера загружает ведущий.' })
   if (!bucket) return json(503, { error: 'Хранилище видео временно недоступно.' })
 
+  let processing = false
   try {
-    if (!uploadId && request.method === 'POST') return await beginUpload(request, bucket, room, apply)
-    if (!uploadId) return new Response(null, { status: 405, headers: { Allow: 'POST' } })
+    if (!uploadId && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } })
     if (part && request.method !== 'PUT') return new Response(null, { status: 405, headers: { Allow: 'PUT' } })
-    if (!part && request.method === 'DELETE') {
+    if (uploadId && !part && request.method === 'DELETE') {
       const result = await apply((current) => {
         if (current.upload?.id !== uploadId) return
         const previous = { upload: current.upload }
@@ -257,12 +269,22 @@ export async function handleRoomFiles(request, route, { bucket, room, session, a
       return json(200, { ok: true })
     }
     if (!part && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST, DELETE' } })
-    if (!part && room.file?.id === uploadId) return json(200, { ok: true })
-    if (room.upload?.id !== uploadId) return json(409, UPLOAD_MISSING)
+    if (uploadId) {
+      if (!part && room.file?.id === uploadId) return json(200, { ok: true })
+      if (room.upload?.id !== uploadId) return json(409, UPLOAD_MISSING)
+    }
+
+    // Take a slot before reading a part into memory or assembling a file.
+    if (activeUploads.size >= MAX_ACTIVE_UPLOADS || activeUploads.has(room.id)) return json(429, UPLOAD_BUSY)
+    activeUploads.add(room.id)
+    processing = true
+    if (!uploadId) return await beginUpload(request, bucket, room, apply, createUpload)
     return part ? await storePart(request, bucket, room.upload, Number(part))
       : await completeUpload(request, bucket, room.upload, apply)
   } catch (error) {
     console.error('NRAVE upload failed', error.message)
     return json(503, { error: 'Не удалось передать файл. Проверьте соединение и повторите загрузку.' })
+  } finally {
+    if (processing) activeUploads.delete(room.id)
   }
 }

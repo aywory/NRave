@@ -45,7 +45,8 @@ export function trackWatchBookmark() {
         return
       }
       if (!Number.isFinite(progress.position) || progress.position < 1 || progress.position > MAX_DURATION
-        || (same && (saved?.position === progress.position || (!force && view.actualPlaying && performance.now() - lastWriteAt < 5000)))) return
+        || (same && saved?.title === progress.title
+          && (saved.position === progress.position || (!force && view.actualPlaying && performance.now() - lastWriteAt < 5000)))) return
       localStorage.setItem(storageKey, JSON.stringify(bookmark))
       saved = bookmark
       lastWriteAt = performance.now()

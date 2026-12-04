@@ -5,6 +5,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { chromium, firefox, devices, webkit } from 'playwright'
 import { startServer } from '../server/index.js'
 import { parseMediaLink, publicVideoTitle, selectMedia, youtubeMetadataLookup } from '../server/media.js'
+import { checkControlCommand, checkPlaybackMessage, parseRoomCommand, roomMessageTooLarge } from '../server/room-commands.js'
 import { addChatMessage, changeSource, chatUpdatesSince, emptyChat, newRoom, observeRutubePlayback, presence, stagePlayback, updateChatReaction, updateChatTyping } from '../server/room-state.js'
 import { advanceVideoQueue } from '../server/video-queue.js'
 import siteWorker from '../server/worker.js'
@@ -23,6 +24,33 @@ const LIVE_SOURCES = {
   'vk-sdk': { link: 'https://vkvideo.ru/video-10_20', provider: 'vk', fixture: true },
   rutube: { link: process.env.NRAVE_TEST_RUTUBE_URL ?? `https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`, provider: 'rutube' },
 }
+
+test('Проверка команд учитывает формат, права, версии и повторы', () => {
+  const room = newRoom('test-room', 'host', 0)
+  const seek = { type: 'control', action: 'seek', id: 1, position: 15, mediaVersion: 0, controlVersion: 0 }
+  assert.deepEqual(parseRoomCommand(JSON.stringify(seek)), seek)
+  assert.equal(parseRoomCommand('{'), null)
+  assert.equal(parseRoomCommand('{"type":"resume","id":"1","clientTime":0}'), null)
+  assert.equal(parseRoomCommand('{"type":"unknown"}'), null)
+  assert.equal(roomMessageTooLarge('я'.repeat(4096)), false)
+  assert.equal(roomMessageTooLarge('я'.repeat(4097)), true)
+  assert.equal(checkPlaybackMessage(room, 'host', seek), 'accepted')
+  assert.equal(checkPlaybackMessage(room, 'guest', seek), 'ignored')
+  assert.equal(checkPlaybackMessage(room, 'host', { ...seek, mediaVersion: 1 }), 'stale')
+  assert.equal(checkPlaybackMessage(room, 'host', { ...seek, controlVersion: 1 }), 'ignored')
+  assert.equal(checkPlaybackMessage(room, 'guest', { type: 'prepared', mediaVersion: 0 }), 'ignored')
+  assert.equal(checkControlCommand(room, 'host', { ...seek, position: undefined }, undefined, 0), null)
+
+  let state
+  for (let id = 1; id <= 12; id += 1) {
+    const command = checkControlCommand(room, 'host', { ...seek, id }, state, 0)
+    assert.ok(command?.allowed)
+    state = command.state
+  }
+  assert.equal(checkControlCommand(room, 'host', seek, state, 999), null)
+  assert.equal(checkControlCommand(room, 'host', { ...seek, id: 13 }, state, 999).limited, true)
+  assert.equal(checkControlCommand(room, 'host', { ...seek, id: 13 }, state, 1000).state.count, 1)
+})
 
 test('Часы RUTUBE учитывают фактическую позицию ведущего и сохраняют новые команды', () => {
   const room = newRoom('test-room', 'host', 0)
@@ -92,7 +120,7 @@ test('Распознавание ссылок и проверка метадан
   await assert.rejects(youtubeMetadataLookup('')(SAMPLE_YOUTUBE_ID), /нужен ключ/)
 })
 
-test('Названия VK Видео и RUTUBE сохраняются при выборе ссылки', async () => {
+test('Названия VK Видео и RUTUBE получаются по проверенным адресам', async () => {
   const vk = 'https://vkvideo.ru/video-10_20'
   const rutube = `https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`
   const rutubePrivate = `https://rutube.ru/video/private/${SAMPLE_RUTUBE_ID}/?p=test-only`
@@ -113,14 +141,81 @@ test('Названия VK Видео и RUTUBE сохраняются при в�
     }
     return Response.json({ title: 'Название ролика RUTUBE' })
   })
-  assert.equal((await selectMedia({ url: vk }, undefined, lookup)).media.title, 'Анна Каренина 2020')
-  const embed = await selectMedia({ url: 'https://vkvideo.ru/video_ext.php?oid=-10&id=20&hash=test-only&t=4' }, undefined, lookup)
-  assert.equal(embed.media.title, 'Анна Каренина 2020')
+  const selected = await selectMedia({ url: vk })
+  assert.equal(selected.media.title, 'VK Видео')
+  assert.equal(await lookup(selected.media), 'Анна Каренина 2020')
+  const embed = await selectMedia({ url: 'https://vkvideo.ru/video_ext.php?oid=-10&id=20&hash=test-only&t=4' })
+  assert.equal(await lookup(embed.media), 'Анна Каренина 2020')
   assert.equal(embed.position, 4)
-  assert.equal((await selectMedia({ url: rutube }, undefined, lookup)).media.title, 'Название ролика RUTUBE')
-  assert.equal((await selectMedia({ url: rutubePrivate }, undefined, lookup)).media.title, 'Название ролика RUTUBE')
-  const unavailable = (media) => publicVideoTitle(media, async () => new Response(null, { status: 503 }))
-  assert.equal((await selectMedia({ url: vk }, undefined, unavailable)).media.title, 'VK Видео')
+  assert.equal(await lookup(parseMediaLink(rutube).media), 'Название ролика RUTUBE')
+  assert.equal(await lookup(parseMediaLink(rutubePrivate).media), 'Название ролика RUTUBE')
+  assert.equal(await publicVideoTitle(selected.media, async () => new Response(null, { status: 503 })), '')
+})
+
+test('VK Видео и RUTUBE открываются до получения названия и обновляются из кеша', { timeout: 35_000 }, async (t) => {
+  const vk = 'https://vkvideo.ru/video-10_20'
+  const rutube = `https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`
+  const vkReady = Promise.withResolvers()
+  const rutubeReady = Promise.withResolvers()
+  const requests = []
+  const app = await startServer({
+    port: 0,
+    async videoTitleRequest(url) {
+      requests.push(url.hostname)
+      if (url.hostname === 'api.vk.com') {
+        await vkReady.promise
+        return Response.json({ response: { title: 'Название VK' } })
+      }
+      assert.equal(url.hostname, 'rutube.ru')
+      await rutubeReady.promise
+      return Response.json({ title: 'Название RUTUBE' })
+    },
+  })
+  t.after(async () => {
+    vkReady.resolve()
+    rutubeReady.resolve()
+    await app.close()
+  })
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(() => browser.close())
+  const host = await browser.newPage()
+  await host.route(/https:\/\/(?:vkvideo\.ru|rutube\.ru)\//, (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Тестовый плеер</title>' }))
+  await host.goto(app.origin)
+  await host.getByRole('button', { name: 'Новая комната', exact: true }).click()
+  await host.waitForURL(/\/r\/[A-Za-z0-9_-]{16}$/)
+  await host.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected')
+  const id = new URL(host.url()).pathname.split('/').at(-1)
+  const post = async (operation, data) => {
+    const result = await host.request.post(`${app.origin}/api/rooms/${id}/${operation}`, {
+      data, headers: { Origin: app.origin }, timeout: 5000,
+    })
+    assert.equal(result.status(), 200)
+  }
+  const waitForTitle = (title) => host.waitForFunction((expected) =>
+    document.getElementById('media-title')?.textContent === expected, title)
+
+  await post('source', { url: vk })
+  await waitForTitle('VK Видео')
+  await post('queue', { action: 'add', url: vk })
+  assert.deepEqual(requests, ['api.vk.com'])
+  await post('source', { url: rutube })
+  await waitForTitle('RUTUBE')
+  const frame = await host.locator('#player-stage iframe').elementHandle()
+  const queue = await openVideoQueue(host)
+  await queue.getByRole('button', { name: 'Убрать из очереди Видео 1', exact: true }).click()
+
+  vkReady.resolve()
+  await queue.getByText('Название VK', { exact: true }).waitFor()
+  assert.ok(await queue.getByRole('group', { name: 'Подтверждение удаления' }).isVisible())
+  assert.equal(await host.locator('#media-title').textContent(), 'RUTUBE')
+  rutubeReady.resolve()
+  await waitForTitle('Название RUTUBE')
+  assert.ok(await frame.evaluate((element) => element.isConnected && element.title === 'Название RUTUBE'))
+
+  await post('source', { url: vk })
+  await waitForTitle('Название VK')
+  assert.deepEqual(requests, ['api.vk.com', 'rutube.ru'])
 })
 
 test('Скачивание по страницам VK Видео и RUTUBE отдаёт выбранный MP4', { timeout: 45_000 }, async (t) => {
@@ -735,14 +830,52 @@ test('Реакции доходят до обеих сторон и восста
   assert.equal(updateChatReaction(room, 'guest', change), null)
 })
 
-test('Старая главная открывает NRAVE на Render', async () => {
+test('Прежние главная и скачивание ведут на Render, а ссылка комнаты открывается', async () => {
   const origin = 'https://nrave.epic-mouse-9960.chatgpt.site'
   const page = await siteWorker.fetch(new Request(origin))
   assert.equal(page.status, 307)
   assert.equal(page.headers.get('Location'), 'https://nrave.onrender.com/')
   assert.equal(page.headers.get('Cache-Control'), 'no-store')
+  for (const [path, method] of [['/download?from=old', 'GET'], ['/download/?from=old', 'HEAD']]) {
+    const download = await siteWorker.fetch(new Request(origin + path, { method }))
+    assert.equal(download.status, 307)
+    assert.equal(download.headers.get('Location'), 'https://nrave.onrender.com/download?from=old')
+    assert.equal(download.headers.get('Cache-Control'), 'no-store')
+  }
   const create = await siteWorker.fetch(new Request(`${origin}/api/rooms`, { method: 'POST' }))
   assert.equal(create.status, 409)
+  const room = await siteWorker.fetch(new Request(origin + '/r/' + 'a'.repeat(16)), {
+    ASSETS: { fetch: (request) => new Response(new URL(request.url).pathname) },
+  })
+  assert.equal(room.status, 200)
+  assert.equal(await room.text(), '/')
+  const oldSearch = await siteWorker.fetch(new Request(origin + '/api/rooms/' + 'a'.repeat(16) + '/search', {
+    method: 'POST', headers: { Origin: origin, Cookie: 'nrave_session=' + 'a'.repeat(43) },
+  }), {})
+  assert.equal(oldSearch.status, 404)
+})
+
+test('Главная, скачивание и конфиденциальность загружаются через отдельные входы', { timeout: 25_000 }, async (t) => {
+  const app = await startServer({ port: 0 })
+  t.after(app.close)
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const scripts = []
+  page.on('request', (request) => {
+    if (request.resourceType() === 'script') scripts.push(new URL(request.url()).pathname)
+  })
+  await page.goto(app.origin)
+  await page.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
+  assert.ok(scripts.some((path) => /^\/assets\/home-/.test(path)))
+  assert.ok(scripts.every((path) => !/^\/assets\/(room|download|privacy)-/.test(path)))
+
+  await page.goto(app.origin + '/download')
+  await page.getByRole('heading', { name: 'Скачать видео', exact: true }).waitFor()
+  assert.ok(scripts.some((path) => /^\/assets\/download-/.test(path)))
+  await page.goto(app.origin + '/privacy')
+  await page.getByRole('heading', { name: 'Конфиденциальность и условия' }).waitFor()
+  assert.ok(scripts.some((path) => /^\/assets\/privacy-/.test(path)))
 })
 
 test('Чат догоняет сообщения без перезагрузки комнаты', { timeout: 95_000 }, async (t) => {
