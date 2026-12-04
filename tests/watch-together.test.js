@@ -2503,10 +2503,12 @@ test('На широком экране видео и чат используют
   await openVideoQueue(host)
   await host.waitForFunction(() => {
     const queue = document.querySelector('#room-queue')
-    const toolbar = document.querySelector('#media-toolbar').getBoundingClientRect()
+    const videoButton = document.querySelector('#choose-video').getBoundingClientRect()
+    const menuButton = document.querySelector('#room-menu-toggle').getBoundingClientRect()
     const brand = document.querySelector('.room-header .brand').getBoundingClientRect()
     return !queue.hidden && queue.getBoundingClientRect().bottom <= innerHeight
-      && toolbar.left > brand.right && Math.abs(toolbar.top - brand.top) < 1
+      && videoButton.left > brand.right && Math.abs(videoButton.top - menuButton.top) < 1
+      && videoButton.right <= menuButton.left && menuButton.left - videoButton.right <= 8
       && document.querySelector('#player-stage').getBoundingClientRect().height >= 180
   }, undefined, { timeout: 5000 })
 })
@@ -2681,38 +2683,44 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     assert.equal(await guestToggle.getAttribute('aria-expanded'), 'false')
     await guest.getByRole('textbox', { name: 'Сообщение' }).blur()
 
-    for (const [width, height] of [[375, 812], [390, 844], [393, 852], [402, 874], [430, 932], [440, 956], [844, 390]]) {
+    for (const [width, height] of [[320, 700], [375, 812], [390, 844], [393, 852], [402, 874], [430, 932], [440, 956], [844, 390]]) {
       await guest.setViewportSize({ width, height })
       await guest.waitForFunction(({ width, height }) => {
         const viewport = window.visualViewport
         const form = document.querySelector('#chat-form').getBoundingClientRect()
         const video = document.querySelector('#player-stage').getBoundingClientRect()
-        const tools = document.querySelector('#media-toolbar').getBoundingClientRect()
+        const header = document.querySelector('.room-header .header-inner').getBoundingClientRect()
+        const brand = document.querySelector('.room-header .brand').getBoundingClientRect()
+        const videoButton = document.querySelector('#choose-video').getBoundingClientRect()
+        const menuButton = document.querySelector('#room-menu-toggle').getBoundingClientRect()
         const input = document.querySelector('#chat-input')
         return Math.abs(viewport.width - width) < 2 && form.left >= 0 && form.right <= width + 1
           && form.bottom <= Math.min(height, viewport.height + viewport.offsetTop) + 1 && form.height >= 44 && video.width > 190
-          && tools.left >= 0 && tools.right <= width + 1
+          && header.height <= 56 && videoButton.left >= brand.right && menuButton.right <= header.right + 1
+          && Math.abs(videoButton.top - menuButton.top) < 1
+          && videoButton.right <= menuButton.left && menuButton.left - videoButton.right <= 8
           && parseFloat(getComputedStyle(input).fontSize) >= 16 && document.documentElement.scrollWidth <= width + 1
       }, { width, height }, { timeout: 5000 })
     }
 
     await guest.setViewportSize({ width: 393, height: 852 })
     await guest.waitForFunction(() => document.querySelector('#room-screen').style.getPropertyValue('--visible-height') === '852px')
-    const chatBefore = await guest.locator('#chat-panel').boundingBox()
-    const videoBefore = await guest.locator('#player-stage').boundingBox()
-    await guest.getByRole('button', { name: 'Видео', exact: true }).tap()
+    const videoButton = guest.getByRole('button', { name: 'Видео', exact: true })
+    const platformPicker = guest.getByRole('region', { name: 'Видеоплощадки' })
+    assert.equal(await guest.locator('#media-visibility').count(), 0)
+    await videoButton.tap()
+    await platformPicker.waitFor({ state: 'visible' })
+    assert.ok(await platformPicker.evaluate((panel) => {
+      const box = panel.getBoundingClientRect()
+      const header = document.querySelector('.room-header .header-inner').getBoundingClientRect()
+      return box.left >= header.left && box.right <= header.right && box.top >= header.bottom
+    }))
     await guest.getByRole('button', { name: 'Очередь видео', exact: true }).tap()
     await guest.locator('#room-queue').waitFor({ state: 'visible' })
-    await guest.getByRole('button', { name: 'Свернуть панель видео' }).tap()
-    await guest.locator('#media-toolbar').waitFor({ state: 'hidden' })
+    await videoButton.tap()
+    await platformPicker.waitFor({ state: 'hidden' })
+    await guest.locator('#room-queue').waitFor({ state: 'hidden' })
     assert.equal(await guest.locator('#queue-toggle').getAttribute('aria-expanded'), 'false')
-    assert.ok((await guest.locator('#player-stage').boundingBox()).width > videoBefore.width)
-    assert.ok((await guest.locator('#chat-panel').boundingBox()).height >= chatBefore.height + 38)
-    await guest.reload()
-    await guest.getByRole('button', { name: 'Показать панель видео' }).waitFor({ state: 'visible' })
-    assert.ok(await guest.locator('#media-toolbar').isHidden())
-    await guest.getByRole('button', { name: 'Показать панель видео' }).tap()
-    await guest.locator('#media-toolbar').waitFor({ state: 'visible' })
 
     await sendChat(guest, 'Сообщение из WebKit')
     await chatMessage(host, 'Сообщение из WebKit').waitFor()
@@ -2791,7 +2799,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await mobile.waitForFunction(() => !document.querySelector('#room-screen').dataset.keyboard
       && document.activeElement?.id === 'chat-input')
     assert.ok(await mobile.locator(VIDEO).evaluate((video) => video === window.playingVideo && !video.paused))
-    t.diagnostic(`WebKit ${browser.version()}. 375–440 px, альбомная ориентация, чат при открытой клавиатуре. Видео уменьшилось с ${Math.round(normal.height)} до ${Math.round(compact.height)} px и восстановило размер. В Chromium резервный MP4 продолжил играть при открытии и закрытии клавиатуры.`)
+    t.diagnostic(`WebKit ${browser.version()}. 320–440 px, альбомная ориентация, чат при открытой клавиатуре. Видео уменьшилось с ${Math.round(normal.height)} до ${Math.round(compact.height)} px и восстановило размер. В Chromium резервный MP4 продолжил играть при открытии и закрытии клавиатуры.`)
   })
 }
 

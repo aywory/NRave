@@ -54,10 +54,9 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   app.innerHTML = `<div class="room-screen" id="room-screen">
     <header class="site-header room-header">
       <div class="shell header-inner">${brand}
-        ${mediaToolbarMarkup(host)}
         <div class="room-tools">
-          <button class="room-action-button media-visibility" id="media-visibility" type="button" aria-label="Свернуть панель видео" title="Свернуть панель видео" aria-controls="media-toolbar" aria-expanded="true"><span class="media-visibility-icon" aria-hidden="true"></span></button>
           ${host ? '<button class="room-action-button" id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать ссылку и пригласить друга"><span class="copy-icon" aria-hidden="true"></span></button>' : ''}
+          ${mediaToolbarMarkup(host)}
           <div id="room-menu" class="room-menu" data-open="false">
             <button id="room-menu-toggle" class="room-menu-toggle" type="button" aria-label="Действия комнаты" title="Действия комнаты" aria-expanded="false" aria-controls="room-menu-panel"><span aria-hidden="true"></span></button>
             <div id="room-menu-panel" class="room-menu-panel" inert>
@@ -271,7 +270,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     chat.setPeerTyping(members[peerRole].typingFor ?? 0, members.guestEpoch)
   }, media.setSuggestion, media.setQueue, chat.receive)
   const screen = element('room-screen')
-  bindMediaVisibility(screen, media.closeQueue)
   fitMobileRoom(screen)
   const chatInput = element<HTMLTextAreaElement>('chat-input')
   const roomMenu = element('room-menu')
@@ -386,27 +384,6 @@ function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void
   })
 
   return () => setOpen(false)
-}
-
-function bindMediaVisibility(screen: HTMLElement, closeQueue: () => void) {
-  const toggle = element<HTMLButtonElement>('media-visibility')
-  const key = 'nrave-media-collapsed'
-
-  function setCollapsed(collapsed: boolean) {
-    screen.dataset.mediaCollapsed = String(collapsed)
-    toggle.setAttribute('aria-expanded', String(!collapsed))
-    const label = collapsed ? 'Показать панель видео' : 'Свернуть панель видео'
-    toggle.setAttribute('aria-label', label)
-    toggle.title = label
-  }
-
-  try { setCollapsed(localStorage.getItem(key) === '1') } catch { setCollapsed(false) }
-  toggle.addEventListener('click', () => {
-    const collapsed = screen.dataset.mediaCollapsed !== 'true'
-    if (collapsed) closeQueue()
-    setCollapsed(collapsed)
-    try { localStorage.setItem(key, collapsed ? '1' : '0') } catch { /* The current room still works. */ }
-  })
 }
 
 function fitMobileRoom(screen: HTMLElement) {

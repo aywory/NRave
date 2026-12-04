@@ -281,9 +281,6 @@ export function bindRoomMedia(
     hasDraft() {
       return pending || Boolean(url.value) || platformPicker.active
     },
-    closeQueue() {
-      platformPicker.close()
-    },
     setMedia(media: MediaSource, terminal: boolean) {
       if (closed !== terminal) {
         closed = terminal
