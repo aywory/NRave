@@ -102,17 +102,19 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
         </div>
         <section class="chat-panel" id="chat-panel" aria-labelledby="chat-title">
           <div class="chat-heading">
-            <div class="chat-identity">
-              <div class="chat-name">
-                <h2 id="chat-title">Чат</h2>
-                <span id="peer-position" class="chat-peer-time" title="Позиция собеседника" hidden></span>
+            <div class="chat-room-info">
+              <div class="chat-identity">
+                <div class="chat-name">
+                  <h2 id="chat-title">Чат</h2>
+                  <span id="peer-position" class="chat-peer-time" title="Позиция собеседника" hidden></span>
+                </div>
+                <span id="playback-owner" class="chat-watch-state" role="status" hidden></span>
               </div>
-              <span id="playback-owner" class="chat-watch-state" role="status" hidden></span>
-            </div>
-            <div class="chat-watch">
-              <div class="chat-presence" role="status"><span class="status-dot" aria-hidden="true"></span><span id="host-status" ${host ? 'class="sr-only"' : ''}>Подключаемся</span><span id="guest-status" ${host ? '' : 'class="sr-only"'}>Ожидаем вход</span><span id="member-count" class="sr-only">0 / 2</span></div>
-              <button class="wait-button" id="wait-for-peer" type="button" hidden>Подождать</button>
-              <span id="watch-wait-state" class="chat-watch-state" role="status" hidden></span>
+              <div class="chat-watch">
+                <div class="chat-presence" role="status"><span class="status-dot" aria-hidden="true"></span><span id="host-status" ${host ? 'class="sr-only"' : ''}>Подключаемся</span><span id="guest-status" ${host ? '' : 'class="sr-only"'}>Ожидаем вход</span><span id="member-count" class="sr-only">0 / 2</span></div>
+                <button class="wait-button" id="wait-for-peer" type="button" hidden>Подождать</button>
+                <span id="watch-wait-state" class="chat-watch-state" role="status" hidden></span>
+              </div>
             </div>
           </div>
           <div class="chat-history">
@@ -270,6 +272,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     chat.setPeerTyping(members[peerRole].typingFor ?? 0, members.guestEpoch)
   }, media.setSuggestion, media.setQueue, chat.receive)
   const screen = element('room-screen')
+  arrangeRoomControls(screen)
   fitMobileRoom(screen)
   const chatInput = element<HTMLTextAreaElement>('chat-input')
   const roomMenu = element('room-menu')
@@ -384,6 +387,40 @@ function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void
   })
 
   return () => setOpen(false)
+}
+
+function arrangeRoomControls(screen: HTMLElement) {
+  const narrow = window.matchMedia('(max-width: 760px)')
+  const header = screen.querySelector('.room-header')!
+  const headerInner = header.querySelector('.header-inner')!
+  const tools = header.querySelector('.room-tools')!
+  const chatHeading = screen.querySelector('.chat-heading')!
+  const menuList = tools.querySelector('.room-menu-list')!
+  const invite = tools.querySelector('#invite-room')
+  const invitePanels = header.querySelectorAll('#invite-status, #invite-dialog, #invite-error')
+
+  function arrange() {
+    const mobile = narrow.matches
+    if (mobile === screen.hasAttribute('data-mobile-layout')) return
+    const active = document.activeElement
+    screen.toggleAttribute('data-mobile-layout', mobile)
+    const toolbarParent = mobile ? chatHeading : headerInner
+    const inviteParent = mobile ? chatHeading : header
+    toolbarParent.append(tools)
+    inviteParent.append(...invitePanels)
+    if (invite) {
+      invite.classList.toggle('room-action-button', !mobile)
+      const inviteButtonParent = mobile ? menuList : tools
+      inviteButtonParent.prepend(invite)
+    }
+    if (active instanceof HTMLElement && active !== document.activeElement) {
+      const focusTarget = active.closest('[inert]') ? element('room-menu-toggle') : active
+      focusTarget.focus({ preventScroll: true })
+    }
+  }
+
+  narrow.addEventListener('change', arrange)
+  arrange()
 }
 
 function fitMobileRoom(screen: HTMLElement) {
