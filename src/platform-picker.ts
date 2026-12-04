@@ -20,13 +20,15 @@ export function platformPickerMarkup(content: string) {
       <span class="platform-toggle-marks" aria-hidden="true">${platforms.map(mark).join('')}</span>
     </button>
     <section class="platform-picker" id="platform-picker" aria-label="Видеоплощадки" hidden>
-      <div class="platform-options">${platforms.map((platform) => `<button type="button" class="platform-option" data-platform="${platform}">${mark(platform)}<span>${VIDEO_PLATFORMS[platform].name}</span></button>`).join('')}</div>
-      <p class="platform-status" id="platform-status" role="status" hidden></p>
-      <div class="platform-install" id="platform-install" hidden>
-        <a href="/nrave-extension.zip" download>Скачать расширение</a>
-        <p>Распакуй архив. В Brave или Chrome на ПК открой страницу расширений, включи режим разработчика и нажми «Загрузить распакованное». Выбери папку с manifest.json и обнови комнату.</p>
+      <div class="platform-picker-content">
+        <div class="platform-options">${platforms.map((platform) => `<button type="button" class="platform-option" data-platform="${platform}">${mark(platform)}<span>${VIDEO_PLATFORMS[platform].name}</span></button>`).join('')}</div>
+        <p class="platform-status" id="platform-status" role="status" hidden></p>
+        <div class="platform-install" id="platform-install" hidden>
+          <a href="/nrave-extension.zip" download>Скачать расширение</a>
+          <p>Распакуй архив. В Brave или Chrome на ПК открой страницу расширений, включи режим разработчика и нажми «Загрузить распакованное». Выбери папку с manifest.json и обнови комнату.</p>
+        </div>
+        ${content}
       </div>
-      ${content}
     </section>`
 }
 

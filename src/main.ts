@@ -478,7 +478,7 @@ function renderRoom(roomId: string, role: Role) {
   const roomMenu = element('room-menu')
   const dismissRoomMenu = bindRoomMenu(roomMenu, (nickname) => player.setNickname(nickname))
   watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
-    && roomMenu.dataset.open !== 'true' && !media.hasDraft() && !chatInput.value && !screen.querySelector(
+    && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !screen.querySelector(
       '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled, #close-room:disabled',
     ))
   playerAction.addEventListener('click', () => actionForMessage?.())
@@ -499,6 +499,7 @@ function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void
   const profile = element<HTMLFormElement>('room-profile')
   const nickname = element<HTMLInputElement>('room-nickname')
   let preferredName = readNickname()
+  let menuVersion = 0
   setNickname(preferredName)
 
   function setThemePickerOpen(open: boolean) {
@@ -519,7 +520,11 @@ function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void
   }
 
   function setOpen(open: boolean) {
-    if (!open) {
+    if (open === (menu.dataset.open === 'true')) return
+    const version = ++menuVersion
+    if (open) {
+      menu.dataset.layoutOpen = ''
+    } else {
       if (panel.contains(document.activeElement) || themePicker.contains(document.activeElement) || profile.contains(document.activeElement)) {
         toggle.focus({ preventScroll: true })
       }
@@ -529,6 +534,12 @@ function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void
     panel.inert = !open
     menu.dataset.open = String(open)
     toggle.setAttribute('aria-expanded', String(open))
+    if (!open) {
+      // Keep space for the panel in the narrow header until it finishes closing.
+      void Promise.allSettled(panel.getAnimations().map((animation) => animation.finished)).then(() => {
+        if (version === menuVersion) delete menu.dataset.layoutOpen
+      })
+    }
   }
 
   toggle.addEventListener('click', () => setOpen(menu.dataset.open !== 'true'))

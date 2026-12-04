@@ -2339,14 +2339,32 @@ test('На широком экране видео и чат используют
   }
 
   await host.setViewportSize({ width: 1366, height: 768 })
+  await host.emulateMedia({ reducedMotion: 'no-preference' })
   const toggle = await openRoomMenuInPlace(host)
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
   await toggle.focus()
   await host.keyboard.press('Tab')
   assert.ok(await host.getByRole('button', { name: 'Сменить гостя' }).evaluate((action) => action === document.activeElement))
+  const menuPanel = host.locator('#room-menu-panel')
+  const openWidth = await menuPanel.evaluate((panel) => panel.clientWidth)
+  await host.locator('#room-menu').evaluate((menu) => {
+    menu.addEventListener('keydown', () => {
+      const panel = menu.querySelector('#room-menu-panel')
+      const transition = panel.getAnimations().find((animation) => animation.transitionProperty === 'grid-template-columns')
+      if (!transition) return
+      transition.pause()
+      transition.currentTime = transition.effect.getComputedTiming().duration / 2
+    }, { once: true })
+  })
   await host.keyboard.press('Escape')
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
   assert.ok(await toggle.evaluate((button) => button === document.activeElement))
+  const closingWidth = await menuPanel.evaluate((panel) => {
+    const width = panel.clientWidth
+    for (const animation of panel.getAnimations()) animation.finish()
+    return width
+  })
+  assert.ok(closingWidth > 0 && closingWidth < openWidth, 'Панель плавно сжимается по горизонтали')
   await host.waitForFunction(() => document.querySelector('#room-menu-panel').clientWidth === 0)
 
   await openVideoQueue(host)
