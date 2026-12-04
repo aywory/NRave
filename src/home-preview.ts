@@ -102,5 +102,5 @@ export function bindHomePreview(preview: HTMLElement) {
     }
   })
 
-  return () => video.paused && !play.disabled && !panel.isOpen && !credits.open
+  return () => video.paused && !play.disabled && !panel.visible && !credits.open
 }

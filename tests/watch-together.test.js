@@ -2434,7 +2434,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     t.after(app.close)
     const browser = await webkit.launch()
     t.after(() => browser.close())
-    const page = await browser.newPage({ ...devices['iPhone 12'] })
+    const page = await browser.newPage({ ...devices['iPhone 12'], reducedMotion: 'no-preference' })
     await page.goto(app.origin)
     await page.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
     assert.ok(await page.locator('.room-tv-drawing').isHidden())
@@ -2463,8 +2463,26 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
       assert.ok(box && box.width >= 44 && box.height >= 44)
     }
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    const panel = preview.locator('#platform-picker')
+    await panel.evaluate((element) => Promise.allSettled(element.getAnimations().map((animation) => animation.finished)))
+    const openHeight = await panel.evaluate((element) => element.clientHeight)
+    await toggle.evaluate((button) => {
+      button.addEventListener('click', () => {
+        const panel = document.getElementById(button.getAttribute('aria-controls'))
+        const transition = panel.getAnimations().find((animation) => animation.transitionProperty === 'grid-template-rows')
+        if (!transition) return
+        transition.pause()
+        transition.currentTime = transition.effect.getComputedTiming().duration / 2
+      }, { once: true })
+    })
     await toggle.tap()
-    assert.ok(await picker.isHidden())
+    const closingHeight = await panel.evaluate((element) => {
+      const height = element.clientHeight
+      for (const animation of element.getAnimations()) animation.finish()
+      return height
+    })
+    assert.ok(closingHeight > 0 && closingHeight < openHeight, 'Мобильное меню плавно сворачивается по высоте')
+    await panel.waitFor({ state: 'hidden' })
   })
 
   async function setKeyboardViewport(page, height, offsetTop = 0, layoutHeight = height) {

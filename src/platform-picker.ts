@@ -19,7 +19,7 @@ export function platformPickerMarkup(content: string) {
       <span class="platform-toggle-label">Видео</span>
       <span class="platform-toggle-marks" aria-hidden="true">${platforms.map(mark).join('')}</span>
     </button>
-    <section class="platform-picker" id="platform-picker" aria-label="Видеоплощадки" hidden>
+    <section class="platform-picker" id="platform-picker" aria-label="Видеоплощадки" hidden inert>
       <div class="platform-picker-content">
         <div class="platform-options">${platforms.map((platform) => `<button type="button" class="platform-option" data-platform="${platform}">${mark(platform)}<span>${VIDEO_PLATFORMS[platform].name}</span></button>`).join('')}</div>
         <p class="platform-status" id="platform-status" role="status" hidden></p>
@@ -35,19 +35,44 @@ export function platformPickerMarkup(content: string) {
 export function bindPlatformPanel(toolbar: HTMLElement, onClose: () => void) {
   const toggle = toolbar.querySelector<HTMLButtonElement>('#choose-video')!
   const panel = toolbar.querySelector<HTMLElement>('#platform-picker')!
+  let opened = false
+  let panelVersion = 0
 
-  function setOpen(open: boolean) {
-    if (open === !panel.hidden) return
-    if (!open && panel.contains(document.activeElement)) toggle.focus({ preventScroll: true })
-    panel.hidden = !open
-    toggle.setAttribute('aria-expanded', String(open))
-    if (open) panel.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true })
-    else onClose()
+  function hidePanel() {
+    panel.hidden = true
+    onClose()
   }
 
-  toggle.addEventListener('click', () => setOpen(Boolean(panel.hidden)))
+  function setOpen(open: boolean, immediate = false) {
+    if (open === opened && (open || !immediate || panel.hidden)) return
+    const version = ++panelVersion
+    opened = open
+    if (open && panel.hidden) {
+      panel.hidden = false
+      // Apply the collapsed layout before starting the transition.
+      panel.getBoundingClientRect()
+    }
+    if (!open && panel.contains(document.activeElement)) toggle.focus({ preventScroll: true })
+    panel.inert = !open
+    panel.toggleAttribute('data-open', open)
+    toggle.setAttribute('aria-expanded', String(open))
+    if (open) {
+      panel.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true })
+      return
+    }
+    const animations = immediate ? [] : panel.getAnimations()
+    if (!animations.length) {
+      hidePanel()
+      return
+    }
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+      if (version === panelVersion) hidePanel()
+    })
+  }
+
+  toggle.addEventListener('click', () => setOpen(!opened))
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || event.defaultPrevented || panel.hidden) return
+    if (event.key !== 'Escape' || event.defaultPrevented || !opened) return
     event.preventDefault()
     setOpen(false)
     toggle.focus({ preventScroll: true })
@@ -57,9 +82,10 @@ export function bindPlatformPanel(toolbar: HTMLElement, onClose: () => void) {
   })
 
   return {
-    get isOpen() { return !panel.hidden },
+    get isOpen() { return opened },
+    get visible() { return !panel.hidden },
     open() { setOpen(true) },
-    close() { setOpen(false) },
+    close() { setOpen(false, true) },
   }
 }
 
@@ -150,7 +176,7 @@ export function bindPlatformPicker(toolbar: HTMLElement, selectVideo: (url: stri
   })
 
   return {
-    get active() { return Boolean(selection) || panel.isOpen },
+    get active() { return Boolean(selection) || panel.visible },
     get isOpen() { return panel.isOpen },
     open: panel.open,
     close: panel.close,
