@@ -2725,7 +2725,10 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await platformPicker.waitFor({ state: 'visible' })
     assert.ok(await platformPicker.evaluate((panel) => {
       const box = panel.getBoundingClientRect()
+      const button = document.querySelector('#choose-video').getBoundingClientRect()
+      const maxHeight = parseFloat(getComputedStyle(panel).maxHeight)
       return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= visualViewport.height + 1
+        && box.top + maxHeight <= button.top
     }))
     await guest.getByRole('button', { name: 'Очередь видео', exact: true }).tap()
     await guest.locator('#room-queue').waitFor({ state: 'visible' })

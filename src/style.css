@@ -1463,7 +1463,11 @@ h1, h2, p, figure { margin: 0; }
   }
 }
 
-.room-screen[data-mobile-layout] { grid-template-rows: minmax(0, 1fr); }
+.room-screen[data-mobile-layout] {
+  --room-frame-height: calc((100vw - env(safe-area-inset-left) - env(safe-area-inset-right)) * 9 / 16);
+  --room-video-max-height: calc(var(--visible-height, 100dvh) / 2);
+  grid-template-rows: minmax(0, 1fr);
+}
 .room-screen[data-mobile-layout] .room-header { display: none; }
 .room-screen[data-mobile-layout] .room-layout {
   width: 100%;
@@ -1475,10 +1479,10 @@ h1, h2, p, figure { margin: 0; }
 .room-screen[data-mobile-layout] :is(.player-panel, .chat-panel) { border: 0; border-radius: 0; }
 .room-screen[data-mobile-layout] .player-stage {
   min-height: 0;
-  max-height: calc(var(--visible-height, 100dvh) / 2);
+  max-height: var(--room-video-max-height);
 }
 .room-screen[data-mobile-layout] .player-stage:is([data-provider='demo'], [data-provider='file']) {
-  height: calc((100vw - env(safe-area-inset-left) - env(safe-area-inset-right)) * 9 / 16 + 48px);
+  height: calc(var(--room-frame-height) + 48px);
   aspect-ratio: auto;
 }
 .room-screen[data-mobile-layout] .player-stage > video:not([data-portrait]) { object-fit: cover; }
@@ -1503,7 +1507,7 @@ h1, h2, p, figure { margin: 0; }
   width: max-content;
 }
 .room-screen[data-mobile-layout] .room-menu-list { margin-inline-end: 0; box-shadow: 0 8px 22px #0005; }
-.room-screen[data-mobile-layout] .chat-heading :is(.platform-picker, .media-notice, .theme-picker, .room-profile, .invite-status, .invite-panel, #invite-error) {
+.room-screen[data-mobile-layout] .chat-heading :is(.platform-picker, .media-notice, .theme-picker, .room-profile, .invite-status, .invite-panel, :where(#invite-error)) {
   position: fixed;
   z-index: 2;
   inset-block-start: calc(var(--visible-top, 0px) + env(safe-area-inset-top) + 8px);
@@ -1512,6 +1516,9 @@ h1, h2, p, figure { margin: 0; }
   max-height: max(48px, calc(var(--visible-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px));
   overflow: auto;
   overscroll-behavior: contain;
+}
+.room-screen[data-mobile-layout]:not([data-keyboard='form']) .chat-heading .platform-picker {
+  max-height: max(48px, calc(min(var(--room-frame-height), var(--room-video-max-height)) - 16px));
 }
 .room-screen[data-mobile-layout] .chat-heading :is(.invite-panel, #invite-error) { width: min(420px, 100%); margin: 0; }
 .room-screen[data-mobile-layout] .chat-heading #invite-error { padding: 8px 11px; border-radius: var(--panel-radius); background: var(--overlay); }
