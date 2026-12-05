@@ -579,8 +579,9 @@ export class RoomPlayer {
       const nativeVideo = Boolean(player.setRate)
       const rutube = reading.seekPending !== undefined
       const seekGap = Math.abs(position - reading.position)
-      // Give the RUTUBE player time to emit its completion event if the room clock reached the end first.
-      if (rutube && !playing && state.playing && reading.mode === 'playing' && seekGap <= 1) {
+      // Let the player emit its completion event if the room clock reached the end first.
+      const finishingPlayback = reading.mode === 'playing' || (nativeVideo && reading.mode === 'buffering')
+      if ((rutube || nativeVideo) && !playing && state.playing && finishingPlayback && seekGap <= 1) {
         this.emitView()
         return
       }

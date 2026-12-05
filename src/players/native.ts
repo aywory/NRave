@@ -1,7 +1,7 @@
 import type { MediaSource } from '../../shared/playback.js'
 import { validDuration, type Player, type Report } from './player.js'
 
-const demoVersion = 2
+const demoVersion = 3
 const demoMp4 = `/demo.mp4?v=${demoVersion}`
 
 export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report): Player {
