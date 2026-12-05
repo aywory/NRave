@@ -861,6 +861,40 @@ test('Прежние главная и скачивание ведут на Rend
   assert.equal(oldSearch.status, 404)
 })
 
+test('NRAVE отдаёт манифест и значки для установки с домашнего экрана', { timeout: 25_000 }, async (t) => {
+  const target = process.env.NRAVE_TEST_ORIGIN
+  const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
+  t.after(() => app.close?.())
+
+  for (const path of ['/', '/r/' + 'a'.repeat(16)]) {
+    const page = await fetch(app.origin + path)
+    assert.equal(page.status, 200)
+    const html = await page.text()
+    assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest"/)
+    assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png"/)
+  }
+
+  const response = await fetch(app.origin + '/manifest.webmanifest')
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('Content-Type'), /^application\/manifest\+json\b/)
+  const manifest = await response.json()
+  assert.equal(manifest.name, 'NRAVE')
+  assert.equal(manifest.display, 'standalone')
+  assert.equal(manifest.start_url, '/')
+  assert.equal(manifest.scope, '/')
+  assert.deepEqual(new Set(manifest.icons.map(({ sizes }) => sizes)), new Set(['192x192', '512x512']))
+
+  const icons = [...manifest.icons, { src: '/apple-touch-icon.png', sizes: '180x180' }]
+  for (const { src, sizes } of icons) {
+    const icon = await fetch(new URL(src, app.origin))
+    assert.equal(icon.status, 200)
+    assert.equal(icon.headers.get('Content-Type'), 'image/png')
+    const bytes = Buffer.from(await icon.arrayBuffer())
+    assert.equal(bytes.toString('hex', 0, 8), '89504e470d0a1a0a')
+    assert.equal(`${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}`, sizes)
+  }
+})
+
 test('Главная, скачивание и конфиденциальность загружаются через отдельные входы', { timeout: 25_000 }, async (t) => {
   const app = await startServer({ port: 0 })
   t.after(app.close)

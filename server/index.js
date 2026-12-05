@@ -10,12 +10,15 @@ import { createDownloadService } from './downloads.js'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const roomPage = /^\/r\/[A-Za-z0-9_-]{16}\/?$/
 const assetPath = /^\/assets\/[\w.-]+\.(?:js|css|webp)$/
+const installAssets = new Set(['/manifest.webmanifest', '/apple-touch-icon.png', '/nrave-icon-192.png', '/nrave-icon-512.png'])
 const mimeTypes = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.mp4': 'video/mp4',
+  '.png': 'image/png',
   '.webm': 'video/webm',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.webp': 'image/webp',
   '.zip': 'application/zip',
 }
@@ -98,9 +101,11 @@ export async function startServer({
       const html = vite ? Buffer.from(await vite.transformIndexHtml(path, index.toString('utf8'))) : index
       return sendFile(request, response, '/index.html', html)
     }
-    if (path === '/nrave-extension.zip' || (!vite && assetPath.test(path))) {
+    const installAsset = installAssets.has(path)
+    if (installAsset || path === '/nrave-extension.zip' || (!vite && assetPath.test(path))) {
       try {
-        const asset = await readFile(join(root, 'dist', path.slice(1)))
+        const directory = installAsset ? assetRoot : join(root, 'dist')
+        const asset = await readFile(join(directory, path.slice(1)))
         return sendFile(request, response, path, asset)
       } catch (error) {
         if (error.code !== 'ENOENT') throw error
