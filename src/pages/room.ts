@@ -394,7 +394,7 @@ function arrangeRoomControls(screen: HTMLElement) {
   const header = screen.querySelector('.room-header')!
   const headerInner = header.querySelector('.header-inner')!
   const tools = header.querySelector('.room-tools')!
-  const chatHeading = screen.querySelector('.chat-heading')!
+  const playerPanel = screen.querySelector('.player-panel')!
   const menu = tools.querySelector('.room-menu')!
   const menuList = menu.querySelector('.room-menu-list')!
   const invite = tools.querySelector('#invite-room')
@@ -405,10 +405,11 @@ function arrangeRoomControls(screen: HTMLElement) {
     if (mobile === screen.hasAttribute('data-mobile-layout')) return
     const active = document.activeElement
     screen.toggleAttribute('data-mobile-layout', mobile)
-    const toolbarParent = mobile ? chatHeading : headerInner
-    const inviteParent = mobile ? chatHeading : header
-    toolbarParent.append(tools)
-    inviteParent.append(...invitePanels)
+    if (mobile) playerPanel.prepend(tools, ...invitePanels)
+    else {
+      headerInner.append(tools)
+      header.append(...invitePanels)
+    }
     if (invite) {
       invite.classList.toggle('room-action-button', !mobile)
       if (mobile) menuList.prepend(invite)
@@ -429,9 +430,12 @@ function fitMobileRoom(screen: HTMLElement) {
   if (!viewport) return
   const phoneLayout = window.matchMedia('(max-width: 760px), (max-height: 520px) and (pointer: coarse)')
   const chatInput = screen.querySelector('#chat-input')
+  const chatForm = screen.querySelector<HTMLFormElement>('#chat-form')!
+  const layout = screen.querySelector<HTMLElement>('.room-layout')!
   let frame = 0
   let viewportWidth = 0
   let fullHeight = 0
+  let videoViewportHeight = 0
   let keyboard: 'chat' | 'form' | null = null
   function resize() {
     cancelAnimationFrame(frame)
@@ -440,17 +444,21 @@ function fitMobileRoom(screen: HTMLElement) {
       if (!phoneLayout.matches || scale > 1.05) {
         screen.style.removeProperty('--visible-height')
         screen.style.removeProperty('--visible-top')
+        screen.style.removeProperty('--room-video-viewport-height')
         delete screen.dataset.keyboard
         viewportWidth = 0
         fullHeight = 0
+        videoViewportHeight = 0
         keyboard = null
         return
       }
       const active = document.activeElement
       const editing = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement && !active.readOnly
       const available = Math.max(height, window.innerHeight)
-      if (Math.abs(width - viewportWidth) > 24 || (!editing && keyboard === null)) fullHeight = available
-      else fullHeight = Math.max(fullHeight, available)
+      if (Math.abs(width - viewportWidth) > 24 || (!editing && keyboard === null)) {
+        fullHeight = available
+        videoViewportHeight = height
+      } else fullHeight = Math.max(fullHeight, available)
       viewportWidth = width
       screen.style.setProperty('--visible-height', `${Math.floor(height)}px`)
       screen.style.setProperty('--visible-top', `${Math.round(offsetTop)}px`)
@@ -459,11 +467,22 @@ function fitMobileRoom(screen: HTMLElement) {
       let nextKeyboard = keyboard
       if (height + 120 >= fullHeight) nextKeyboard = null
       else if (editing) nextKeyboard = active === chatInput ? 'chat' : 'form'
-      if (nextKeyboard === keyboard) return
-      keyboard = nextKeyboard
-      if (keyboard) screen.dataset.keyboard = keyboard
-      else delete screen.dataset.keyboard
-      if (keyboard === 'form') active?.closest('form')?.scrollIntoView({ block: 'nearest' })
+
+      if (active === chatInput || nextKeyboard === 'chat') {
+        // The layout follows the keyboard while the player uses its original height limit.
+        screen.style.setProperty('--room-video-viewport-height', `${Math.floor(videoViewportHeight)}px`)
+      } else screen.style.removeProperty('--room-video-viewport-height')
+
+      if (nextKeyboard !== keyboard) {
+        keyboard = nextKeyboard
+        if (keyboard) screen.dataset.keyboard = keyboard
+        else delete screen.dataset.keyboard
+        if (keyboard === 'form') active?.closest('form')?.scrollIntoView({ block: 'nearest' })
+      }
+      if (keyboard === 'chat') {
+        const hiddenHeight = chatForm.getBoundingClientRect().bottom - layout.getBoundingClientRect().bottom
+        if (hiddenHeight > 0) layout.scrollTop += hiddenHeight
+      }
     })
   }
   viewport.addEventListener('resize', resize)
@@ -471,6 +490,7 @@ function fitMobileRoom(screen: HTMLElement) {
   window.addEventListener('resize', resize)
   screen.addEventListener('focusin', resize)
   screen.addEventListener('focusout', resize)
+  new ResizeObserver(resize).observe(chatForm)
   resize()
 }
 

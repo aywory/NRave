@@ -500,7 +500,7 @@ async function openRoomMenuInPlace(page) {
     const button = toggle.getBoundingClientRect()
     const listBox = list.getBoundingClientRect()
     const items = Array.from(list.children).filter((item) => !item.hidden).map((item) => item.getBoundingClientRect())
-    const placed = toggle.closest('.chat-heading')
+    const placed = toggle.closest('.player-panel')
       ? listBox.top >= button.bottom && listBox.left >= 0 && listBox.right <= innerWidth + 1
       : listBox.left >= brand.right && listBox.right <= button.left && Math.abs(listBox.top - button.top) < 1
     return !panel.inert && panel.clientWidth >= list.offsetWidth && placed
@@ -2707,8 +2707,8 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     }, { height, offsetTop, layoutHeight })
   }
 
-  function waitForCompactChat(page) {
-    return page.waitForFunction(() => {
+  function waitForKeyboardChat(page, dimensions) {
+    return page.waitForFunction(({ width, height }) => {
       const stage = document.querySelector('#player-stage').getBoundingClientRect()
       const video = document.querySelector('#room-video').getBoundingClientRect()
       const chat = document.querySelector('#chat-panel').getBoundingClientRect()
@@ -2717,12 +2717,26 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
       const send = document.querySelector('#chat-send').getBoundingClientRect()
       const bottom = visualViewport.offsetTop + visualViewport.height
       return document.querySelector('#room-screen').dataset.keyboard === 'chat'
-        && stage.width <= 205 && stage.height <= 115 && stage.bottom <= chat.top
-        && video.bottom <= stage.bottom + 1 && video.height <= stage.height + 1
+        && Math.abs(stage.width - width) < 1 && Math.abs(stage.height - height) < 1
+        && Math.abs(video.width - width) < 1 && Math.abs(video.height - height) < 1
         && bottom - chat.bottom >= -1 && bottom - chat.bottom < 12
-        && field.bottom <= bottom && send.bottom <= bottom
+        && field.top >= visualViewport.offsetTop && field.bottom <= bottom && send.bottom <= bottom
         && document.elementFromPoint(field.x + field.width / 2, field.y + field.height / 2) === input
-    }, undefined, { timeout: 5000 })
+    }, dimensions, { timeout: 5000 })
+  }
+
+  async function checkLandscapeKeyboard(page) {
+    const input = page.getByRole('textbox', { name: 'Сообщение' })
+    await input.blur()
+    await page.setViewportSize({ width: 844, height: 390 })
+    await setKeyboardViewport(page, 390)
+    await page.waitForFunction(() => document.querySelector('#room-screen').style.getPropertyValue('--visible-height') === '390px')
+    const stage = page.locator('#player-stage')
+    await stage.evaluate((element) => Promise.allSettled(element.getAnimations().map((animation) => animation.finished)))
+    const normal = await stage.boundingBox()
+    await input.focus()
+    await setKeyboardViewport(page, 175)
+    await waitForKeyboardChat(page, normal)
   }
 
   test('WebKit на телефонных размерах', { timeout: 90_000 }, async (t) => {
@@ -2765,17 +2779,18 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
         const form = document.querySelector('#chat-form').getBoundingClientRect()
         const video = document.querySelector('#player-stage').getBoundingClientRect()
         const header = document.querySelector('.room-header').getBoundingClientRect()
-        const chatHeading = document.querySelector('.chat-heading').getBoundingClientRect()
         const videoButton = document.querySelector('#choose-video').getBoundingClientRect()
         const menuButton = document.querySelector('#room-menu-toggle').getBoundingClientRect()
         const input = document.querySelector('#chat-input')
-        const buttonsInChat = Boolean(document.querySelector('.chat-heading #choose-video'))
+        const buttonsOnVideo = Boolean(document.querySelector('.player-panel .room-tools'))
         const placement = width <= 760
-          ? buttonsInChat && header.height === 0 && Math.abs(video.width - width) < 1
+          ? buttonsOnVideo && header.height === 0 && Math.abs(video.width - width) < 1
             && Math.abs(video.height - (width * 9 / 16 + 48)) < 1
-            && videoButton.top >= chatHeading.top && menuButton.bottom <= chatHeading.bottom
-            && menuButton.right <= chatHeading.right
-          : !buttonsInChat && header.height > 0 && menuButton.bottom <= header.bottom
+            && videoButton.top >= video.top && videoButton.top - video.top <= 8 && menuButton.bottom <= video.bottom
+            && menuButton.right <= video.right && video.right - menuButton.right <= 8
+            && videoButton.height === 44 && videoButton.width >= 44 && videoButton.width <= 72
+            && menuButton.height === 44 && menuButton.width === 44
+          : !buttonsOnVideo && header.height > 0 && menuButton.bottom <= header.bottom
         return Math.abs(viewport.width - width) < 2 && form.left >= 0 && form.right <= width + 1
           && form.bottom <= Math.min(height, viewport.height + viewport.offsetTop) + 1 && form.height >= 44 && video.width > 190
           && placement
@@ -2792,12 +2807,14 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     assert.equal(await guest.locator('#media-visibility').count(), 0)
     await videoButton.tap()
     await platformPicker.waitFor({ state: 'visible' })
+    await platformPicker.evaluate((panel) => Promise.allSettled(panel.getAnimations().map((animation) => animation.finished)))
     assert.ok(await platformPicker.evaluate((panel) => {
       const box = panel.getBoundingClientRect()
       const button = document.querySelector('#choose-video').getBoundingClientRect()
+      const stage = document.querySelector('#player-stage').getBoundingClientRect()
       const maxHeight = parseFloat(getComputedStyle(panel).maxHeight)
       return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= visualViewport.height + 1
-        && box.top + maxHeight <= button.top
+        && box.top >= button.bottom && box.top + maxHeight <= stage.bottom
     }))
     await guest.getByRole('button', { name: 'Очередь видео', exact: true }).tap()
     await guest.locator('#room-queue').waitFor({ state: 'visible' })
@@ -2839,12 +2856,13 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await assertMessageFooter(chatRow(guest, question), 1)
     await chatMessage(guest, question).tap()
     await guest.getByRole('button', { name: 'Ответить', exact: true }).tap()
+    await setKeyboardViewport(guest, 510, 24)
+    await waitForKeyboardChat(guest, normal)
+    assert.ok(await guest.locator('#player-stage').evaluate((stage) => stage.getBoundingClientRect().top >= visualViewport.offsetTop - 1))
     await setKeyboardViewport(guest, 324, 24)
-    await waitForCompactChat(guest)
+    await waitForKeyboardChat(guest, normal)
     assert.equal(await input.evaluate((field) => getComputedStyle(field).outlineStyle), 'none')
     assert.equal(await guest.locator('#chat-reply-text').textContent(), question)
-    const compact = await guest.locator('#player-stage').boundingBox()
-    assert.ok(compact.height >= 100 && compact.height < normal.height)
     const keyboardMessage = 'Сообщение при открытой клавиатуре 😀'
     await input.fill('Сообщение при открытой клавиатуре ')
     await input.evaluate((field) => field.setSelectionRange(field.value.length, field.value.length))
@@ -2863,14 +2881,17 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     assert.equal(await chatRow(host, keyboardMessage).locator('.message-quote span').textContent(), question)
     await input.focus()
     await setKeyboardViewport(guest, 195, 24)
-    await waitForCompactChat(guest)
+    await waitForKeyboardChat(guest, normal)
     await input.blur()
     await guest.evaluate(() => new Promise(requestAnimationFrame))
-    await waitForCompactChat(guest)
+    await waitForKeyboardChat(guest, normal)
     await setKeyboardViewport(guest, 852)
-    await guest.waitForFunction((height) => !document.querySelector('#room-screen').dataset.keyboard
-      && Math.abs(document.querySelector('#player-stage').getBoundingClientRect().height - height) < 1,
-    normal.height)
+    await guest.waitForFunction(({ width, height }) => {
+      const stage = document.querySelector('#player-stage').getBoundingClientRect()
+      return !document.querySelector('#room-screen').dataset.keyboard && document.querySelector('.room-layout').scrollTop === 0
+        && Math.abs(stage.width - width) < 1 && Math.abs(stage.height - height) < 1
+    }, normal)
+    await checkLandscapeKeyboard(guest)
 
     const chromiumBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
     const mobile = await chromiumBrowser.newPage({ ...devices['Pixel 7'] })
@@ -2884,22 +2905,26 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     })
     await mobile.goto(app.origin)
     await mobile.getByRole('button', { name: 'Новая комната', exact: true }).tap()
-    await mobile.locator('.chat-heading #choose-video').waitFor({ state: 'visible' })
+    await mobile.locator('.player-panel #choose-video').waitFor({ state: 'visible' })
     await playVideo(mobile)
     await waitForPosition(mobile, 0.1, false)
     assert.equal(await mobile.locator(VIDEO).evaluate((video) => new URL(video.currentSrc).pathname), '/demo.mp4')
     await mobile.locator(VIDEO).evaluate((video) => { window.playingVideo = video })
     const position = await mobile.locator(VIDEO).evaluate((video) => video.currentTime)
-    await mobile.getByRole('textbox', { name: 'Сообщение' }).focus()
+    const mobileNormal = await mobile.locator('#player-stage').boundingBox()
+    const mobileInput = mobile.getByRole('textbox', { name: 'Сообщение' })
+    await mobileInput.focus()
     const androidHeight = mobile.viewportSize().height
     await setKeyboardViewport(mobile, 324, 0, androidHeight)
-    await waitForCompactChat(mobile)
+    await waitForKeyboardChat(mobile, mobileNormal)
     await waitForPosition(mobile, position + 0.5, false)
     await setKeyboardViewport(mobile, androidHeight)
     await mobile.waitForFunction(() => !document.querySelector('#room-screen').dataset.keyboard
       && document.activeElement?.id === 'chat-input')
     assert.ok(await mobile.locator(VIDEO).evaluate((video) => video === window.playingVideo && !video.paused))
-    t.diagnostic(`iPhone 16 в WebKit ${browser.version()} и Pixel 7 в Chromium. Кнопки в чате, приглашение, поворот и ввод с клавиатурой проверены. В Chromium резервный MP4 продолжил играть при изменении высоты.`)
+
+    await checkLandscapeKeyboard(mobile)
+    t.diagnostic(`iPhone 16 в WebKit ${browser.version()} и Pixel 7 в Chromium. Кнопки над видео, меню и поле чата проверены. Размер плеера при открытой клавиатуре сохранился. В Chromium резервный MP4 продолжил играть.`)
   })
 }
 
