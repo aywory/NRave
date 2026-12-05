@@ -1,6 +1,9 @@
 import type { MediaSource } from '../../shared/playback.js'
 import { validDuration, type Player, type Report } from './player.js'
 
+const demoVersion = 2
+const demoMp4 = `/demo.mp4?v=${demoVersion}`
+
 export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: boolean, report: Report): Player {
   const video = document.createElement('video')
   video.id = 'room-video'
@@ -11,9 +14,10 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
   video.muted = muted
   video.disablePictureInPicture = true
   const demo = media.provider === 'demo'
-  const useMp4 = demo && !video.canPlayType('video/webm; codecs="vp9"') && Boolean(video.canPlayType('video/mp4; codecs="avc1.42C01F"'))
-  let fallback = demo ? (useMp4 ? media.url : '/demo.mp4') : null
-  if (demo) video.poster = '/demo-poster.webp'
+  const mediaUrl = demo ? `${media.url}?v=${demoVersion}` : media.url
+  const useMp4 = demo && !video.canPlayType('video/webm; codecs="vp9"') && Boolean(video.canPlayType('video/mp4; codecs="avc1.42C028"'))
+  let fallback = demo ? (useMp4 ? mediaUrl : demoMp4) : null
+  if (demo) video.poster = `/demo-poster.webp?v=${demoVersion}`
   const listeners = new AbortController()
   let activation = false
   let playing: Promise<void> | null = null
@@ -57,7 +61,7 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
     }
     report()
   }, { signal: listeners.signal })
-  video.src = useMp4 ? '/demo.mp4' : media.url
+  video.src = useMp4 ? demoMp4 : mediaUrl
   stage.replaceChildren(video)
 
   return {

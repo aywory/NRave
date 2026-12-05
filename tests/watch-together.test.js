@@ -2818,7 +2818,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await mobile.locator('.chat-heading #choose-video').waitFor({ state: 'visible' })
     await playVideo(mobile)
     await waitForPosition(mobile, 0.1, false)
-    assert.match(await mobile.locator(VIDEO).evaluate((video) => video.currentSrc), /\/demo\.mp4$/)
+    assert.equal(await mobile.locator(VIDEO).evaluate((video) => new URL(video.currentSrc).pathname), '/demo.mp4')
     await mobile.locator(VIDEO).evaluate((video) => { window.playingVideo = video })
     const position = await mobile.locator(VIDEO).evaluate((video) => video.currentTime)
     await mobile.getByRole('textbox', { name: 'Сообщение' }).focus()
