@@ -55,8 +55,8 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     <header class="site-header room-header">
       <div class="shell header-inner">${brand}
         <div class="room-tools">
-          ${host ? '<button class="room-action-button" id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать ссылку и пригласить друга"><span class="copy-icon" aria-hidden="true"></span></button>' : ''}
           ${mediaToolbarMarkup(host)}
+          ${host ? '<button class="room-action-button" id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать ссылку и пригласить друга"><span class="copy-icon" aria-hidden="true"></span></button>' : ''}
           <div id="room-menu" class="room-menu" data-open="false">
             <button id="room-menu-toggle" class="room-menu-toggle" type="button" aria-label="Действия комнаты" title="Действия комнаты" aria-expanded="false" aria-controls="room-menu-panel"><span aria-hidden="true"></span></button>
             <div id="room-menu-panel" class="room-menu-panel" inert>
@@ -395,7 +395,8 @@ function arrangeRoomControls(screen: HTMLElement) {
   const headerInner = header.querySelector('.header-inner')!
   const tools = header.querySelector('.room-tools')!
   const chatHeading = screen.querySelector('.chat-heading')!
-  const menuList = tools.querySelector('.room-menu-list')!
+  const menu = tools.querySelector('.room-menu')!
+  const menuList = menu.querySelector('.room-menu-list')!
   const invite = tools.querySelector('#invite-room')
   const invitePanels = header.querySelectorAll('#invite-status, #invite-dialog, #invite-error')
 
@@ -410,8 +411,8 @@ function arrangeRoomControls(screen: HTMLElement) {
     inviteParent.append(...invitePanels)
     if (invite) {
       invite.classList.toggle('room-action-button', !mobile)
-      const inviteButtonParent = mobile ? menuList : tools
-      inviteButtonParent.prepend(invite)
+      if (mobile) menuList.prepend(invite)
+      else menu.before(invite)
     }
     if (active instanceof HTMLElement && active !== document.activeElement) {
       const focusTarget = active.closest('[inert]') ? element('room-menu-toggle') : active
