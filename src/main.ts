@@ -16,5 +16,15 @@ if (route) {
 } else if (/^\/download\/?$/.test(location.pathname)) {
   void import('./pages/download.js').then(({ showDownload }) => showDownload(app))
 } else {
-  void import('./pages/home.js').then(({ showHome }) => showHome(app))
+  void import('./pages/home.js').then(async ({ showHome }) => {
+    showHome(app)
+    const root = document.documentElement
+    if (root.dataset.appLaunch !== 'intro') return
+    const launch = document.querySelector<HTMLElement>('#launch-screen')!
+    const animations = launch.getAnimations({ subtree: true })
+    await Promise.allSettled(animations.map((animation) => animation.finished))
+    if (root.dataset.appLaunch !== 'intro') return
+    launch.addEventListener('transitionend', () => delete root.dataset.appLaunch, { once: true })
+    root.dataset.appLaunch = 'leaving'
+  })
 }

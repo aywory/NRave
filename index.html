@@ -8,16 +8,71 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>NRAVE — совместный просмотр</title>
+    <style>
+      #launch-screen { display: none; }
+      html[data-app-launch] #launch-screen {
+        position: fixed;
+        z-index: 20;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+        color: #f2f0f5;
+        background: #141519;
+        transition: opacity 160ms ease-out;
+      }
+      html[data-app-launch='intro'] #app { visibility: hidden; }
+      html[data-app-launch='leaving'] #launch-screen { opacity: 0; pointer-events: none; }
+      .launch-identity { display: grid; justify-items: center; gap: 20px; }
+      html[data-app-launch] .launch-icon {
+        width: 76px;
+        height: 76px;
+        border-radius: 20px;
+        background: #c2afe8 url('/nrave-icon-192.png') center / cover no-repeat;
+        box-shadow: 0 8px 48px rgb(194 175 232 / .19);
+        animation: launch-icon-in 420ms cubic-bezier(.2, .75, .25, 1) both;
+      }
+      .launch-name {
+        font: 750 22px/1 Inter, 'Segoe UI', system-ui, sans-serif;
+        letter-spacing: .14em;
+        animation: launch-name-in 300ms ease-out 140ms both;
+      }
+      @keyframes launch-icon-in {
+        from { opacity: 0; transform: translateY(8px) scale(.8); }
+        to { opacity: 1; transform: none; }
+      }
+      @keyframes launch-name-in {
+        from { opacity: 0; transform: translateY(5px); }
+        to { opacity: 1; transform: none; }
+      }
+    </style>
     <script>
       const legacySite = location.origin === 'https://nrave.epic-mouse-9960.chatgpt.site'
       if (legacySite && /^\/download\/?$/.test(location.pathname)) {
         location.replace('https://nrave.onrender.com/download' + location.search + location.hash)
       } else if (location.origin === 'https://aywory.github.io' || (legacySite && location.pathname === '/')) {
         location.replace('https://nrave.onrender.com/')
+      } else if (location.pathname === '/' && (navigator.standalone === true || matchMedia('(display-mode: standalone)').matches)
+        && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+        try {
+          if (!sessionStorage.getItem('nrave-launch-shown')) {
+            sessionStorage.setItem('nrave-launch-shown', '1')
+            const root = document.documentElement
+            root.dataset.appLaunch = 'intro'
+            // Release the screen even if the main module fails to load.
+            setTimeout(() => delete root.dataset.appLaunch, 4000)
+          }
+        } catch { /* The app can open when session storage is unavailable. */ }
       }
     </script>
   </head>
   <body>
+    <div id="launch-screen" aria-hidden="true">
+      <div class="launch-identity">
+        <span class="launch-icon"></span>
+        <span class="launch-name">NRAVE</span>
+      </div>
+    </div>
     <div id="app"></div>
     <noscript><a href="https://nrave.onrender.com/">Открыть NRAVE</a></noscript>
     <script type="module" src="/src/main.ts"></script>

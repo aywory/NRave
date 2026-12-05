@@ -895,6 +895,42 @@ test('NRAVE отдаёт манифест и значки для установ�
   }
 })
 
+test('Заставка ждёт главную при первом запуске NRAVE с ярлыка', { timeout: 25_000 }, async (t) => {
+  const app = await startServer({ port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(() => Promise.all([browser.close(), app.close()]))
+  const installed = await browser.newPage()
+  await installed.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }))
+
+  const releaseHome = Promise.withResolvers()
+  await installed.route(/\/assets\/home-[A-Za-z0-9_-]+\.js$/, async (route) => {
+    await releaseHome.promise
+    await route.continue()
+  })
+  const launch = installed.locator('#launch-screen')
+  try {
+    await installed.goto(app.origin, { waitUntil: 'domcontentloaded' })
+    await launch.waitFor({ state: 'visible' })
+    await launch.evaluate((screen) => Promise.all(screen.getAnimations({ subtree: true }).map((animation) => animation.finished)))
+    assert.ok(await launch.isVisible())
+    assert.equal(await installed.locator('#app').textContent(), '')
+  } finally {
+    releaseHome.resolve()
+  }
+  await installed.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
+  await launch.waitFor({ state: 'hidden' })
+  await installed.reload({ waitUntil: 'domcontentloaded' })
+  assert.ok(await launch.isHidden())
+
+  const regular = await browser.newPage()
+  await regular.goto(app.origin, { waitUntil: 'domcontentloaded' })
+  assert.ok(await regular.locator('#launch-screen').isHidden())
+  const reduced = await browser.newPage({ reducedMotion: 'reduce' })
+  await reduced.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }))
+  await reduced.goto(app.origin, { waitUntil: 'domcontentloaded' })
+  assert.ok(await reduced.locator('#launch-screen').isHidden())
+})
+
 test('Гость входит в комнату по ссылке с главной', { timeout: 35_000 }, async (t) => {
   const app = await startServer({ port: 0 })
   const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
