@@ -895,6 +895,36 @@ test('NRAVE отдаёт манифест и значки для установ�
   }
 })
 
+test('Гость входит в комнату по ссылке с главной', { timeout: 35_000 }, async (t) => {
+  const app = await startServer({ port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const host = await browser.newPage()
+  const guest = await browser.newPage()
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([browser.close(), app.close()]))
+  await Promise.all([host.goto(app.origin), guest.goto(app.origin)])
+  await host.getByRole('button', { name: 'Новая комната', exact: true }).click()
+  const invite = await copyInvite(host)
+
+  const form = guest.getByRole('form', { name: 'Войти по ссылке в комнату' })
+  const input = form.getByRole('textbox', { name: 'Войти по ссылке в комнату' })
+  const alert = form.getByRole('alert')
+  assert.equal(await guest.locator('.room-tv').count(), 0)
+  await input.fill('https://example.test/r/' + 'a'.repeat(16))
+  await form.getByRole('button', { name: 'Войти', exact: true }).click()
+  await alert.waitFor({ state: 'visible' })
+  assert.equal(new URL(guest.url()).pathname, '/')
+  assert.equal(await input.getAttribute('aria-invalid'), 'true')
+
+  await input.fill(invite)
+  await alert.waitFor({ state: 'hidden' })
+  await input.press('Enter')
+  await guest.waitForFunction(() => document.querySelector('#member-count')?.textContent === '2 / 2'
+    && document.querySelector('#connection')?.dataset.state === 'connected')
+  assert.equal(new URL(guest.url()).pathname, new URL(invite).pathname)
+  assert.equal(new URL(guest.url()).hash, '')
+})
+
 test('Главная, скачивание и конфиденциальность загружаются через отдельные входы', { timeout: 25_000 }, async (t) => {
   const app = await startServer({ port: 0 })
   t.after(app.close)
@@ -909,6 +939,11 @@ test('Главная, скачивание и конфиденциальност
   await page.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
   assert.ok(scripts.some((path) => /^\/assets\/home-/.test(path)))
   assert.ok(scripts.every((path) => !/^\/assets\/(room|download|privacy)-/.test(path)))
+  const header = page.getByRole('banner')
+  assert.equal(await header.getByRole('link', { name: 'Скачать видео' }).getAttribute('href'), '/download')
+  assert.equal(await header.getByRole('link', { name: 'Конфиденциальность' }).count(), 0)
+  const privacy = page.getByRole('contentinfo').getByRole('link', { name: 'Конфиденциальность' })
+  assert.equal(await privacy.getAttribute('href'), '/privacy')
 
   await page.goto(app.origin + '/download')
   await page.getByRole('heading', { name: 'Скачать видео', exact: true }).waitFor()
@@ -2612,7 +2647,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     const page = await browser.newPage({ ...devices['iPhone 12'], reducedMotion: 'no-preference' })
     await page.goto(app.origin)
     await page.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
-    assert.ok(await page.locator('.room-tv-drawing').isHidden())
+    assert.ok(await page.getByRole('textbox', { name: 'Войти по ссылке в комнату' }).isVisible())
     const preview = page.getByRole('region', { name: 'Превью комнаты NRAVE' })
     const player = preview.locator('video')
     const video = await player.boundingBox()

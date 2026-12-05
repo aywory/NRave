@@ -1,10 +1,11 @@
+import { roomPagePath } from './room-link.js'
 import { applySavedTheme } from './theme.js'
 import './style.css'
 
 const app = document.querySelector<HTMLDivElement>('#app')!
 applySavedTheme()
 
-const route = location.pathname.match(/^\/r\/([A-Za-z0-9_-]{16})\/?$/)
+const route = location.pathname.match(roomPagePath)
 if (route) {
   window.addEventListener('hashchange', () => {
     if (new URLSearchParams(location.hash.slice(1)).has('invite')) location.reload()

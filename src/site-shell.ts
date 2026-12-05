@@ -1,14 +1,15 @@
 export const brand = `<a class="brand" href="/" aria-label="NRAVE, главная"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">NRAVE</span></a>`
+export const privacyLink = '<a class="privacy-link" href="/privacy" target="_blank" rel="noopener">Конфиденциальность</a>'
 
 export function element<T extends HTMLElement>(id: string) {
   return document.getElementById(id) as T
 }
 
-export function header(showDownloadLink = false) {
-  return `<header class="site-header"><div class="shell header-inner">${brand}<div class="site-header-actions">
-    ${showDownloadLink ? '<a class="home-download-link" href="/download" target="_blank" rel="noopener" aria-label="Скачать видео" title="Скачать видео в новой вкладке"><span class="download-arrow" aria-hidden="true"></span></a>' : ''}
-    <a class="privacy-link" href="/privacy" target="_blank" rel="noopener">Конфиденциальность</a>
-  </div></div></header>`
+export function header(action: 'privacy' | 'download' = 'privacy') {
+  const link = action === 'download'
+    ? '<a class="home-download-link" href="/download" target="_blank" rel="noopener" aria-label="Скачать видео" title="Скачать видео в новой вкладке"><span class="download-arrow" aria-hidden="true"></span></a>'
+    : privacyLink
+  return `<header class="site-header"><div class="shell header-inner">${brand}${link}</div></header>`
 }
 
 export const youtubeTerms = '<a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">Условия YouTube</a>'
