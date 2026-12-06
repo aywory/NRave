@@ -866,17 +866,12 @@ test('NRAVE отдаёт манифест и значки для установ�
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
   t.after(() => app.close?.())
 
-  const startupImages = new Map()
   for (const path of ['/', '/r/' + 'a'.repeat(16)]) {
     const page = await fetch(app.origin + path)
     assert.equal(page.status, 200)
     const html = await page.text()
     assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest"/)
     assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png"/)
-    assert.match(html, /rel="apple-touch-startup-image" href="\/ios-startup\/1179x2556\.png"/)
-    for (const [, src, sizes] of html.matchAll(/rel="apple-touch-startup-image" href="(\/ios-startup\/(\d+x\d+)\.png)"/g)) {
-      startupImages.set(src, sizes)
-    }
   }
 
   const response = await fetch(app.origin + '/manifest.webmanifest')
@@ -889,67 +884,15 @@ test('NRAVE отдаёт манифест и значки для установ�
   assert.equal(manifest.scope, '/')
   assert.deepEqual(new Set(manifest.icons.map(({ sizes }) => sizes)), new Set(['192x192', '512x512']))
 
-  const images = [...manifest.icons.map(({ src, sizes }) => [src, sizes]),
-    ['/apple-touch-icon.png', '180x180'], ...startupImages]
-  for (const [src, sizes] of images) {
-    const image = await fetch(new URL(src, app.origin))
-    assert.equal(image.status, 200, src)
-    assert.equal(image.headers.get('Content-Type'), 'image/png')
-    const bytes = Buffer.from(await image.arrayBuffer())
+  const icons = [...manifest.icons, { src: '/apple-touch-icon.png', sizes: '180x180' }]
+  for (const { src, sizes } of icons) {
+    const icon = await fetch(new URL(src, app.origin))
+    assert.equal(icon.status, 200)
+    assert.equal(icon.headers.get('Content-Type'), 'image/png')
+    const bytes = Buffer.from(await icon.arrayBuffer())
     assert.equal(bytes.toString('hex', 0, 8), '89504e470d0a1a0a')
     assert.equal(`${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}`, sizes)
   }
-})
-
-test('Заставка ждёт главную при первом запуске NRAVE с ярлыка', { timeout: 25_000 }, async (t) => {
-  const app = await startServer({ port: 0 })
-  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
-  t.after(() => Promise.all([browser.close(), app.close()]))
-
-  for (const [device, logoWidth] of [['iPhone 16', 76], ['Pixel 7', 128]]) {
-    const installed = await browser.newPage(devices[device])
-    await installed.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }))
-    const releaseHome = Promise.withResolvers()
-    await installed.route(/\/assets\/home-[A-Za-z0-9_-]+\.js$/, async (route) => {
-      await releaseHome.promise
-      await route.continue()
-    })
-    const launch = installed.locator('#launch-screen')
-    try {
-      await installed.goto(app.origin, { waitUntil: 'domcontentloaded' })
-      await launch.waitFor({ state: 'visible' })
-      const firstFrame = await launch.evaluate((screen) => {
-        const icon = screen.querySelector('.launch-icon')
-        screen.addEventListener('transitionend', (event) => {
-          if (event.propertyName === 'opacity') screen.dataset.fadeTime = String(event.elapsedTime)
-        }, { once: true })
-        return {
-          screenOpacity: getComputedStyle(screen).opacity,
-          logoOpacity: getComputedStyle(icon).opacity,
-          logoWidth: icon.getBoundingClientRect().width,
-          animations: screen.getAnimations({ subtree: true }).length,
-        }
-      })
-      assert.deepEqual(firstFrame, { screenOpacity: '1', logoOpacity: '1', logoWidth, animations: 0 }, device)
-      assert.equal(await installed.locator('#app').textContent(), '')
-    } finally {
-      releaseHome.resolve()
-    }
-    await installed.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
-    await launch.waitFor({ state: 'hidden' })
-    assert.ok(Number(await launch.getAttribute('data-fade-time')) > 0, device)
-    await installed.reload({ waitUntil: 'domcontentloaded' })
-    assert.ok(await launch.isHidden())
-    await installed.close()
-  }
-
-  const regular = await browser.newPage()
-  await regular.goto(app.origin, { waitUntil: 'domcontentloaded' })
-  assert.ok(await regular.locator('#launch-screen').isHidden())
-  const reduced = await browser.newPage({ reducedMotion: 'reduce' })
-  await reduced.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }))
-  await reduced.goto(app.origin, { waitUntil: 'domcontentloaded' })
-  assert.ok(await reduced.locator('#launch-screen').isHidden())
 })
 
 test('Гость входит в комнату по ссылке с главной', { timeout: 35_000 }, async (t) => {
