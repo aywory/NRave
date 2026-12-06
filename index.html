@@ -7,6 +7,18 @@
     <meta name="description" content="Приватная комната для совместного просмотра видео вдвоём" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/750x1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/828x1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/1080x2340.png" media="(device-width: 360px) and (device-height: 780px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/1125x2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/1179x2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/1206x2622.png" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/1242x2688.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/1260x2736.png" media="(device-width: 420px) and (device-height: 912px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/1284x2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/1290x2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/ios-startup/1320x2868.png" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
     <title>NRAVE — совместный просмотр</title>
     <style>
       #launch-screen { display: none; }
@@ -16,34 +28,49 @@
         inset: 0;
         display: grid;
         place-items: center;
-        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
         color: #f2f0f5;
         background: #141519;
-        transition: opacity 160ms ease-out;
+        transition: opacity 220ms ease-out;
       }
       html[data-app-launch='intro'] #app { visibility: hidden; }
       html[data-app-launch='leaving'] #launch-screen { opacity: 0; pointer-events: none; }
       .launch-identity { display: grid; justify-items: center; gap: 20px; }
-      html[data-app-launch] .launch-icon {
+      .launch-icon {
         width: 76px;
         height: 76px;
+        display: grid;
+        place-items: center;
         border-radius: 20px;
-        background: #c2afe8 url('/nrave-icon-192.png') center / cover no-repeat;
+        background: #c2afe8;
         box-shadow: 0 8px 48px rgb(194 175 232 / .19);
-        animation: launch-icon-in 420ms cubic-bezier(.2, .75, .25, 1) both;
+      }
+      .launch-icon::after {
+        width: 43.333%;
+        height: 43.333%;
+        background: #20182e;
+        clip-path: polygon(0 0, 100% 50%, 0 100%, 26% 50%);
+        content: '';
       }
       .launch-name {
-        font: 750 22px/1 Inter, 'Segoe UI', system-ui, sans-serif;
+        font: 700 22px/1 Arial, sans-serif;
         letter-spacing: .14em;
-        animation: launch-name-in 300ms ease-out 140ms both;
       }
-      @keyframes launch-icon-in {
-        from { opacity: 0; transform: translateY(8px) scale(.8); }
-        to { opacity: 1; transform: none; }
+      html[data-android-launch] .launch-identity { display: contents; }
+      html[data-android-launch] .launch-icon {
+        width: min(128px, 42vh);
+        height: min(128px, 42vh);
+        border-radius: 0;
+        box-shadow: none;
+        transform: translateY(-16px);
       }
-      @keyframes launch-name-in {
-        from { opacity: 0; transform: translateY(5px); }
-        to { opacity: 1; transform: none; }
+      html[data-android-launch] .launch-name {
+        position: absolute;
+        inset-inline: 8px;
+        inset-block-end: calc(env(safe-area-inset-bottom) + 24px);
+        color: #fff;
+        font: 400 24px/1.2 Roboto, Arial, sans-serif;
+        letter-spacing: normal;
+        text-align: center;
       }
     </style>
     <script>
@@ -58,9 +85,13 @@
           if (!sessionStorage.getItem('nrave-launch-shown')) {
             sessionStorage.setItem('nrave-launch-shown', '1')
             const root = document.documentElement
+            root.toggleAttribute('data-android-launch', /\bAndroid\b/.test(navigator.userAgent))
             root.dataset.appLaunch = 'intro'
             // Release the screen even if the main module fails to load.
-            setTimeout(() => delete root.dataset.appLaunch, 4000)
+            setTimeout(() => {
+              delete root.dataset.appLaunch
+              root.removeAttribute('data-android-launch')
+            }, 4000)
           }
         } catch { /* The app can open when session storage is unavailable. */ }
       }

@@ -101,7 +101,7 @@ export async function startServer({
       const html = vite ? Buffer.from(await vite.transformIndexHtml(path, index.toString('utf8'))) : index
       return sendFile(request, response, '/index.html', html)
     }
-    const installAsset = installAssets.has(path)
+    const installAsset = installAssets.has(path) || /^\/ios-startup\/\d{3,4}x\d{4}\.png$/.test(path)
     if (installAsset || path === '/nrave-extension.zip' || (!vite && assetPath.test(path))) {
       try {
         const directory = installAsset ? assetRoot : join(root, 'dist')

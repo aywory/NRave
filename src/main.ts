@@ -16,15 +16,17 @@ if (route) {
 } else if (/^\/download\/?$/.test(location.pathname)) {
   void import('./pages/download.js').then(({ showDownload }) => showDownload(app))
 } else {
-  void import('./pages/home.js').then(async ({ showHome }) => {
+  void import('./pages/home.js').then(({ showHome }) => {
     showHome(app)
     const root = document.documentElement
     if (root.dataset.appLaunch !== 'intro') return
     const launch = document.querySelector<HTMLElement>('#launch-screen')!
-    const animations = launch.getAnimations({ subtree: true })
-    await Promise.allSettled(animations.map((animation) => animation.finished))
-    if (root.dataset.appLaunch !== 'intro') return
-    launch.addEventListener('transitionend', () => delete root.dataset.appLaunch, { once: true })
+    // Resolve the visible starting frame before fading it over the ready home page.
+    launch.getBoundingClientRect()
+    launch.addEventListener('transitionend', () => {
+      delete root.dataset.appLaunch
+      root.removeAttribute('data-android-launch')
+    }, { once: true })
     root.dataset.appLaunch = 'leaving'
   })
 }
