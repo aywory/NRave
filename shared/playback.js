@@ -4,7 +4,7 @@ export const WAIT_LOADING_MS = 3000
 export const PLAYBACK_END_WINDOW_SECONDS = 1.25
 
 /** @typedef {'host' | 'guest'} RoomRole */
-/** @typedef {'ad' | 'loading'} PlaybackIssue */
+/** @typedef {'ad' | 'loading' | 'error'} PlaybackIssue */
 /** @typedef {{role: RoomRole, version: number}} PlaybackControl */
 /** @typedef {{provider: 'demo' | 'file' | 'youtube' | 'vk' | 'rutube', url: string, title: string, duration: number | null, id?: string, embedUrl?: string, fileSize?: number}} MediaSource */
 /** @typedef {{revision: number, playing: boolean, position: number, effectiveAt: number, action: 'play' | 'pause' | 'seek', advancing?: boolean}} PlaybackState */

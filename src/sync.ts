@@ -708,6 +708,7 @@ export class RoomPlayer {
     const now = performance.now()
     const stalledWarmup = warmingRutube && this.rutubeWarmup && ready && !reading?.contentReady && reading?.mode !== 'ad'
       && this.rutubeWarmupRetryVersion === this.mediaVersion && now - this.rutubeWarmup.openedAt >= RUTUBE_WARMUP_LOAD_MS
+    const error = reading?.error ?? (stalledWarmup ? 'RUTUBE пока не загрузил видео. Попробуйте повторить загрузку.' : null)
     const rutube = this.media.provider === 'rutube'
     const rutubeStarting = rutube && playing && reading?.mode === 'paused' && !reading.needsActivation
     const rawBuffering = this.resumeSeekRevision !== null || reading?.mode === 'buffering' || rutubeStarting
@@ -716,8 +717,8 @@ export class RoomPlayer {
     const advertising = reading?.mode === 'ad'
     const consentNeeded = this.media.provider === 'youtube' && !this.youtubeConsent
     const available = ready && !document.hidden && !reading?.needsActivation && !advertising && !buffering && !warmingRutube
-    let issue: PlaybackIssue | null = null
-    if (!document.hidden && !reading?.error && !reading?.needsActivation && !consentNeeded) {
+    let issue: PlaybackIssue | null = error ? 'error' : null
+    if (!issue && !document.hidden && !reading?.needsActivation && !consentNeeded) {
       if (advertising) issue = 'ad'
       else if (buffering || !ready || warmingRutube) issue = 'loading'
     }
@@ -764,7 +765,7 @@ export class RoomPlayer {
       advertising,
       needsActivation: this.connection.state === 'connected' && (playing || warmingRutube) && Boolean(reading?.needsActivation),
       consentNeeded,
-      error: reading?.error ?? (stalledWarmup ? 'RUTUBE пока не загрузил видео. Попробуйте повторить загрузку.' : null),
+      error,
     })
   }
 }

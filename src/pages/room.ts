@@ -19,26 +19,19 @@ function showRoomError(app: HTMLElement, detail: string) {
   watchAppUpdates(() => true)
 }
 
-function memberStatus(member: Presence[Role], fallback: string) {
-  if (!member.online) return fallback
-  if (member.ready) return 'Готов к просмотру'
-  if (member.issue === 'ad') return 'Смотрит рекламу'
-  if (member.issue === 'loading') return 'Загружает видео'
-  return 'Подключён'
+function memberStatus(member: Presence[Role] | undefined, offlineLabel: string) {
+  if (!member?.online) return { state: 'waiting', label: offlineLabel }
+  if (member.issue === 'error') return { state: 'error', label: 'Ошибка воспроизведения у собеседника' }
+  if (member.ready) return { state: 'ready', label: 'Готов к просмотру' }
+  if (member.issue === 'ad') return { state: 'waiting', label: 'Смотрит рекламу' }
+  if (member.issue === 'loading') return { state: 'waiting', label: 'Загружает видео' }
+  return { state: 'waiting', label: 'Ожидаем готовности собеседника' }
 }
 
 function renderPresence(presence: Presence, role: Role) {
-  const labels = {
-    'member-count': `${Number(presence.host.online) + Number(presence.guest.online)} / 2`,
-    'host-status': memberStatus(presence.host, 'Переподключается'),
-    'guest-status': memberStatus(presence.guest, presence.guestJoined ? 'Переподключается' : 'Ожидаем вход'),
-  }
-  for (const [id, label] of Object.entries(labels)) {
-    const status = element(id)
-    if (status.textContent !== label) status.textContent = label
-  }
-  const other = role === 'host' ? presence.guest : presence.host
-  element('chat-panel').dataset.peerOnline = String(other.online)
+  const count = element('member-count')
+  const label = `${Number(presence.host.online) + Number(presence.guest.online)} / 2`
+  if (count.textContent !== label) count.textContent = label
   if (role === 'host') {
     element('invite-room').hidden = presence.guestJoined
     const replace = element('replace-guest')
@@ -102,20 +95,16 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
         </div>
         <section class="chat-panel" id="chat-panel" aria-labelledby="chat-title">
           <div class="chat-heading">
-            <div class="chat-room-info">
-              <div class="chat-identity">
-                <div class="chat-name">
-                  <h2 id="chat-title">Чат</h2>
-                  <span id="peer-position" class="chat-peer-time" title="Позиция собеседника" hidden></span>
-                </div>
-                <span id="playback-owner" class="chat-watch-state" role="status" hidden></span>
-              </div>
-              <div class="chat-watch">
-                <div class="chat-presence" role="status"><span class="status-dot" aria-hidden="true"></span><span id="host-status" ${host ? 'class="sr-only"' : ''}>Подключаемся</span><span id="guest-status" ${host ? '' : 'class="sr-only"'}>Ожидаем вход</span><span id="member-count" class="sr-only">0 / 2</span></div>
-                <button class="wait-button" id="wait-for-peer" type="button" hidden>Подождать</button>
-                <span id="watch-wait-state" class="chat-watch-state" role="status" hidden></span>
-              </div>
+            <div class="chat-name">
+              <span id="peer-status" class="status-dot chat-presence" data-state="waiting" role="status" title="Подключаемся"><span id="peer-status-label" class="sr-only">Подключаемся</span></span>
+              <h2 id="chat-title">Чат</h2>
+              <span id="peer-position" class="chat-peer-time" title="Позиция собеседника" hidden></span>
             </div>
+            <div class="chat-watch">
+              <button class="wait-button" id="wait-for-peer" type="button" hidden>Подождать</button>
+              <span id="watch-wait-state" class="chat-watch-state" role="status" hidden></span>
+            </div>
+            <span id="member-count" class="sr-only">0 / 2</span>
           </div>
           <div class="chat-history">
             <div class="chat-thread">
@@ -159,7 +148,8 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const stage = element('player-stage')
   const wait = element<HTMLButtonElement>('wait-for-peer')
   const waitingStatus = element('watch-wait-state')
-  const controlStatus = element('playback-owner')
+  const peerStatus = element('peer-status')
+  const peerStatusLabel = element('peer-status-label')
   const peerPosition = element('peer-position')
   const transfer = host ? element<HTMLButtonElement>('transfer-control') : null
   const peerRole = otherRole(role)
@@ -185,14 +175,19 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
 
   function renderViewingActions() {
     const connected = view.connection === 'connected'
-    const ownsControls = view.controller === role
     const peer = presence?.[peerRole]
+    const terminal = view.connection === 'closed' || view.connection === 'removed' || view.connection === 'replaced'
+    const status = connected
+      ? memberStatus(peer, host && !presence?.guestJoined ? 'Ожидаем вход' : 'Переподключается')
+      : { state: terminal ? 'error' : 'waiting', label: connectionLabels[view.connection] }
+    if (peerStatus.dataset.state !== status.state) peerStatus.dataset.state = status.state
+    if (peerStatusLabel.textContent !== status.label) {
+      peerStatusLabel.textContent = status.label
+      peerStatus.title = status.label
+    }
     const peerTime = view.peerPosition === null ? '' : formatTime(view.peerPosition)
     if (peerPosition.textContent !== peerTime) peerPosition.textContent = peerTime
     peerPosition.hidden = !peerTime
-    controlStatus.hidden = !connected || !presence?.guestJoined
-    const owner = ownsControls ? 'Управляешь ты' : host ? 'Управляет гость' : 'Управляет ведущий'
-    if (controlStatus.textContent !== owner) controlStatus.textContent = owner
 
     wait.hidden = !connected || !view.playing || view.preparing || Boolean(view.waitingFor)
       || !presence?.[role].ready || !peer?.online || !shouldWaitForIssue(peer.issue, (peer.issueFor ?? 0) + performance.now() - presenceAt)
@@ -227,9 +222,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     if (mediaTitle.textContent !== view.media.title) mediaTitle.textContent = view.media.title
     const terminal = view.connection === 'closed' || view.connection === 'removed'
     media.setMedia(view.media, terminal)
-    if (terminal) {
-      element('chat-panel').dataset.peerOnline = 'false'
-    }
     element('youtube-consent').hidden = !view.consentNeeded
 
     let notice = ''

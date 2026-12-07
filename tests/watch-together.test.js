@@ -471,12 +471,12 @@ async function openRoom(host, guest, origin, waitForVideo = true) {
   await Promise.all([host, guest].map((page) => page.waitForFunction((waitForVideo) =>
     document.querySelector('#member-count')?.textContent === '2 / 2'
       && document.querySelector('#connection')?.dataset.state === 'connected'
-      && (!waitForVideo || document.querySelector('#guest-status')?.textContent === 'Готов к просмотру'),
+      && (!waitForVideo || document.querySelector('#peer-status')?.dataset.state === 'ready'),
   waitForVideo, { timeout }).catch(async (error) => {
     const status = await page.evaluate(() => ({
       connection: document.querySelector('#connection')?.dataset.state,
       members: document.querySelector('#member-count')?.textContent,
-      guest: document.querySelector('#guest-status')?.textContent,
+      peer: document.querySelector('#peer-status')?.title,
       page: document.title,
     })).catch(() => null)
     throw new Error('Тайм-аут входа в комнату ' + JSON.stringify(status), { cause: error })
@@ -1476,8 +1476,7 @@ async function waitForUploadedVideo(pages, fileName) {
     const video = document.querySelector(selector)
     return document.querySelector('#media-title')?.textContent === fileName
       && video?.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
-      && document.querySelector('#host-status')?.textContent === 'Готов к просмотру'
-      && document.querySelector('#guest-status')?.textContent === 'Готов к просмотру'
+      && document.querySelector('#peer-status')?.dataset.state === 'ready'
   }, { fileName, selector: VIDEO }, { timeout: 35_000 }).catch(async (error) => {
     const feedback = await page.locator('#media-feedback.error-text').textContent({ timeout: 1000 }).catch(() => '')
     throw feedback ? new Error(feedback) : error
@@ -1730,12 +1729,8 @@ async function readyForSource(page, provider) {
   })
   if (provider === 'youtube') await page.getByRole('button', { name: 'Подключить YouTube' }).click()
   await page.waitForFunction((provider) => {
-    const view = document.querySelector('#player-stage')
-    const guest = document.querySelector('#guest-status')
-    const host = document.querySelector('#host-status')
-    const ready = view?.dataset.provider === provider && host?.textContent === 'Готов к просмотру'
-      && guest?.textContent === 'Готов к просмотру'
-    return ready
+    return document.querySelector('#player-stage')?.dataset.provider === provider
+      && document.querySelector('#peer-status')?.dataset.state === 'ready'
   }, provider, { timeout: provider === 'rutube' ? 45_000 : 25_000 }).catch(async (error) => {
     const text = await page.locator('#player-message-text').textContent()
     throw new Error(text || error.message)
@@ -1802,7 +1797,7 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
     return video && !video.paused && !video.seeking && video.currentTime >= afterPause
   }, { selector, afterPause }, { timeout: 8500 })
   await setHidden(guest, true)
-  await host.waitForFunction(() => document.querySelector('#guest-status')?.textContent !== 'Готов к просмотру')
+  await host.waitForFunction(() => document.querySelector('#peer-status')?.dataset.state === 'waiting')
   await play()
   await videoPlaying(contexts[0])
   await setHidden(guest, false)
@@ -2329,13 +2324,14 @@ test('Ожидание загрузки и передача управления
   await Promise.all(pages.map(trackMedia))
   await openRoom(host, guest, app.origin)
   const roomButton = (page, name) => page.getByRole('button', { name, exact: true })
-  const changeController = async (name) => {
+  const changeController = async (name, nextName) => {
     await openRoomMenuInPlace(host)
     await roomButton(host, name).click()
+    await host.waitForFunction((label) => document.querySelector('#transfer-control')?.getAttribute('aria-label') === label, nextName)
   }
-  await changeController('Передать управление')
-  await guest.getByText('Управляешь ты', { exact: true }).waitFor({ state: 'visible' })
-  await host.getByText('Управляет гость', { exact: true }).waitFor({ state: 'visible' })
+  await changeController('Передать управление', 'Вернуть управление')
+  assert.equal(await guest.getByText('Управляешь ты', { exact: true }).count(), 0)
+  assert.equal(await host.getByText('Управляет гость', { exact: true }).count(), 0)
   assert.equal(await host.locator('.player-panel .controls').count(), 0)
 
   await playVideo(guest)
@@ -2345,7 +2341,7 @@ test('Ожидание загрузки и передача управления
     Object.defineProperty(video, 'readyState', { configurable: true, get: () => HTMLMediaElement.HAVE_CURRENT_DATA })
     video.dispatchEvent(new Event('waiting'))
   })
-  await host.getByText('Загружает видео', { exact: true }).waitFor({ state: 'visible' })
+  await host.locator('#peer-status[data-state="waiting"][title="Загружает видео"]').waitFor()
   assert.ok(await waitForGuest.isHidden())
   await waitForGuest.waitFor({ state: 'visible', timeout: 5500 })
   assert.equal((await positions([host]))[0].paused, false)
@@ -2372,13 +2368,23 @@ test('Ожидание загрузки и передача управления
   const positionGap = await sampleGap(pages, { paused: true, samples: 4 })
 
   await guest.reload()
-  await guest.getByText('Управляешь ты', { exact: true }).waitFor({ state: 'visible' })
+  await guest.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected'
+    && document.querySelector('#member-count')?.textContent === '2 / 2')
   await host.setViewportSize({ width: 1280, height: 720 })
   await host.waitForFunction(() => document.querySelector('#room-screen').getBoundingClientRect().height === innerHeight)
-  await changeController('Вернуть управление')
-  await guest.getByText('Управляет ведущий', { exact: true }).waitFor({ state: 'visible' })
+  await changeController('Вернуть управление', 'Передать управление')
   await playVideo(host)
   await Promise.all(pages.map((page) => waitForPosition(page, 21, false)))
+  await guest.locator(VIDEO).evaluate((video) => {
+    Object.defineProperty(video, 'error', { configurable: true, get: () => ({ code: 3 }) })
+    video.dispatchEvent(new Event('waiting'))
+  })
+  await host.locator('#peer-status[data-state="error"]').waitFor()
+  await guest.locator(VIDEO).evaluate((video) => {
+    delete video.error
+    video.dispatchEvent(new Event('canplay'))
+  })
+  await host.locator('#peer-status[data-state="ready"]').waitFor()
   t.diagnostic(`Разница событий при управлении гостем и общей паузе до ${Math.round(Math.max(playGap, waitGap, resumeGap, seekGap, pauseGap) * 1000)} мс. Позиции после паузы разошлись на ${Math.round(positionGap * 1000)} мс.`)
 })
 
@@ -2753,7 +2759,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await frame.locator('img').evaluate((element) => element.decode())
     assert.equal(await preview.locator('video, audio').count(), 0)
     await preview.getByText('Погнали 😀', { exact: true }).waitFor()
-    assert.ok(await preview.getByText('Управляешь ты', { exact: true }).isVisible())
+    assert.ok(await preview.getByRole('img', { name: 'Готов к просмотру', exact: true }).isVisible())
     assert.ok(await preview.locator('.home-preview-brand').isHidden())
     assert.ok(await preview.locator('.home-preview-invite').isHidden())
     const toggle = preview.getByRole('button', { name: 'Видео', exact: true })
@@ -2877,6 +2883,8 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
         const videoButton = document.querySelector('#choose-video').getBoundingClientRect()
         const menuButton = document.querySelector('#room-menu-toggle').getBoundingClientRect()
         const input = document.querySelector('#chat-input')
+        const nick = document.querySelector('#chat-title').getBoundingClientRect()
+        const dot = document.querySelector('#peer-status').getBoundingClientRect()
         const buttonsOnVideo = Boolean(document.querySelector('.player-panel .room-tools'))
         const placement = width <= 760
           ? buttonsOnVideo && header.height === 0 && Math.abs(video.width - width) < 1
@@ -2885,10 +2893,12 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
             && menuButton.right <= video.right && video.right - menuButton.right <= 8
             && videoButton.height === 44 && videoButton.width >= 44 && videoButton.width <= 72
             && menuButton.height === 44 && menuButton.width === 44
+            && form.height <= 54 && input.getBoundingClientRect().height <= 42
           : !buttonsOnVideo && header.height > 0 && menuButton.bottom <= header.bottom
         return Math.abs(viewport.width - width) < 2 && form.left >= 0 && form.right <= width + 1
           && form.bottom <= Math.min(height, viewport.height + viewport.offsetTop) + 1 && form.height >= 44 && video.width > 190
           && placement
+          && dot.width === 7 && dot.right <= nick.left && Math.abs(dot.y + dot.height / 2 - nick.y - nick.height / 2) < 1
           && Math.abs(videoButton.top - menuButton.top) < 1
           && videoButton.right <= menuButton.left && menuButton.left - videoButton.right <= 8
           && parseFloat(getComputedStyle(input).fontSize) >= 16 && document.documentElement.scrollWidth <= width + 1

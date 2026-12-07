@@ -25,9 +25,8 @@ export function homePreviewMarkup() {
       </div>
       <aside class="home-preview-chat" aria-label="Пример чата">
         <div class="home-preview-chat-heading">
+          <span class="status-dot chat-presence" data-state="ready" role="img" aria-label="Готов к просмотру" title="Готов к просмотру"></span>
           <strong class="home-preview-peer">Северный Енот</strong>
-          <span class="home-preview-owner">Управляешь ты</span>
-          <span class="home-preview-presence"><span aria-hidden="true"></span>Готов к просмотру</span>
         </div>
         <ol class="home-preview-messages" aria-label="Пример переписки">
           <li class="message-peer"><div class="message-bubble">

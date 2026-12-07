@@ -96,7 +96,7 @@ export function setPlaybackController(room, role, version, guestEpoch) {
 
 export function updatePlayerReadiness(peer, { ready, issue, position, rutubePrimed }, now) {
   if (typeof ready !== 'boolean') return false
-  const nextIssue = !ready && (issue === 'ad' || issue === 'loading') ? issue : null
+  const nextIssue = !ready && (issue === 'ad' || issue === 'loading' || issue === 'error') ? issue : null
   const nextPosition = Number.isSafeInteger(position) && position >= 0 && position <= MAX_DURATION ? position : null
   const primed = ready && rutubePrimed === true
   if (peer.ready === ready && Boolean(peer.rutubePrimed) === primed
