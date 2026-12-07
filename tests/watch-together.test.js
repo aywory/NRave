@@ -2825,6 +2825,58 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     }, dimensions, { timeout: 5000 })
   }
 
+  async function checkCompactKeyboard(page, peer) {
+    const input = page.getByRole('textbox', { name: 'Сообщение' })
+    const toggle = page.getByRole('button', { name: 'Компактная клавиатура' })
+    const keyboard = page.getByRole('group', { name: 'Компактная клавиатура' })
+    const stage = page.locator('#player-stage')
+    const log = page.locator('#chat-log')
+    const normal = await stage.boundingBox()
+    await input.focus()
+    await setKeyboardViewport(page, 495, 24)
+    await waitForKeyboardChat(page, normal)
+    const systemChat = await log.boundingBox()
+
+    await toggle.tap()
+    await setKeyboardViewport(page, 852)
+    await page.waitForFunction(() => !document.querySelector('#room-screen').dataset.keyboard)
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+    assert.equal(await input.getAttribute('inputmode'), 'none')
+    const compact = await keyboard.boundingBox()
+    const compactChat = await log.boundingBox()
+    const player = await stage.boundingBox()
+    assert.ok(compact.height <= 185 && compact.y + compact.height <= 852)
+    assert.ok(compactChat.height > systemChat.height + 100, 'В чате остаётся больше видимого места')
+    assert.deepEqual(player, normal, 'Компактная клавиатура не меняет размер и положение видео')
+
+    const tapKey = (name) => keyboard.getByRole('button', { name, exact: true }).tap()
+    await tapKey('Заглавные буквы')
+    await tapKey('Д')
+    await tapKey('а')
+    await tapKey('Пробел')
+    await tapKey('Английская раскладка')
+    await tapKey('n')
+    await tapKey('r')
+    await tapKey('Цифры и символы')
+    await tapKey('7')
+    await tapKey('Эмодзи')
+    await page.getByRole('button', { name: 'Улыбка', exact: true }).tap()
+    assert.equal(await input.inputValue(), 'Да nr7😀')
+    await tapKey('Удалить символ')
+    const message = 'Да nr7'
+    assert.equal(await input.inputValue(), message)
+
+    await toggle.tap()
+    assert.ok(await keyboard.isHidden())
+    assert.equal(await input.getAttribute('inputmode'), null)
+    assert.equal(await input.inputValue(), message)
+    await toggle.tap()
+    await tapKey('Отправить')
+    await chatMessage(peer, message).waitFor()
+    await page.waitForFunction(() => document.querySelector('#chat-input').value === '')
+    await toggle.tap()
+  }
+
   async function checkLandscapeKeyboard(page) {
     const input = page.getByRole('textbox', { name: 'Сообщение' })
     await input.blur()
@@ -2907,6 +2959,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
 
     await guest.setViewportSize({ width: 393, height: 852 })
     await guest.waitForFunction(() => document.querySelector('#room-screen').style.getPropertyValue('--visible-height') === '852px')
+    await checkCompactKeyboard(guest, host)
     const videoButton = guest.getByRole('button', { name: 'Видео', exact: true })
     const platformPicker = guest.getByRole('region', { name: 'Видеоплощадки' })
     assert.equal(await guest.locator('#media-visibility').count(), 0)
