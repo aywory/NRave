@@ -1,5 +1,4 @@
 import { CHAT_HISTORY, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, type ChatEntry, type ChatReaction } from '../shared/chat.js'
-import { bindChatKeyboard } from './chat-keyboard.js'
 import type { ChatUpdate, Connection, Presence, Role } from './room-protocol.js'
 
 const adjectives = ['Лунный', 'Северный', 'Рыжий', 'Тихий', 'Синий', 'Зимний', 'Солнечный', 'Янтарный', 'Лесной', 'Мятный', 'Серебряный', 'Пушистый']
@@ -109,7 +108,6 @@ export function bindChat(
   let typingSentAt: number | null = null
   let peerTypingEpoch: number | null = null
   let peerTypingTimer = 0
-  const keyboard = bindChatKeyboard(panel, input, replaceSelection)
 
   function scrollBottom() {
     return log.scrollHeight - log.clientHeight
@@ -194,7 +192,6 @@ export function bindChat(
     send.disabled = connection !== 'connected' || epoch === null || epoch < 0 || Boolean(pending?.waiting) || !input.value.trim()
     input.disabled = connection === 'removed' || connection === 'closed'
     emojiToggle.disabled = input.disabled
-    keyboard.setDisabled(input.disabled)
     input.style.height = 'auto'
     input.style.height = `${Math.min(input.scrollHeight, 106)}px`
   }
@@ -460,13 +457,6 @@ export function bindChat(
     }
   }
 
-  function replaceSelection(text: string, start = input.selectionStart, end = input.selectionEnd) {
-    if (input.disabled || input.value.length - (end - start) + text.length > input.maxLength) return false
-    input.setRangeText(text, start, end, 'end')
-    editDraft()
-    return true
-  }
-
   function placeEmojiPicker() {
     if (emojiPicker.hidden) return
     const composerTop = form.getBoundingClientRect().top - panel.getBoundingClientRect().top
@@ -492,7 +482,10 @@ export function bindChat(
     option.title = label
     option.setAttribute('aria-label', label)
     option.addEventListener('click', (event) => {
-      if (!replaceSelection(emoji)) return
+      const { value, selectionStart, selectionEnd, maxLength } = input
+      if (value.length - (selectionEnd - selectionStart) + emoji.length > maxLength) return
+      input.setRangeText(emoji, selectionStart, selectionEnd, 'end')
+      editDraft()
       const returnFocus = emojiPicker.contains(document.activeElement)
       setEmojiOpen(false)
       if (event.detail === 0) input.focus({ preventScroll: true })
@@ -593,7 +586,7 @@ export function bindChat(
       const trigger = openActions.trigger
       closeActions()
       trigger.focus({ preventScroll: true })
-    } else if (keyboard.close()) event.preventDefault()
+    }
   })
   log.addEventListener('scroll', () => {
     if (!scrollFrame) followTail = isAtBottom()

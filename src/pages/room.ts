@@ -4,7 +4,6 @@ import type { SavedQueuedVideo } from '../../shared/video-queue.js'
 import { messageOf, post } from '../api.js'
 import { watchAppUpdates } from '../app-updates.js'
 import { bindChat } from '../chat.js'
-import { chatKeyboardMarkup } from '../chat-keyboard.js'
 import { mediaToolbarMarkup } from '../media-toolbar.js'
 import { bindRoomMedia } from '../room-media.js'
 import { nicknameStorageKey, readNickname, saveNickname, saveQueue } from '../room-preferences.js'
@@ -122,10 +121,8 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
               <button id="cancel-reply" class="cancel-reply" type="button" aria-label="Отменить ответ" title="Отменить ответ"><span aria-hidden="true">×</span></button>
             </div>
             <label for="chat-input" class="sr-only">Сообщение</label><textarea id="chat-input" rows="1" maxlength="${CHAT_LIMIT}" enterkeyhint="send" placeholder="Сообщение"></textarea>
-            <button id="chat-keyboard-toggle" class="chat-keyboard-toggle" type="button" aria-label="Компактная клавиатура" title="Компактная клавиатура" aria-controls="chat-keyboard" aria-expanded="false" hidden><span class="keyboard-icon" aria-hidden="true"></span></button>
             <button id="chat-emoji-toggle" class="chat-emoji-toggle" type="button" aria-label="Эмодзи" title="Добавить эмодзи" aria-controls="chat-emoji-picker" aria-expanded="false"><span class="emoji-icon" aria-hidden="true"></span></button>
             <button id="chat-send" class="button primary chat-send" type="submit" aria-label="Отправить" title="Отправить" disabled><span class="chat-send-icon" aria-hidden="true"></span></button>
-            ${chatKeyboardMarkup}
           </form>
           <div id="chat-emoji-picker" class="chat-emoji-picker" role="group" aria-label="Эмодзи для сообщения" hidden></div>
           <div id="chat-actions" class="chat-actions" role="group" aria-label="Действия с сообщением" hidden>
@@ -286,7 +283,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const dismissRoomMenu = bindRoomMenu(roomMenu, (nickname) => player.connection.setNickname(nickname))
   watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
     && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !screen.querySelector(
-      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #chat-keyboard:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled, #close-room-dialog[open]',
+      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled, #close-room-dialog[open]',
     ))
   playerAction.addEventListener('click', () => actionForMessage?.())
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
