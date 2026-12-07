@@ -275,7 +275,6 @@ h1, h2, p, figure { margin: 0; }
 .home-preview .platform-toggle-label { font-size: .6875rem; }
 .home-preview .platform-toggle svg { width: 11px; height: 11px; }
 .home-preview .platform-picker { inset-inline: auto 8px; width: min(400px, 100% - 16px); }
-.home-preview:has(.platform-picker:not([hidden])) .home-preview-stage video { pointer-events: none; }
 @media (min-width: 761px) and (hover: hover) and (pointer: fine) {
   @container home-preview (width > 390px) {
     .home-preview .platform-picker {
@@ -330,23 +329,7 @@ h1, h2, p, figure { margin: 0; }
   border-radius: var(--control-radius);
   background: var(--surface);
 }
-.home-preview-stage video { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
-.home-preview-play {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  width: 48px;
-  height: 48px;
-  margin: auto;
-  place-items: center;
-  border: 1px solid #ffffff44;
-  border-radius: 50%;
-  background: #14151bd9;
-  color: #fff;
-}
-.home-preview-play:hover:enabled { background: #252633; }
-.home-preview-play .play-icon { margin-inline-start: 2px; }
-.home-preview-playback-error { position: absolute; inset-inline: 8px; inset-block-end: 8px; padding: 6px 8px; border-radius: 4px; background: var(--page); font-size: .75rem; }
+.home-preview-stage img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
 .home-preview-chat {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;

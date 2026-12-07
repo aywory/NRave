@@ -9,8 +9,7 @@ import { createDownloadService } from './downloads.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const roomPage = /^\/r\/[A-Za-z0-9_-]{16}\/?$/
-const assetPath = /^\/assets\/[\w.-]+\.(?:js|css|webp|mp4)$/
-const immutableAsset = 'public, max-age=31536000, immutable'
+const assetPath = /^\/assets\/[\w.-]+\.(?:js|css|webp)$/
 const installAssets = new Set(['/manifest.webmanifest', '/apple-touch-icon.png', '/nrave-icon-192.png', '/nrave-icon-512.png'])
 const mimeTypes = {
   '.html': 'text/html; charset=utf-8',
@@ -24,11 +23,11 @@ const mimeTypes = {
   '.zip': 'application/zip',
 }
 
-function sendMedia(request, response, bytes, contentType, cacheControl = 'public, max-age=3600') {
+function sendMedia(request, response, bytes, contentType) {
   const headers = {
     'Content-Type': contentType,
     'Accept-Ranges': 'bytes',
-    'Cache-Control': cacheControl,
+    'Cache-Control': 'public, max-age=3600',
   }
   const range = request.headers.range
   if (!range) {
@@ -59,7 +58,7 @@ function sendFile(request, response, path, bytes) {
   response.writeHead(200, {
     'Content-Type': mimeTypes[extname(path)],
     'Content-Length': bytes.length,
-    'Cache-Control': assetPath.test(path) ? immutableAsset : cacheControl,
+    'Cache-Control': assetPath.test(path) ? 'public, max-age=31536000, immutable' : cacheControl,
   })
   response.end(request.method === 'HEAD' ? undefined : bytes)
 }
@@ -107,7 +106,6 @@ export async function startServer({
       try {
         const directory = installAsset ? assetRoot : join(root, 'dist')
         const asset = await readFile(join(directory, path.slice(1)))
-        if (path.endsWith('.mp4')) return sendMedia(request, response, asset, mimeTypes['.mp4'], immutableAsset)
         return sendFile(request, response, path, asset)
       } catch (error) {
         if (error.code !== 'ENOENT') throw error

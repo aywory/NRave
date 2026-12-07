@@ -1019,56 +1019,34 @@ test('Главная, скачивание и конфиденциальност
   assert.ok(scripts.some((path) => /^\/assets\/privacy-/.test(path)))
 })
 
-test('Превью комнаты само запускает видео без звука и поддерживает ручной запуск', { timeout: 25_000 }, async (t) => {
+test('Превью комнаты на главной показывает статичный кадр', { timeout: 25_000 }, async (t) => {
   const app = await startServer({ port: 0 })
   t.after(app.close)
   const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference' })
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  const mediaRequests = []
+  page.on('request', (request) => {
+    if (request.resourceType() === 'media') mediaRequests.push(request.url())
+  })
 
   await page.goto(app.origin)
   const preview = page.getByRole('region', { name: 'Превью комнаты NRAVE' })
-  const player = preview.locator('video')
-  const play = preview.getByRole('button', { name: 'Воспроизвести Spring' })
-  await page.waitForFunction(() => {
-    const video = document.querySelector('.home-preview-stage video')
-    return video?.currentTime > .1 && !video.paused && video.muted && video.playsInline && video.controls
-  }, undefined, { timeout: 8000 })
-  assert.ok(await play.isHidden())
+  const image = preview.getByRole('img', { name: 'Горный пейзаж из фильма Spring' })
+  await image.evaluate((element) => element.decode())
+  assert.equal(await preview.locator('video, audio, .home-preview-stage button').count(), 0)
+  assert.deepEqual(mediaRequests, [])
   assert.ok(await preview.evaluate((element) => {
     const box = (selector) => element.querySelector(selector).getBoundingClientRect()
     const brand = box('.home-preview-brand')
     const sources = box('#choose-video')
     const invite = box('.home-preview-invite')
     const menu = box('.home-preview-credits summary')
-    const video = box('.home-preview-stage')
+    const frame = box('.home-preview-stage')
     const chat = box('.home-preview-chat')
     return brand.right < sources.left && sources.right <= invite.left && invite.right <= menu.left
-      && video.right < chat.left && Math.abs(video.bottom - chat.bottom) < 1
+      && frame.right < chat.left && Math.abs(frame.bottom - chat.bottom) < 1
   }))
-
-  const source = await player.evaluate((video) => video.currentSrc)
-  const path = new URL(source).pathname
-  assert.match(path, /^\/assets\/home-spring-preview-[\w-]+\.mp4$/)
-  const range = { headers: { Range: 'bytes=0-15' } }
-  const fromNode = await fetch(source, range)
-  const fromWorker = await siteWorker.fetch(new Request(new URL(path, 'https://nrave.test'), range), {
-    ASSETS: { fetch: (request) => fetch(new URL(new URL(request.url).pathname, app.origin)) },
-  })
-  for (const response of [fromNode, fromWorker]) {
-    assert.equal(response.status, 206)
-    assert.equal(response.headers.get('Content-Type'), 'video/mp4')
-    assert.match(response.headers.get('Content-Range'), /^bytes 0-15\/\d+$/)
-    assert.equal((await response.arrayBuffer()).byteLength, 16)
-  }
-
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.reload()
-  await play.waitFor()
-  assert.ok(await player.evaluate((video) => video.paused && video.currentTime === 0))
-  await play.click()
-  await play.waitFor({ state: 'hidden' })
-  assert.ok(await player.evaluate((video) => !video.paused && video.controls))
 })
 
 test('Чат догоняет сообщения без перезагрузки комнаты', { timeout: 95_000 }, async (t) => {
@@ -2759,7 +2737,7 @@ test('Темы комнаты применяются сразу и сохран�
 })
 
 if (process.env.NRAVE_MOBILE_TESTS === '1') {
-  test('Мобильная главная показывает плеер, чат и меню превью', async (t) => {
+  test('Мобильная главная показывает кадр, чат и меню превью', async (t) => {
     const app = await startServer({ port: 0 })
     t.after(app.close)
     const browser = await webkit.launch()
@@ -2769,14 +2747,11 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await page.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
     assert.ok(await page.getByRole('textbox', { name: 'Войти по ссылке в комнату' }).isVisible())
     const preview = page.getByRole('region', { name: 'Превью комнаты NRAVE' })
-    const player = preview.locator('video')
-    const video = await player.boundingBox()
-    assert.ok(video && video.height >= video.width / 2)
-    await player.evaluate(async (element) => {
-      const poster = new Image()
-      poster.src = element.poster
-      await poster.decode()
-    })
+    const frame = preview.locator('.home-preview-stage')
+    const initialFrame = await frame.boundingBox()
+    assert.ok(initialFrame && initialFrame.height >= initialFrame.width / 2)
+    await frame.locator('img').evaluate((element) => element.decode())
+    assert.equal(await preview.locator('video, audio').count(), 0)
     await preview.getByText('Погнали 😀', { exact: true }).waitFor()
     assert.ok(await preview.getByText('Управляешь ты', { exact: true }).isVisible())
     assert.ok(await preview.locator('.home-preview-brand').isHidden())
@@ -2787,27 +2762,27 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     const queue = preview.getByRole('button', { name: 'Очередь видео' })
     for (const control of [toggle, more]) {
       const box = await control.boundingBox()
-      assert.ok(box && box.width >= 44 && box.height === 44 && Math.abs(box.y - video.y - 4) < 1)
+      assert.ok(box && box.width >= 44 && box.height === 44 && Math.abs(box.y - initialFrame.y - 4) < 1)
       assert.equal(await control.evaluate((element) => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)')
     }
     const chat = await preview.getByRole('complementary', { name: 'Пример чата' }).boundingBox()
-    assert.ok(chat && Math.abs(chat.y - video.y - video.height) < 1)
-    const videoPosition = () => player.evaluate((element) => {
+    assert.ok(chat && Math.abs(chat.y - initialFrame.y - initialFrame.height) < 1)
+    const framePosition = () => frame.evaluate((element) => {
       const { top, left, width, height } = element.getBoundingClientRect()
       return [top + scrollY, left + scrollX, width, height]
     })
-    const closedPosition = await videoPosition()
+    const closedPosition = await framePosition()
     await toggle.tap()
     assert.ok(await preview.getByRole('button', { name: 'Файл с ПК' }).isVisible())
     await picker.evaluate((element) => Promise.allSettled(element.getAnimations().map((animation) => animation.finished)))
     await queue.tap()
     await preview.getByText('Очередь пуста', { exact: true }).waitFor()
     const [menu, button, queueButton, stage] = await Promise.all([
-      picker.boundingBox(), toggle.boundingBox(), queue.boundingBox(), player.boundingBox(),
+      picker.boundingBox(), toggle.boundingBox(), queue.boundingBox(), frame.boundingBox(),
     ])
     assert.ok(menu && button && stage && menu.y >= button.y + button.height && menu.y + menu.height <= stage.y + stage.height)
     assert.ok(queueButton && queueButton.width >= 44 && queueButton.height >= 44)
-    assert.ok((await videoPosition()).every((value, index) => Math.abs(value - closedPosition[index]) < 1))
+    assert.ok((await framePosition()).every((value, index) => Math.abs(value - closedPosition[index]) < 1))
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     await toggle.tap()
     await picker.waitFor({ state: 'hidden' })

@@ -56,9 +56,8 @@ export default {
     }
     const isPage = url.pathname === '/' || url.pathname === '/privacy' || isDownload || ROOM_PAGE.test(url.pathname)
     if (isPage) url.pathname = '/'
-    const demo = url.pathname.match(/^\/demo\.(mp4|webm)$/)
-    if (demo) url.pathname = `/media${url.pathname}`
-    const media = demo ?? url.pathname.match(/^\/assets\/[\w.-]+\.(mp4)$/)
+    const media = url.pathname.match(/^\/demo\.(mp4|webm)$/)
+    if (media) url.pathname = `/media${url.pathname}`
     const asset = media ? await mediaResponse(request, env.ASSETS, url, `video/${media[1]}`)
       : await env.ASSETS.fetch(new Request(url, request))
     const response = new Response(asset.body, asset)

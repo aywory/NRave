@@ -1,5 +1,4 @@
-import springPoster from './assets/home-spring-poster.webp'
-import springVideo from './assets/home-spring-preview.mp4'
+import springFrame from './assets/home-spring-poster.webp'
 import { bindPlatformPanel } from './platform-panel.js'
 import { mediaToolbarMarkup } from './media-toolbar.js'
 
@@ -11,20 +10,18 @@ export function homePreviewMarkup() {
         ${mediaToolbarMarkup(true)}
         <span class="home-preview-tool home-preview-invite" aria-hidden="true"><span class="copy-icon"></span></span>
         <details class="home-preview-credits">
-          <summary class="home-preview-tool" aria-label="О видео Spring"><span class="home-preview-more" aria-hidden="true"></span></summary>
+          <summary class="home-preview-tool" aria-label="О кадре из Spring"><span class="home-preview-more" aria-hidden="true"></span></summary>
           <div class="home-preview-credit-panel">
             <strong>Spring</strong>
             <p>© <a href="https://studio.blender.org/projects/spring/pages/about/" target="_blank" rel="noopener">Blender Foundation</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></p>
-            <p>Фрагмент с кадрированием</p>
+            <p>Кадр обрезан под формат превью.</p>
           </div>
         </details>
       </div>
     </header>
     <div class="home-preview-layout">
       <div class="home-preview-stage">
-        <video aria-label="Spring, фильм Blender Studio" muted playsinline preload="none" poster="${springPoster}" src="${springVideo}"></video>
-        <button class="home-preview-play" type="button" aria-label="Воспроизвести Spring"><span class="play-icon" aria-hidden="true"></span></button>
-        <p class="home-preview-playback-error" role="status" hidden>Не удалось запустить Spring. Попробуй ещё раз.</p>
+        <img src="${springFrame}" alt="Горный пейзаж из фильма Spring" decoding="async" />
       </div>
       <aside class="home-preview-chat" aria-label="Пример чата">
         <div class="home-preview-chat-heading">
@@ -62,9 +59,6 @@ export function bindHomePreview(preview: HTMLElement) {
   const queueToggle = toolbar.querySelector<HTMLButtonElement>('#queue-toggle')!
   const queue = toolbar.querySelector<HTMLElement>('#room-queue')!
   const credits = preview.querySelector<HTMLDetailsElement>('.home-preview-credits')!
-  const video = preview.querySelector<HTMLVideoElement>('video')!
-  const play = preview.querySelector<HTMLButtonElement>('.home-preview-play')!
-  const playbackError = preview.querySelector<HTMLElement>('.home-preview-playback-error')!
   for (const control of toolbar.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button:not(#choose-video, #queue-toggle), input')) {
     control.disabled = true
   }
@@ -89,39 +83,5 @@ export function bindHomePreview(preview: HTMLElement) {
   document.addEventListener('click', (event) => {
     if (event.target instanceof Node && !credits.contains(event.target)) credits.open = false
   })
-  video.addEventListener('playing', () => {
-    video.controls = true
-    play.hidden = true
-    playbackError.hidden = true
-  })
-  video.addEventListener('error', () => {
-    video.controls = false
-    play.hidden = false
-    playbackError.hidden = false
-  })
-  play.addEventListener('click', async () => {
-    play.disabled = true
-    playbackError.hidden = true
-    if (video.error) video.load()
-    try {
-      await video.play()
-    } catch {
-      playbackError.hidden = false
-    } finally {
-      play.disabled = false
-    }
-  })
-
-  if (matchMedia('(prefers-reduced-motion: no-preference)').matches) {
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return
-      observer.disconnect()
-      if (play.hidden || play.disabled) return
-      video.muted = true
-      void video.play().catch(() => {})
-    })
-    observer.observe(video)
-  }
-
-  return () => video.paused && !play.disabled && !panel.visible && !credits.open
+  return () => !panel.visible && !credits.open
 }
