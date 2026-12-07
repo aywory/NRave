@@ -1,17 +1,15 @@
 import springPoster from './assets/home-spring-poster.webp'
+import springVideo from './assets/home-spring-preview.mp4'
 import { bindPlatformPanel } from './platform-panel.js'
 import { mediaToolbarMarkup } from './media-toolbar.js'
-
-const springId = '3d95fb3d-c866-42c8-9db1-fe82f48ccb95'
-const springVideo = `https://video.blender.org/object-storage/web_videos/${springId}-720.mp4#t=31,48`
 
 export function homePreviewMarkup() {
   return `<section class="home-preview" id="home-preview" aria-label="Превью комнаты NRAVE">
     <header class="home-preview-header">
       <span class="brand home-preview-brand"><span class="brand-mark" aria-hidden="true"></span>NRAVE</span>
-      ${mediaToolbarMarkup(true)}
       <div class="home-preview-tools">
-        <span class="home-preview-tool" aria-hidden="true"><span class="copy-icon"></span></span>
+        ${mediaToolbarMarkup(true)}
+        <span class="home-preview-tool home-preview-invite" aria-hidden="true"><span class="copy-icon"></span></span>
         <details class="home-preview-credits">
           <summary class="home-preview-tool" aria-label="О видео Spring"><span class="home-preview-more" aria-hidden="true"></span></summary>
           <div class="home-preview-credit-panel">
@@ -29,7 +27,11 @@ export function homePreviewMarkup() {
         <p class="home-preview-playback-error" role="status" hidden>Не удалось запустить Spring. Попробуй ещё раз.</p>
       </div>
       <aside class="home-preview-chat" aria-label="Пример чата">
-        <p class="home-preview-peer">Северный Енот</p>
+        <div class="home-preview-chat-heading">
+          <strong class="home-preview-peer">Северный Енот</strong>
+          <span class="home-preview-owner">Управляешь ты</span>
+          <span class="home-preview-presence"><span aria-hidden="true"></span>Готов к просмотру</span>
+        </div>
         <ol class="home-preview-messages" aria-label="Пример переписки">
           <li class="message-peer"><div class="message-bubble">
             <p>Я на месте 👋</p>
@@ -87,20 +89,39 @@ export function bindHomePreview(preview: HTMLElement) {
   document.addEventListener('click', (event) => {
     if (event.target instanceof Node && !credits.contains(event.target)) credits.open = false
   })
+  video.addEventListener('playing', () => {
+    video.controls = true
+    play.hidden = true
+    playbackError.hidden = true
+  })
+  video.addEventListener('error', () => {
+    video.controls = false
+    play.hidden = false
+    playbackError.hidden = false
+  })
   play.addEventListener('click', async () => {
     play.disabled = true
     playbackError.hidden = true
     if (video.error) video.load()
     try {
       await video.play()
-      video.controls = true
-      play.hidden = true
     } catch {
       playbackError.hidden = false
     } finally {
       play.disabled = false
     }
   })
+
+  if (matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return
+      observer.disconnect()
+      if (play.hidden || play.disabled) return
+      video.muted = true
+      void video.play().catch(() => {})
+    })
+    observer.observe(video)
+  }
 
   return () => video.paused && !play.disabled && !panel.visible && !credits.open
 }

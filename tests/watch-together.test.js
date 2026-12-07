@@ -1019,6 +1019,58 @@ test('Главная, скачивание и конфиденциальност
   assert.ok(scripts.some((path) => /^\/assets\/privacy-/.test(path)))
 })
 
+test('Превью комнаты само запускает видео без звука и поддерживает ручной запуск', { timeout: 25_000 }, async (t) => {
+  const app = await startServer({ port: 0 })
+  t.after(app.close)
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference' })
+
+  await page.goto(app.origin)
+  const preview = page.getByRole('region', { name: 'Превью комнаты NRAVE' })
+  const player = preview.locator('video')
+  const play = preview.getByRole('button', { name: 'Воспроизвести Spring' })
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.home-preview-stage video')
+    return video?.currentTime > .1 && !video.paused && video.muted && video.playsInline && video.controls
+  }, undefined, { timeout: 8000 })
+  assert.ok(await play.isHidden())
+  assert.ok(await preview.evaluate((element) => {
+    const box = (selector) => element.querySelector(selector).getBoundingClientRect()
+    const brand = box('.home-preview-brand')
+    const sources = box('#choose-video')
+    const invite = box('.home-preview-invite')
+    const menu = box('.home-preview-credits summary')
+    const video = box('.home-preview-stage')
+    const chat = box('.home-preview-chat')
+    return brand.right < sources.left && sources.right <= invite.left && invite.right <= menu.left
+      && video.right < chat.left && Math.abs(video.bottom - chat.bottom) < 1
+  }))
+
+  const source = await player.evaluate((video) => video.currentSrc)
+  const path = new URL(source).pathname
+  assert.match(path, /^\/assets\/home-spring-preview-[\w-]+\.mp4$/)
+  const range = { headers: { Range: 'bytes=0-15' } }
+  const fromNode = await fetch(source, range)
+  const fromWorker = await siteWorker.fetch(new Request(new URL(path, 'https://nrave.test'), range), {
+    ASSETS: { fetch: (request) => fetch(new URL(new URL(request.url).pathname, app.origin)) },
+  })
+  for (const response of [fromNode, fromWorker]) {
+    assert.equal(response.status, 206)
+    assert.equal(response.headers.get('Content-Type'), 'video/mp4')
+    assert.match(response.headers.get('Content-Range'), /^bytes 0-15\/\d+$/)
+    assert.equal((await response.arrayBuffer()).byteLength, 16)
+  }
+
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.reload()
+  await play.waitFor()
+  assert.ok(await player.evaluate((video) => video.paused && video.currentTime === 0))
+  await play.click()
+  await play.waitFor({ state: 'hidden' })
+  assert.ok(await player.evaluate((video) => !video.paused && video.controls))
+})
+
 test('Чат догоняет сообщения без перезагрузки комнаты', { timeout: 95_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
@@ -2725,42 +2777,41 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
       poster.src = element.poster
       await poster.decode()
     })
-    assert.ok(await preview.getByRole('button', { name: 'Воспроизвести Spring' }).isVisible())
     await preview.getByText('Погнали 😀', { exact: true }).waitFor()
+    assert.ok(await preview.getByText('Управляешь ты', { exact: true }).isVisible())
+    assert.ok(await preview.locator('.home-preview-brand').isHidden())
+    assert.ok(await preview.locator('.home-preview-invite').isHidden())
     const toggle = preview.getByRole('button', { name: 'Видео', exact: true })
+    const more = preview.locator('.home-preview-credits summary')
     const picker = preview.getByRole('region', { name: 'Видеоплощадки' })
     const queue = preview.getByRole('button', { name: 'Очередь видео' })
+    for (const control of [toggle, more]) {
+      const box = await control.boundingBox()
+      assert.ok(box && box.width >= 44 && box.height === 44 && Math.abs(box.y - video.y - 4) < 1)
+      assert.equal(await control.evaluate((element) => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)')
+    }
+    const chat = await preview.getByRole('complementary', { name: 'Пример чата' }).boundingBox()
+    assert.ok(chat && Math.abs(chat.y - video.y - video.height) < 1)
+    const videoPosition = () => player.evaluate((element) => {
+      const { top, left, width, height } = element.getBoundingClientRect()
+      return [top + scrollY, left + scrollX, width, height]
+    })
+    const closedPosition = await videoPosition()
     await toggle.tap()
     assert.ok(await preview.getByRole('button', { name: 'Файл с ПК' }).isVisible())
+    await picker.evaluate((element) => Promise.allSettled(element.getAnimations().map((animation) => animation.finished)))
     await queue.tap()
     await preview.getByText('Очередь пуста', { exact: true }).waitFor()
-    const [menu, stage] = await Promise.all([picker.boundingBox(), player.boundingBox()])
-    assert.ok(menu && stage && menu.y + menu.height <= stage.y)
-    for (const control of [toggle, queue]) {
-      const box = await control.boundingBox()
-      assert.ok(box && box.width >= 44 && box.height >= 44)
-    }
+    const [menu, button, queueButton, stage] = await Promise.all([
+      picker.boundingBox(), toggle.boundingBox(), queue.boundingBox(), player.boundingBox(),
+    ])
+    assert.ok(menu && button && stage && menu.y >= button.y + button.height && menu.y + menu.height <= stage.y + stage.height)
+    assert.ok(queueButton && queueButton.width >= 44 && queueButton.height >= 44)
+    assert.ok((await videoPosition()).every((value, index) => Math.abs(value - closedPosition[index]) < 1))
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-    const panel = preview.locator('#platform-picker')
-    await panel.evaluate((element) => Promise.allSettled(element.getAnimations().map((animation) => animation.finished)))
-    const openHeight = await panel.evaluate((element) => element.clientHeight)
-    await toggle.evaluate((button) => {
-      button.addEventListener('click', () => {
-        const panel = document.getElementById(button.getAttribute('aria-controls'))
-        const transition = panel.getAnimations().find((animation) => animation.transitionProperty === 'grid-template-rows')
-        if (!transition) return
-        transition.pause()
-        transition.currentTime = transition.effect.getComputedTiming().duration / 2
-      }, { once: true })
-    })
     await toggle.tap()
-    const closingHeight = await panel.evaluate((element) => {
-      const height = element.clientHeight
-      for (const animation of element.getAnimations()) animation.finish()
-      return height
-    })
-    assert.ok(closingHeight > 0 && closingHeight < openHeight, 'Мобильное меню плавно сворачивается по высоте')
-    await panel.waitFor({ state: 'hidden' })
+    await picker.waitFor({ state: 'hidden' })
+    assert.ok(await queue.isHidden())
   })
 
   async function setKeyboardViewport(page, height, offsetTop = 0, layoutHeight = height) {
