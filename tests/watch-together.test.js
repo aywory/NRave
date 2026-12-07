@@ -732,8 +732,8 @@ test('Свайп отвечает в чате, а очередь и ники в�
   }
   const oldRoom = host.url()
   await openRoomMenuInPlace(host)
-  host.once('dialog', (dialog) => dialog.accept())
   await host.getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
+  await host.getByRole('dialog', { name: 'Закрыть комнату?' }).getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
   await host.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
 
   await openRoom(host, guest, app.origin, false)
@@ -923,6 +923,72 @@ test('Гость входит в комнату по ссылке с главн�
     && document.querySelector('#connection')?.dataset.state === 'connected')
   assert.equal(new URL(guest.url()).pathname, new URL(invite).pathname)
   assert.equal(new URL(guest.url()).hash, '')
+})
+
+test('Диалог закрытия комнаты поддерживает отмену и повтор после ошибки', { timeout: 35_000 }, async (t) => {
+  const app = await startServer({ port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const host = await browser.newPage({ viewport: { width: 1280, height: 720 } })
+  const guest = await browser.newPage()
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([browser.close(), app.close()]))
+  await openRoom(host, guest, app.origin, false)
+  assert.equal(await guest.locator('#close-room-dialog').count(), 0)
+
+  const menu = host.getByRole('button', { name: 'Действия комнаты' })
+  const dialog = host.getByRole('dialog', { name: 'Закрыть комнату?' })
+  const cancel = dialog.getByRole('button', { name: 'Отмена', exact: true })
+  const confirm = dialog.getByRole('button', { name: 'Закрыть комнату', exact: true })
+  async function openConfirmation() {
+    await menu.click()
+    await host.locator('#close-room').click()
+    await dialog.waitFor()
+    assert.ok(await cancel.evaluate((button) => button === document.activeElement))
+  }
+
+  let closeAttempts = 0
+  const failFirstAttempt = Promise.withResolvers()
+  await host.route('**/api/rooms/*/close', async (route) => {
+    if (++closeAttempts === 1) {
+      await failFirstAttempt.promise
+      await route.fulfill({ status: 503, json: { error: 'Временная ошибка закрытия комнаты.' } })
+    } else await route.continue()
+  })
+  try {
+    await openConfirmation()
+    const desktop = await dialog.boundingBox()
+    assert.ok(desktop && desktop.width === 316 && Math.abs(desktop.y + desktop.height / 2 - 360) < 1)
+    assert.equal(await confirm.evaluate((button) => getComputedStyle(button).backgroundColor), 'rgb(194, 175, 232)')
+    await cancel.click()
+    await dialog.waitFor({ state: 'hidden' })
+    assert.ok(await menu.evaluate((button) => button === document.activeElement))
+
+    await host.setViewportSize({ width: 393, height: 852 })
+    await host.locator('.player-panel .room-tools').waitFor()
+    await openConfirmation()
+    const mobile = await dialog.boundingBox()
+    assert.ok(mobile && mobile.width === 284 && Math.abs(mobile.y + mobile.height - 842) < 1)
+    await host.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    assert.equal(closeAttempts, 0)
+
+    await openConfirmation()
+    await confirm.click()
+    assert.ok(await confirm.isDisabled() && await cancel.isDisabled())
+    await host.keyboard.press('Escape')
+    assert.ok(await dialog.isVisible())
+  } finally {
+    failFirstAttempt.resolve()
+  }
+
+  await dialog.getByRole('alert').filter({ hasText: 'Временная ошибка закрытия комнаты.' }).waitFor()
+  assert.equal(await guest.locator('#connection').getAttribute('data-state'), 'connected')
+  await confirm.click()
+  await Promise.all([
+    host.getByRole('button', { name: 'Новая комната', exact: true }).waitFor(),
+    guest.getByText('Комната закрыта.', { exact: true }).waitFor(),
+  ])
+  assert.equal(closeAttempts, 2)
 })
 
 test('Главная, скачивание и конфиденциальность загружаются через отдельные входы', { timeout: 25_000 }, async (t) => {
@@ -2760,6 +2826,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
       return video && (notice.hidden || (!retry.hidden && retry.textContent === 'Повторить загрузку'))
     }, undefined, { timeout: 15_000 })))
     const hostToggle = await openRoomMenuInPlace(host)
+    assert.equal(await hostToggle.evaluate((button) => getComputedStyle(button).backgroundColor), 'rgba(0, 0, 0, 0)')
     await host.getByRole('button', { name: 'Сменить тему' }).tap()
     const themePicker = host.getByRole('radiogroup', { name: 'Тема оформления' })
     const pickerBox = await themePicker.boundingBox()
@@ -2810,6 +2877,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await videoButton.tap()
     await platformPicker.waitFor({ state: 'visible' })
     await platformPicker.evaluate((panel) => Promise.allSettled(panel.getAnimations().map((animation) => animation.finished)))
+    assert.equal(await videoButton.evaluate((button) => getComputedStyle(button).backgroundColor), 'rgba(0, 0, 0, 0)')
     assert.ok(await platformPicker.evaluate((panel) => {
       const box = panel.getBoundingClientRect()
       const button = document.querySelector('#choose-video').getBoundingClientRect()

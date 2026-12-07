@@ -64,7 +64,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
                 <div class="room-menu-list" role="group" aria-label="Действия комнаты">
                   ${host ? `<button id="replace-guest" type="button" aria-label="Сменить гостя" title="Сменить гостя" hidden><span class="room-menu-icon" aria-hidden="true">⇄</span><span class="room-menu-label">Сменить гостя</span></button>
                   <button id="transfer-control" type="button" aria-label="Передать управление" title="Передать управление" hidden><span class="room-menu-icon" aria-hidden="true">⏯︎</span><span class="room-menu-label">Передать управление</span></button>
-                  <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
+                  <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату" aria-haspopup="dialog" aria-controls="close-room-dialog"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
                   <a href="/privacy" target="_blank" rel="noopener" aria-label="Конфиденциальность" title="Конфиденциальность"><span class="room-menu-icon" aria-hidden="true">ⓘ</span><span class="room-menu-label">Конфиденциальность</span></a>
                   <button id="theme-toggle" type="button" aria-label="Сменить тему" title="Сменить тему" aria-expanded="false" aria-controls="theme-picker"><span class="theme-icon" aria-hidden="true"></span></button>
                   <button id="profile-toggle" type="button" aria-label="Профиль" title="Профиль" aria-expanded="false" aria-controls="room-profile"><span class="profile-icon" aria-hidden="true"></span></button>
@@ -142,6 +142,18 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
           </div>
         </section>
     </main>
+    ${host ? `<dialog id="close-room-dialog" class="close-room-dialog" aria-labelledby="close-room-title" aria-describedby="close-room-description">
+      <div class="close-room-heading">
+        <span class="close-room-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M4 21h16M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16m-5-9h.01"/></svg></span>
+        <h2 id="close-room-title">Закрыть комнату?</h2>
+        <p id="close-room-description">Просмотр и чат завершатся у обоих.</p>
+      </div>
+      <p id="close-room-error" class="error-text" role="alert" hidden></p>
+      <div class="close-room-actions">
+        <button id="cancel-close-room" class="button secondary" type="button" autofocus>Отмена</button>
+        <button id="confirm-close-room" class="button primary" type="button">Закрыть комнату</button>
+      </div>
+    </dialog>` : ''}
     </div>`
 
   const stage = element('player-stage')
@@ -279,7 +291,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const dismissRoomMenu = bindRoomMenu(roomMenu, (nickname) => player.connection.setNickname(nickname))
   watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
     && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !screen.querySelector(
-      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled, #close-room:disabled',
+      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled, #close-room-dialog[open]',
     ))
   playerAction.addEventListener('click', () => actionForMessage?.())
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
@@ -287,7 +299,10 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   transfer?.addEventListener('click', () => {
     if (presence && player.transferControl(otherRole(view.controller), presence.guestEpoch)) dismissRoomMenu()
   })
-  if (host) bindInvite(roomId, dismissRoomMenu)
+  if (host) {
+    bindInvite(roomId, dismissRoomMenu)
+    bindCloseRoom(roomId, dismissRoomMenu)
+  }
 }
 
 function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void) {
@@ -516,7 +531,6 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
   const status = element('invite-status')
   const error = element('invite-error')
   const replace = element<HTMLButtonElement>('replace-guest')
-  const close = element<HTMLButtonElement>('close-room')
   let statusTimer = 0
   async function showInvite(operation: 'invite' | 'replace-guest') {
     const button = operation === 'invite' ? invite : replace
@@ -563,10 +577,30 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
       feedback.textContent = 'Скопируйте выделенную ссылку'
     }
   })
-  close.addEventListener('click', async () => {
-    if (close.disabled) return
-    if (!window.confirm('Закрыть комнату для обоих участников?')) return
-    close.disabled = true
+}
+
+function bindCloseRoom(roomId: string, dismissRoomMenu: () => void) {
+  const dialog = element<HTMLDialogElement>('close-room-dialog')
+  const cancel = element<HTMLButtonElement>('cancel-close-room')
+  const confirm = element<HTMLButtonElement>('confirm-close-room')
+  const error = element('close-room-error')
+  const menuToggle = element('room-menu-toggle')
+
+  element('close-room').addEventListener('click', () => {
+    if (dialog.open) return
+    dismissRoomMenu()
+    menuToggle.focus({ preventScroll: true })
+    error.hidden = true
+    dialog.showModal()
+  })
+  cancel.addEventListener('click', () => dialog.close())
+  dialog.addEventListener('cancel', (event) => {
+    if (confirm.disabled) event.preventDefault()
+  })
+  confirm.addEventListener('click', async () => {
+    if (!dialog.open || confirm.disabled) return
+    confirm.disabled = true
+    cancel.disabled = true
     error.hidden = true
     try {
       const { queue } = await post<{ queue?: SavedQueuedVideo[] }>(`/api/rooms/${roomId}/close`)
@@ -575,7 +609,9 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
     } catch (failure) {
       error.textContent = messageOf(failure)
       error.hidden = false
-      close.disabled = false
+      confirm.disabled = false
+      cancel.disabled = false
+      confirm.focus({ preventScroll: true })
     }
   })
 }
