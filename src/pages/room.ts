@@ -7,7 +7,7 @@ import { bindChat } from '../chat.js'
 import { mediaToolbarMarkup } from '../media-toolbar.js'
 import { bindRoomMedia } from '../room-media.js'
 import { nicknameStorageKey, readNickname, saveNickname, saveQueue } from '../room-preferences.js'
-import { brand, element, formatTime, googlePrivacy, header, youtubeTerms } from '../site-shell.js'
+import { brand, element, googlePrivacy, header, youtubeTerms } from '../site-shell.js'
 import type { Presence, Role } from '../room-protocol.js'
 import { RoomPlayer, type PlayerView } from '../sync.js'
 import { applyTheme, themePickerMarkup, themeStorageKey } from '../theme.js'
@@ -98,14 +98,13 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
             <div class="chat-name">
               <span id="peer-status" class="status-dot chat-presence" data-state="waiting" role="status" title="Подключаемся"><span id="peer-status-label" class="sr-only">Подключаемся</span></span>
               <h2 id="chat-title">Чат</h2>
-              <span id="peer-position" class="chat-peer-time" title="Позиция собеседника" hidden></span>
             </div>
             <div class="chat-watch">
               <button class="wait-button" id="wait-for-peer" type="button" hidden>Подождать</button>
               <span id="watch-wait-state" class="chat-watch-state" role="status" hidden></span>
             </div>
-            <span id="member-count" class="sr-only">0 / 2</span>
           </div>
+          <span id="member-count" class="sr-only">0 / 2</span>
           <div class="chat-history">
             <div class="chat-thread">
               <div id="chat-log" class="chat-log" role="log" tabindex="0" aria-label="Сообщения комнаты" aria-live="polite" aria-relevant="additions"><ul id="chat-messages"></ul></div>
@@ -150,7 +149,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const waitingStatus = element('watch-wait-state')
   const peerStatus = element('peer-status')
   const peerStatusLabel = element('peer-status-label')
-  const peerPosition = element('peer-position')
   const transfer = host ? element<HTMLButtonElement>('transfer-control') : null
   const peerRole = otherRole(role)
   const rememberPosition = host ? trackWatchBookmark() : undefined
@@ -185,10 +183,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
       peerStatusLabel.textContent = status.label
       peerStatus.title = status.label
     }
-    const peerTime = view.peerPosition === null ? '' : formatTime(view.peerPosition)
-    if (peerPosition.textContent !== peerTime) peerPosition.textContent = peerTime
-    peerPosition.hidden = !peerTime
-
     wait.hidden = !connected || !view.playing || view.preparing || Boolean(view.waitingFor)
       || !presence?.[role].ready || !peer?.online || !shouldWaitForIssue(peer.issue, (peer.issueFor ?? 0) + performance.now() - presenceAt)
     waitingStatus.hidden = !connected || !view.waitingFor
@@ -398,6 +392,7 @@ function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void
 
 function arrangeRoomControls(screen: HTMLElement) {
   const narrow = window.matchMedia('(max-width: 760px)')
+  const compactChatLayout = window.matchMedia('(max-width: 760px), (max-height: 520px) and (orientation: landscape) and (any-pointer: coarse)')
   const header = screen.querySelector('.room-header')!
   const headerInner = header.querySelector('.header-inner')!
   const tools = header.querySelector('.room-tools')!
@@ -406,21 +401,33 @@ function arrangeRoomControls(screen: HTMLElement) {
   const menuList = menu.querySelector('.room-menu-list')!
   const invite = tools.querySelector('#invite-room')
   const invitePanels = header.querySelectorAll('#invite-status, #invite-dialog, #invite-error')
+  const chatHeading = screen.querySelector('.chat-heading')!
+  const chatWatch = chatHeading.querySelector('.chat-watch')!
 
   function arrange() {
     const mobile = narrow.matches
-    if (mobile === screen.hasAttribute('data-mobile-layout')) return
+    const compactChat = compactChatLayout.matches
+    const moveTools = mobile !== screen.hasAttribute('data-mobile-layout')
+    const moveWatch = compactChat !== screen.hasAttribute('data-compact-chat')
+    if (!moveTools && !moveWatch) return
     const active = document.activeElement
-    screen.toggleAttribute('data-mobile-layout', mobile)
-    if (mobile) playerPanel.prepend(tools, ...invitePanels)
-    else {
-      headerInner.append(tools)
-      header.append(...invitePanels)
+    if (moveTools) {
+      screen.toggleAttribute('data-mobile-layout', mobile)
+      if (mobile) playerPanel.prepend(tools, ...invitePanels)
+      else {
+        headerInner.append(tools)
+        header.append(...invitePanels)
+      }
+      if (invite) {
+        invite.classList.toggle('room-action-button', !mobile)
+        if (mobile) menuList.prepend(invite)
+        else menu.before(invite)
+      }
     }
-    if (invite) {
-      invite.classList.toggle('room-action-button', !mobile)
-      if (mobile) menuList.prepend(invite)
-      else menu.before(invite)
+    if (moveWatch) {
+      screen.toggleAttribute('data-compact-chat', compactChat)
+      const destination = compactChat ? playerPanel : chatHeading
+      destination.append(chatWatch)
     }
     if (active instanceof HTMLElement && active !== document.activeElement) {
       const focusTarget = active.closest('[inert]') ? element('room-menu-toggle') : active
@@ -429,6 +436,7 @@ function arrangeRoomControls(screen: HTMLElement) {
   }
 
   narrow.addEventListener('change', arrange)
+  compactChatLayout.addEventListener('change', arrange)
   arrange()
 }
 

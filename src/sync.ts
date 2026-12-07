@@ -8,7 +8,6 @@ export type PlayerView = {
   connection: Connection
   media: MediaSource
   position: number
-  peerPosition: number | null
   playing: boolean
   actualPlaying: boolean
   ended: boolean
@@ -750,7 +749,6 @@ export class RoomPlayer {
       connection: this.connection.state,
       media: this.media,
       position: reading?.position ?? latest?.position ?? 0,
-      peerPosition: this.connection.state === 'connected' && peer?.online ? peer.position ?? null : null,
       playing,
       actualPlaying: reading?.mode === 'playing',
       ended: reading?.mode === 'ended',

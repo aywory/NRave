@@ -15,6 +15,8 @@ const composerEmojis = [
   { emoji: '🎉', label: 'Праздник' },
 ]
 
+type MessageView = { entry: ChatEntry; chips: HTMLElement; trigger: HTMLButtonElement; author?: HTMLElement }
+
 function roomNicknames(roomId: string, epoch: number) {
   // The random room ID keeps both names consistent across browsers and reconnects.
   let hash = 2166136261
@@ -90,7 +92,7 @@ export function bindChat(
   const desktopPointer = window.matchMedia('(hover: hover) and (pointer: fine)')
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   const peerRole = role === 'host' ? 'guest' : 'host'
-  const messages = new Map<number, { entry: ChatEntry; chips: HTMLElement; trigger: HTMLButtonElement }>()
+  const messages = new Map<number, MessageView>()
   let connection: Connection = 'connecting'
   let epoch: number | null = null
   let names = roomNicknames(roomId, 0)
@@ -241,7 +243,11 @@ export function bindChat(
     if (heading.textContent !== label) heading.textContent = label
     if (names.host === next.host && names.guest === next.guest) return
     names = next
-    for (const { entry, trigger } of messages.values()) trigger.setAttribute('aria-label', `${names[entry.role]}: ${entry.text}`)
+    for (const { entry, trigger, author } of messages.values()) {
+      const name = names[entry.role]
+      trigger.setAttribute('aria-label', `${name}: ${entry.text}`)
+      if (author) author.textContent = name
+    }
   }
 
   function closeActions() {
@@ -307,7 +313,7 @@ export function bindChat(
     if (focusMenu && openActions) reactionButtons[0].button.focus({ preventScroll: true })
   }
 
-  function renderReactions(message: { entry: ChatEntry; chips: HTMLElement; trigger: HTMLButtonElement }) {
+  function renderReactions(message: MessageView) {
     const { entry, chips, trigger } = message
     const focused = chips.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.reaction : undefined
     chips.replaceChildren()
@@ -356,6 +362,13 @@ export function bindChat(
       showActions(body, entry, false)
     })
     body.setAttribute('aria-label', `${names[entry.role]}: ${entry.text}`)
+    let author: HTMLSpanElement | undefined
+    if (!own) {
+      author = document.createElement('span')
+      author.className = 'message-author'
+      author.textContent = names[entry.role]
+      body.append(author)
+    }
     if (entry.reply) {
       const quote = document.createElement('span')
       quote.className = 'message-quote'
@@ -395,7 +408,7 @@ export function bindChat(
       wrap.append(swipeIcon, frame)
       row.append(wrap)
     }
-    const message = { entry, chips, trigger: body }
+    const message = { entry, chips, trigger: body, author }
     messages.set(entry.sequence, message)
     renderReactions(message)
     return row

@@ -669,7 +669,7 @@ test('Свайп отвечает в чате, а очередь и ники в�
   t.after(() => Promise.all([desktop.close(), mobile.close(), app.close?.()]))
   await openRoom(host, guest, app.origin, false)
 
-  for (const [page, nickname] of [[host, 'Лунный киноман'], [guest, 'Тихий зритель 🍿']]) {
+  async function setNickname(page, nickname) {
     const menu = await openRoomMenuInPlace(page)
     await page.getByRole('button', { name: 'Профиль', exact: true }).click()
     const panel = page.locator('#room-profile')
@@ -680,15 +680,21 @@ test('Свайп отвечает в чате, а очередь и ники в�
     await panel.waitFor({ state: 'hidden' })
     await menu.click()
   }
+  await setNickname(host, 'Лунный киноман')
+  await setNickname(guest, 'Тихий зритель 🍿')
   const hostHeading = host.getByRole('heading', { name: 'Тихий зритель 🍿', exact: true })
-  const guestHeading = guest.getByRole('heading', { name: 'Лунный киноман', exact: true })
-  await Promise.all([hostHeading.waitFor(), guestHeading.waitFor()])
+  await hostHeading.waitFor()
+  assert.ok(await guest.locator('.chat-heading').isHidden())
 
   const message = 'Классный кадр?'
   await sendChat(host, message)
   await sendChat(host, 'А следующий?')
   const incoming = chatRow(guest, message).locator('.message-bubble')
   await chatMessage(guest, 'А следующий?').waitFor()
+  const author = incoming.locator('.message-author')
+  await author.filter({ hasText: 'Лунный киноман' }).waitFor()
+  await setNickname(host, 'Северный зритель')
+  await author.filter({ hasText: 'Северный зритель' }).waitFor()
   const touch = await guest.context().newCDPSession(guest)
   async function swipe(bubble, dx, dy, startX) {
     const box = await bubble.boundingBox()
@@ -718,6 +724,7 @@ test('Свайп отвечает в чате, а очередь и ники в�
   await sendChat(guest, answer, true)
   await chatRow(host, answer).locator('.message-quote').waitFor()
   assert.equal(await chatRow(host, answer).locator('.message-quote').textContent(), message)
+  assert.equal(await chatRow(guest, answer).locator('.message-author').count(), 0)
   await guest.locator('#chat-reply').waitFor({ state: 'hidden' })
   await swipe(chatRow(guest, answer).locator('.message-bubble'), -65, 4)
   assert.ok(await guest.locator('#chat-reply').isHidden())
@@ -738,7 +745,9 @@ test('Свайп отвечает в чате, а очередь и ники в�
 
   await openRoom(host, guest, app.origin, false)
   assert.notEqual(host.url(), oldRoom)
-  await Promise.all([hostHeading.waitFor(), guestHeading.waitFor()])
+  await hostHeading.waitFor()
+  await sendChat(host, message)
+  await author.filter({ hasText: 'Северный зритель' }).waitFor()
   for (const page of [host, guest]) {
     await openVideoQueue(page)
     await page.locator('#queue-items li').nth(1).waitFor()
@@ -2188,9 +2197,8 @@ test('RUTUBE запускается с таймкода, сохраняет си
   await guestFrame.evaluate(() => window.rutube.ignoreSeek())
   await seek(744)
   await hostFrame.waitForFunction(() => window.rutube.time() === 744)
-  assert.notEqual(await host.locator('#peer-position').textContent(), '12:24', 'Часы собеседника показывают показание его плеера')
-  await Promise.all(pages.map((page) => page.waitForFunction(
-    () => document.querySelector('#peer-position')?.textContent === '12:24', undefined, { timeout: 4500 })))
+  assert.notEqual(Math.floor(await guestFrame.evaluate(() => window.rutube.time())), 744)
+  await guestFrame.waitForFunction(() => Math.floor(window.rutube.time()) === 744, undefined, { timeout: 4500 })
   await play()
   await waitForSharedPlayback()
   await hostFrame.evaluate(() => {
@@ -2341,9 +2349,10 @@ test('Ожидание загрузки и передача управления
     Object.defineProperty(video, 'readyState', { configurable: true, get: () => HTMLMediaElement.HAVE_CURRENT_DATA })
     video.dispatchEvent(new Event('waiting'))
   })
-  await host.locator('#peer-status[data-state="waiting"][title="Загружает видео"]').waitFor()
+  await host.locator('#peer-status[data-state="waiting"][title="Загружает видео"]').waitFor({ state: 'attached' })
   assert.ok(await waitForGuest.isHidden())
   await waitForGuest.waitFor({ state: 'visible', timeout: 5500 })
+  assert.ok(await waitForGuest.evaluate((button) => Boolean(button.closest('.player-panel'))))
   assert.equal((await positions([host]))[0].paused, false)
   await clearMediaEvents(pages)
   await waitForGuest.click()
@@ -2372,6 +2381,7 @@ test('Ожидание загрузки и передача управления
     && document.querySelector('#member-count')?.textContent === '2 / 2')
   await host.setViewportSize({ width: 1280, height: 720 })
   await host.waitForFunction(() => document.querySelector('#room-screen').getBoundingClientRect().height === innerHeight)
+  await host.locator('.chat-heading .chat-watch').waitFor({ state: 'attached' })
   await changeController('Вернуть управление', 'Передать управление')
   await playVideo(host)
   await Promise.all(pages.map((page) => waitForPosition(page, 21, false)))
@@ -2405,6 +2415,7 @@ test('Продолжить просмотр по ссылке и с повтор
     await page.route('https://nrave-bookmark.test/**', (route) => serveTestWebm(route, webm))
   }
   await openRoom(host, guest, app.origin)
+
   const continueButton = host.getByRole('button', { name: /Продолжить просмотр/ })
   const homeFromRoom = async () => {
     const oldRoom = new URL(host.url()).pathname.split('/')[2]
@@ -2649,6 +2660,8 @@ test('На широком экране видео и чат используют
       }, { width, height }, { timeout: 5000 })
     }))
   }
+  assert.ok(await host.locator('.chat-heading').isVisible())
+  assert.equal(await host.locator('#peer-position').count(), 0)
 
   await host.setViewportSize({ width: 1366, height: 768 })
   await host.emulateMedia({ reducedMotion: 'no-preference' })
@@ -2883,8 +2896,8 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
         const videoButton = document.querySelector('#choose-video').getBoundingClientRect()
         const menuButton = document.querySelector('#room-menu-toggle').getBoundingClientRect()
         const input = document.querySelector('#chat-input')
-        const nick = document.querySelector('#chat-title').getBoundingClientRect()
-        const dot = document.querySelector('#peer-status').getBoundingClientRect()
+        const chatHeading = document.querySelector('.chat-heading').getBoundingClientRect()
+        const watch = document.querySelector('.player-panel .chat-watch')?.getBoundingClientRect()
         const buttonsOnVideo = Boolean(document.querySelector('.player-panel .room-tools'))
         const placement = width <= 760
           ? buttonsOnVideo && header.height === 0 && Math.abs(video.width - width) < 1
@@ -2898,7 +2911,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
         return Math.abs(viewport.width - width) < 2 && form.left >= 0 && form.right <= width + 1
           && form.bottom <= Math.min(height, viewport.height + viewport.offsetTop) + 1 && form.height >= 44 && video.width > 190
           && placement
-          && dot.width === 7 && dot.right <= nick.left && Math.abs(dot.y + dot.height / 2 - nick.y - nick.height / 2) < 1
+          && chatHeading.height === 0 && watch?.height === 0
           && Math.abs(videoButton.top - menuButton.top) < 1
           && videoButton.right <= menuButton.left && menuButton.left - videoButton.right <= 8
           && parseFloat(getComputedStyle(input).fontSize) >= 16 && document.documentElement.scrollWidth <= width + 1
@@ -2947,8 +2960,17 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await chatMessage(host, 'Сообщение из WebKit').waitFor()
     const question = 'Вопрос для ответа с телефона'
     await sendChat(host, question)
+    assert.ok(await chatRow(guest, question).evaluate((row) => {
+      const author = row.querySelector('.message-author')
+      const text = row.querySelector('.message-text')
+      const name = author?.getBoundingClientRect()
+      return name && text && author.textContent === document.querySelector('#chat-title').textContent
+        && name.height > 0 && name.bottom <= text.getBoundingClientRect().top
+    }))
     const normal = await guest.locator('#player-stage').boundingBox()
     const input = guest.getByRole('textbox', { name: 'Сообщение' })
+    await input.blur()
+    assert.notEqual(await input.evaluate((field) => getComputedStyle(field).backgroundColor), 'rgba(0, 0, 0, 0)')
     await chatMessage(guest, question).tap()
     const menu = guest.locator('#chat-actions')
     assert.ok(await menu.evaluate((actions) => {
@@ -2967,7 +2989,10 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     assert.ok(await guest.locator('#player-stage').evaluate((stage) => stage.getBoundingClientRect().top >= visualViewport.offsetTop - 1))
     await setKeyboardViewport(guest, 324, 24)
     await waitForKeyboardChat(guest, normal)
-    assert.equal(await input.evaluate((field) => getComputedStyle(field).outlineStyle), 'none')
+    assert.deepEqual(await input.evaluate((field) => {
+      const { backgroundColor, borderTopColor, outlineStyle } = getComputedStyle(field)
+      return { backgroundColor, borderTopColor, outlineStyle }
+    }), { backgroundColor: 'rgba(0, 0, 0, 0)', borderTopColor: 'rgba(0, 0, 0, 0)', outlineStyle: 'none' })
     assert.equal(await guest.locator('#chat-reply-text').textContent(), question)
     const keyboardMessage = 'Сообщение при открытой клавиатуре 😀'
     await input.fill('Сообщение при открытой клавиатуре ')
