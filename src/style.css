@@ -1370,7 +1370,12 @@ h1, h2, p, figure { margin: 0; }
 
 @media (min-width: 761px) and (min-height: 521px) {
   .room-screen .shell { width: calc(100% - clamp(20px, 2vw, 40px)); }
-  .room-layout { grid-template-columns: minmax(0, 1fr) clamp(256px, 26vw, 400px); gap: 12px; padding-block: 12px; }
+  .room-layout {
+    grid-template-columns: minmax(0, 1fr) clamp(256px, 26vw, 400px);
+    grid-template-rows: minmax(0, max-content);
+    gap: 12px;
+    padding-block: 12px;
+  }
   .room-main, .player-panel { display: flex; flex-direction: column; }
   .player-panel { min-height: 0; }
   .player-panel > :not(.player-stage) { flex-shrink: 0; }
@@ -1381,7 +1386,8 @@ h1, h2, p, figure { margin: 0; }
   }
   .player-stage > video { object-fit: cover; }
   .player-stage > video[data-portrait] { object-fit: contain; }
-  .chat-panel { max-height: none; }
+  /* Keep the chat history from setting the row height. */
+  .chat-panel { max-height: none; contain: size; }
 }
 
 @media (max-width: 880px) {

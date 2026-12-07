@@ -2527,17 +2527,19 @@ test('На широком экране видео и чат используют
   t.after(() => Promise.all([hostBrowser.close(), guestBrowser.close(), app.close?.()]))
   await openRoom(host, guest, app.origin)
 
-  for (const [width, height] of [[1280, 720], [1916, 899], [2560, 1440]]) {
+  for (const [width, height] of [[1280, 720], [1916, 899], [1918, 923], [2560, 1440]]) {
     await Promise.all(pages.map(async (page) => {
       await page.setViewportSize({ width, height })
       await page.waitForFunction(({ width, height }) => {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect()
+        const player = box('.player-panel')
         const stage = box('#player-stage')
         const video = box('#room-video')
         const chat = box('#chat-panel')
         const composer = box('#chat-form')
         return stage.left <= 24 && width - chat.right <= 24 && stage.width >= width * 0.67
-          && chat.left > stage.right && chat.bottom >= height - 20 && composer.bottom <= height
+          && chat.left > stage.right && composer.bottom <= chat.bottom
+          && Math.abs(chat.top - player.top) < 1 && Math.abs(chat.bottom - player.bottom) < 1
           && Math.abs(video.width - stage.width) < 1 && Math.abs(video.height - stage.height) < 1
           && getComputedStyle(document.querySelector('#room-video')).objectFit === 'cover'
           && stage.bottom <= height && document.querySelector('#room-video').controls
