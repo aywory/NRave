@@ -1,4 +1,5 @@
 import { CHAT_LIMIT, type ChatCursor, type ChatReaction } from '../shared/chat.js'
+import { normalizeRoomProfile, type RoomProfile } from '../shared/room-profile.js'
 import type { Connection, ResumedMessage, Role, RoomUpdate, ServerMessage } from './room-protocol.js'
 
 type ClockSample = { rtt: number; offset: number; receivedAt: number }
@@ -26,7 +27,7 @@ export class RoomConnection {
   private lastResumeAt = -Infinity
   private checkingMembership = false
   private chatCursor: ChatCursor | null = null
-  private nickname = ''
+  private profile = normalizeRoomProfile()
   private retries = 0
   private lastMessage = 0
 
@@ -74,10 +75,11 @@ export class RoomConnection {
     return this.send({ type: 'chat-typing', epoch: this.chatCursor.epoch, typing })
   }
 
-  setNickname(nickname: string) {
-    if (nickname === this.nickname) return
-    this.nickname = nickname
-    this.send({ type: 'nickname', nickname })
+  setProfile(profile: RoomProfile) {
+    const previous = this.profile
+    if (profile.nickname === previous.nickname && profile.color === previous.color && profile.avatar === previous.avatar) return
+    this.profile = profile
+    this.send({ type: 'profile', ...profile })
   }
 
   sendReaction(sequence: number, reaction: ChatReaction | null) {
@@ -101,7 +103,7 @@ export class RoomConnection {
       if (this.socket !== socket) return
       window.clearTimeout(this.handshakeTimer)
       this.lastMessage = performance.now()
-      this.send({ type: 'nickname', nickname: this.nickname })
+      this.send({ type: 'profile', ...this.profile })
       this.requestSync()
     })
     socket.addEventListener('message', (event: MessageEvent<string>) => {
@@ -136,6 +138,7 @@ export class RoomConnection {
           break
         case 'presence':
         case 'suggestion':
+        case 'chat-profiles':
           this.callbacks.onMessage(message)
           break
         case 'video-queue':

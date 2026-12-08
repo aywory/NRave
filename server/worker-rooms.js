@@ -7,8 +7,8 @@ import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQu
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, INVITE_REQUIRED, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, START_ERROR,
   addChatMessage, changeSource, chatUpdatesSince, clearStart, hasGuestSpace, joinRoom, newRoom,
-  playbackSnapshot, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
-  observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, waitForPeer,
+  playbackSnapshot, prepareStart, presence, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
+  observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, updateRoomProfile, waitForPeer,
 } from './room-state.js'
 
 const POLL_INTERVAL = 240
@@ -275,6 +275,7 @@ async function openSocket(db, bucket, id, session) {
   let lastPresence = ''
   let lastSuggestion = ''
   let lastQueueRevision = -1
+  let lastProfileRevision = -1
   let lastPull = -Infinity
   let pullQueued = false
   let controlState
@@ -305,6 +306,9 @@ async function openSocket(db, bucket, id, session) {
       if (suggestionText !== lastSuggestion) send(suggestion)
       if (videos.revision !== lastQueueRevision) send({ type: 'video-queue', queue: videos })
     }
+    const profileRevision = room.profileRevision ?? 0
+    if (resume || profileRevision !== lastProfileRevision) send(roomProfiles(room))
+    lastProfileRevision = profileRevision
     for (const update of chatUpdatesSince(room, resume ? null : cursor)) send(update)
     sentChat = { epoch: room.chat.epoch, sequence: room.chat.sequence, reactionRevision: room.chat.reactionRevision ?? 0 }
     lastTimeline = timelineText
@@ -335,6 +339,7 @@ async function openSocket(db, bucket, id, session) {
       }
       if (resume || pull) return { changed: touch }
       if (message.type === 'nickname') return { changed: updateNickname(room, role, message.nickname) || touch }
+      if (message.type === 'profile') return { changed: updateRoomProfile(room, role, message) || touch }
       if (message.type === 'chat-typing') {
         const typingChanged = updateChatTyping(room, role, message, time)
         return { changed: touch || typingChanged }

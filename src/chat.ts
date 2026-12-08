@@ -1,5 +1,7 @@
 import { CHAT_HISTORY, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, type ChatEntry, type ChatReaction } from '../shared/chat.js'
+import { DEFAULT_PROFILE_COLOR, type ProfileStyle } from '../shared/room-profile.js'
 import { createReactionPreference } from './chat-reactions.js'
+import { createRoomAvatar } from './room-avatar.js'
 import { roomMemberName } from './room-members.js'
 import type { ChatUpdate, Connection, Presence, Role } from './room-protocol.js'
 
@@ -17,7 +19,14 @@ const composerEmojis = [
   { emoji: '🎉', label: 'Праздник' },
 ]
 
-type MessageView = { entry: ChatEntry; chips: HTMLElement; trigger: HTMLButtonElement; author?: HTMLElement }
+type MessageView = {
+  entry: ChatEntry
+  row: HTMLElement
+  chips: HTMLElement
+  trigger: HTMLButtonElement
+  author?: HTMLElement
+  avatar?: ReturnType<typeof createRoomAvatar>
+}
 
 function bindScrollbar(log: HTMLElement, track: HTMLElement, takeScrollControl: () => void) {
   const thumb = track.querySelector<HTMLElement>('.chat-scroll-thumb')!
@@ -87,6 +96,7 @@ export function bindChat(
   let connection: Connection = 'connecting'
   let epoch: number | null = null
   let names = new Map<Role, string>()
+  let profileStyles: Partial<Record<Role, ProfileStyle>> = {}
   let members: Presence | null = null
   let swipe: { pointer: number; x: number; y: number; row: HTMLElement; trigger: HTMLButtonElement; entry: ChatEntry; dragging: boolean; tap: boolean } | null = null
   let skipTap: HTMLButtonElement | null = null
@@ -230,18 +240,23 @@ export function bindChat(
     const others = connectedMembers.filter((member) => member.role !== role)
     const label = others.length === 1 ? next.get(others[0].role)! : 'Чат'
     if (heading.textContent !== label) heading.textContent = label
-    panel.toggleAttribute('data-group-chat', connectedMembers.length > 2)
     if (names.size === next.size && [...next].every(([member, name]) => names.get(member) === name)) return
     names = next
-    for (const { entry, trigger, author } of messages.values()) {
-      const name = nameOf(entry.role)
-      trigger.setAttribute('aria-label', `${name}: ${entry.text}`)
-      if (author) author.textContent = name
-    }
+    for (const message of messages.values()) updateMessageIdentity(message)
   }
 
   function nameOf(member: Role) {
     return names.get(member) ?? roomMemberName(roomId, member, Math.max(epoch ?? 0, members?.guestEpoch ?? 0))
+  }
+
+  function updateMessageIdentity({ entry, row, trigger, author, avatar }: MessageView) {
+    const name = nameOf(entry.role)
+    trigger.setAttribute('aria-label', `${name}: ${entry.text}`)
+    if (!author || !avatar) return
+    const style = profileStyles[entry.role]
+    if (author.textContent !== name) author.textContent = name
+    row.dataset.profileColor = style?.color ?? DEFAULT_PROFILE_COLOR
+    avatar.update(name, style?.avatar ?? '')
   }
 
   function closeActions() {
@@ -367,11 +382,13 @@ export function bindChat(
     if (openActions?.entry === message.entry) updateActionReactions()
   }
 
-  function bubble(entry: ChatEntry) {
+  function bubble(entry: ChatEntry, continuesPrevious: boolean) {
     const row = document.createElement('li')
     const own = entry.role === role
     row.className = own ? 'message-own' : 'message-peer'
+    if (!own && continuesPrevious) row.classList.add('message-continuation')
     row.dataset.sequence = String(entry.sequence)
+    row.dataset.sender = entry.role
     const frame = document.createElement('div')
     frame.className = 'message-bubble'
     const body = document.createElement('button')
@@ -390,14 +407,6 @@ export function bindChat(
       cancelPendingTap()
       showActions(body, entry, false)
     })
-    body.setAttribute('aria-label', `${nameOf(entry.role)}: ${entry.text}`)
-    let author: HTMLSpanElement | undefined
-    if (!own) {
-      author = document.createElement('span')
-      author.className = 'message-author'
-      author.textContent = nameOf(entry.role)
-      body.append(author)
-    }
     if (entry.reply) {
       const quote = document.createElement('span')
       quote.className = 'message-quote'
@@ -428,14 +437,24 @@ export function bindChat(
     frame.append(body, footer)
     const wrap = document.createElement('div')
     wrap.className = 'message-bubble-wrap'
+    let author: HTMLSpanElement | undefined
+    let avatar: ReturnType<typeof createRoomAvatar> | undefined
+    if (!own) {
+      author = document.createElement('span')
+      author.className = 'message-author'
+      wrap.append(author)
+      avatar = createRoomAvatar()
+      row.append(avatar.element)
+    }
     const swipeIcon = document.createElement('span')
     swipeIcon.className = 'message-swipe-icon'
     swipeIcon.textContent = '↩'
     swipeIcon.setAttribute('aria-hidden', 'true')
     wrap.append(swipeIcon, frame)
     row.append(wrap)
-    const message = { entry, chips, trigger: body, author }
+    const message = { entry, row, chips, trigger: body, author, avatar }
     messages.set(entry.sequence, message)
+    updateMessageIdentity(message)
     renderReactions(message)
     return row
   }
@@ -692,6 +711,16 @@ export function bindChat(
       updateComposer()
     },
     receive(update: ChatUpdate) {
+      if (update.type === 'chat-profiles') {
+        const previous = profileStyles
+        profileStyles = update.styles
+        for (const message of messages.values()) {
+          const sender = message.entry.role
+          if (message.author && (previous[sender]?.avatar !== profileStyles[sender]?.avatar
+            || previous[sender]?.color !== profileStyles[sender]?.color)) updateMessageIdentity(message)
+        }
+        return
+      }
       if (update.type === 'chat-reaction') {
         if (update.epoch === epoch) applyReactions(update.sequence, update.reactions)
         return
@@ -721,7 +750,7 @@ export function bindChat(
           cancelPendingTap()
           closeActions()
           messages.clear()
-          list.replaceChildren(...update.chat.messages.map(bubble))
+          list.replaceChildren(...update.chat.messages.map((entry, index, entries) => bubble(entry, entry.role === entries[index - 1]?.role)))
           log.removeAttribute('aria-busy')
         }
         if (reset && previousEpoch !== null) {
@@ -746,13 +775,14 @@ export function bindChat(
         if (entry.sequence > lastSequence) {
           const atBottom = shouldFollowTail() || entry.role === role
           lastSequence = entry.sequence
-          const row = bubble(entry)
+          const row = bubble(entry, entry.role === list.lastElementChild?.getAttribute('data-sender'))
           row.classList.add('message-arriving')
           list.append(row)
           const oldest = list.firstElementChild as HTMLElement | null
           if (list.childElementCount > CHAT_HISTORY && oldest) {
             messages.delete(Number(oldest.dataset.sequence))
             oldest.remove()
+            list.firstElementChild?.classList.remove('message-continuation')
           }
           if (openActions && !list.contains(openActions.trigger)) closeActions()
           if (atBottom) scrollToBottom(true)

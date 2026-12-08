@@ -1,8 +1,9 @@
-import { normalizeNickname } from '../shared/chat.js'
 import { MAX_DURATION } from '../shared/playback.js'
+import { normalizeRoomProfile, type RoomProfile } from '../shared/room-profile.js'
 import { VIDEO_QUEUE_LIMIT, type SavedQueuedVideo } from '../shared/video-queue.js'
 
 export const nicknameStorageKey = 'nrave-nickname'
+export const roomProfileStorageKey = 'nrave-room-profile'
 const legacyQueueStorageKey = 'nrave-saved-queue'
 const queueRoomStorageKey = 'nrave-saved-queue-room'
 
@@ -10,15 +11,18 @@ function queueStorageKey(roomId: string) {
   return `${legacyQueueStorageKey}:${roomId}`
 }
 
-export function readNickname() {
-  try { return normalizeNickname(localStorage.getItem(nicknameStorageKey)) } catch { return '' }
+export function readRoomProfile() {
+  let nickname: string | null = null
+  try {
+    nickname = localStorage.getItem(nicknameStorageKey)
+    const profile = JSON.parse(localStorage.getItem(roomProfileStorageKey) ?? 'null')
+    if (profile && typeof profile === 'object') return normalizeRoomProfile(profile)
+  } catch { /* Keep the previous nickname if the stored profile is unavailable. */ }
+  return normalizeRoomProfile({ nickname })
 }
 
-export function saveNickname(nickname: string) {
-  try {
-    if (nickname) localStorage.setItem(nicknameStorageKey, nickname)
-    else localStorage.removeItem(nicknameStorageKey)
-  } catch { /* The nickname still applies to the open room. */ }
+export function saveRoomProfile(profile: RoomProfile) {
+  try { localStorage.setItem(roomProfileStorageKey, JSON.stringify(profile)) } catch { /* The profile still applies to the open room. */ }
 }
 
 export function readSavedQueue(): SavedQueuedVideo[] {

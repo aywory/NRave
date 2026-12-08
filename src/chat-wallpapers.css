@@ -30,23 +30,6 @@
   background-repeat: repeat, no-repeat;
 }
 
-.theme-wallpaper-action {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 44px;
-  padding: 0 9px;
-  border: 1px solid var(--border);
-  border-radius: var(--control-radius);
-  background: var(--surface);
-  color: var(--text);
-  font-size: .875rem;
-}
-
-.theme-wallpaper-action:hover { background: var(--surface-hover); }
-.theme-wallpaper-action span { color: var(--muted); font-size: 1.2rem; }
-.theme-wallpaper-action:focus-visible { outline-offset: -2px; }
-
 .chat-wallpaper-picker {
   position: absolute;
   z-index: 4;

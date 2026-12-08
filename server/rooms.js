@@ -13,8 +13,8 @@ import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQu
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, START_ERROR,
   addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, hasGuestSpace, joinRoom, newRoom,
-  playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
-  observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, waitForPeer,
+  playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
+  observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, updateRoomProfile, waitForPeer,
 } from './room-state.js'
 
 function playbackTime() {
@@ -348,11 +348,18 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
           type: 'resumed', id: message.id, clientTime: message.clientTime, serverTime: now,
           timeline: playbackSnapshot(room, now), presence: presence(room), suggestion: room.suggestion, queue: videoQueueSnapshot(room),
         })
+        send(peer, roomProfiles(room))
         send(peer, { type: 'chat-snapshot', chat: chatSnapshot(room) })
       } else if (message.type === 'chat-sync') {
         for (const update of chatUpdatesSince(room, message.chat)) send(peer, update)
       } else if (message.type === 'nickname') {
         if (updateNickname(room, role, message.nickname)) broadcast(room, presence(room))
+      } else if (message.type === 'profile') {
+        const revision = room.profileRevision
+        if (updateRoomProfile(room, role, message)) {
+          broadcast(room, presence(room))
+          if (room.profileRevision !== revision) broadcast(room, roomProfiles(room))
+        }
       } else if (message.type === 'chat-typing') {
         if (updateChatTyping(room, role, message, Date.now())) broadcast(room, presence(room))
       } else if (message.type === 'chat-react') {

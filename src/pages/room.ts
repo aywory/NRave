@@ -1,5 +1,5 @@
 import { shouldWaitForIssue } from '../../shared/playback.js'
-import { CHAT_LIMIT, NICKNAME_LIMIT, normalizeNickname } from '../../shared/chat.js'
+import { CHAT_LIMIT } from '../../shared/chat.js'
 import type { SavedQueuedVideo } from '../../shared/video-queue.js'
 import { messageOf, post } from '../api.js'
 import { watchAppUpdates } from '../app-updates.js'
@@ -8,11 +8,11 @@ import { bindChat } from '../chat.js'
 import { mediaToolbarMarkup } from '../media-toolbar.js'
 import { roomMemberName } from '../room-members.js'
 import { bindRoomMedia } from '../room-media.js'
-import { nicknameStorageKey, readNickname, saveNickname, saveQueue } from '../room-preferences.js'
+import { saveQueue } from '../room-preferences.js'
+import { bindRoomSettings, roomSettingsMarkup } from '../room-settings.js'
 import { brand, element, googlePrivacy, header, youtubeTerms } from '../site-shell.js'
 import type { Member, Presence, Role } from '../room-protocol.js'
 import { RoomPlayer, type PlayerView } from '../sync.js'
-import { applyTheme, themePickerMarkup, themeStorageKey } from '../theme.js'
 import { trackWatchBookmark } from '../watch-bookmark.js'
 
 function showRoomError(app: HTMLElement, detail: string) {
@@ -54,17 +54,10 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
                   ${host ? `<button id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать приглашение"><span class="copy-icon" aria-hidden="true"></span></button>
                   <button id="transfer-control" type="button" aria-label="Передать управление" title="Передать управление" hidden><span class="room-menu-icon" aria-hidden="true">⏯︎</span><span class="room-menu-label">Передать управление</span></button>
                   <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату" aria-haspopup="dialog" aria-controls="close-room-dialog"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
-                  <button id="theme-toggle" type="button" aria-label="Сменить тему" title="Сменить тему" aria-expanded="false" aria-controls="theme-picker"><span class="theme-icon" aria-hidden="true"></span></button>
-                  <button id="profile-toggle" type="button" aria-label="Профиль" title="Профиль" aria-expanded="false" aria-controls="room-profile"><span class="profile-icon" aria-hidden="true"></span></button>
+                  <button id="room-settings-toggle" type="button" aria-label="Настройки" title="Настройки" aria-expanded="false" aria-controls="room-settings"><span class="room-settings-gear" aria-hidden="true">⚙︎</span></button>
                 </div>
               </div>
             </div>
-            ${themePickerMarkup()}
-            <form id="room-profile" class="room-profile" aria-labelledby="nickname-label" hidden>
-              <label for="room-nickname" id="nickname-label">Никнейм</label>
-              <input id="room-nickname" type="text" maxlength="${NICKNAME_LIMIT}" placeholder="Случайный ник" autocomplete="off" enterkeyhint="done" />
-              <div class="profile-footer"><small>Сохраняется в этом браузере</small><button type="submit" class="button primary">Сохранить</button></div>
-            </form>
           </div>
         </div>
       </div>
@@ -123,6 +116,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
             <div id="chat-reaction-options" class="chat-reaction-options" role="group" aria-label="Реакции"></div>
             <button id="chat-reply-action" class="chat-reply-action" type="button"><span aria-hidden="true">↩</span> Ответить</button>
           </div>
+          ${roomSettingsMarkup()}
           ${chatWallpaperPickerMarkup()}
         </section>
     </main>
@@ -279,10 +273,11 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   fitMobileRoom(screen)
   const chatInput = element<HTMLTextAreaElement>('chat-input')
   const roomMenu = element('room-menu')
-  const dismissRoomMenu = bindRoomMenu(roomMenu, (nickname) => player.connection.setNickname(nickname))
+  const dismissRoomMenu = bindRoomSettings(roomMenu, () => roomMemberName(roomId, role, presence?.guestEpoch ?? 0),
+    (profile) => player.connection.setProfile(profile))
   watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
     && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !screen.querySelector(
-      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #chat-wallpaper-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, dialog[open]',
+      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #room-settings:not([hidden]), #chat-wallpaper-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, dialog[open]',
     ))
   playerAction.addEventListener('click', () => actionForMessage?.())
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
@@ -332,142 +327,6 @@ function bindTransfer(
     dismissRoomMenu()
     dialog.showModal()
   })
-}
-
-function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void) {
-  const toggle = element<HTMLButtonElement>('room-menu-toggle')
-  const panel = element('room-menu-panel')
-  const themeToggle = element<HTMLButtonElement>('theme-toggle')
-  const themePicker = element('theme-picker')
-  const wallpaperToggle = element<HTMLButtonElement>('chat-wallpaper-toggle')
-  const wallpaperPicker = element('chat-wallpaper-picker')
-  const wallpaperBack = element<HTMLButtonElement>('chat-wallpaper-back')
-  const profileToggle = element<HTMLButtonElement>('profile-toggle')
-  const profile = element<HTMLFormElement>('room-profile')
-  const nickname = element<HTMLInputElement>('room-nickname')
-  let preferredName = readNickname()
-  let menuVersion = 0
-  setNickname(preferredName)
-
-  function setThemePickerOpen(open: boolean) {
-    if (!open && themePicker.contains(document.activeElement)) themeToggle.focus({ preventScroll: true })
-    themePicker.hidden = !open
-    themeToggle.setAttribute('aria-expanded', String(open))
-    if (open) themePicker.querySelector<HTMLInputElement>('input:checked')?.focus({ preventScroll: true })
-  }
-
-  function setWallpaperPickerOpen(open: boolean) {
-    wallpaperPicker.hidden = !open
-    wallpaperToggle.setAttribute('aria-expanded', String(open))
-    if (open) {
-      wallpaperPicker.scrollTop = 0
-      wallpaperBack.focus({ preventScroll: true })
-    }
-  }
-
-  function closeWallpaperPicker() {
-    setWallpaperPickerOpen(false)
-    toggle.focus({ preventScroll: true })
-  }
-
-  function setProfileOpen(open: boolean) {
-    if (open) {
-      setThemePickerOpen(false)
-      nickname.value = preferredName
-    } else if (profile.contains(document.activeElement)) profileToggle.focus({ preventScroll: true })
-    profile.hidden = !open
-    profileToggle.setAttribute('aria-expanded', String(open))
-    if (open) nickname.focus({ preventScroll: true })
-  }
-
-  function setOpen(open: boolean) {
-    if (open === (menu.dataset.open === 'true')) return
-    const version = ++menuVersion
-    if (open) {
-      menu.dataset.layoutOpen = ''
-    } else {
-      if (panel.contains(document.activeElement) || themePicker.contains(document.activeElement) || profile.contains(document.activeElement)) {
-        toggle.focus({ preventScroll: true })
-      }
-      setThemePickerOpen(false)
-      setProfileOpen(false)
-    }
-    panel.inert = !open
-    menu.dataset.open = String(open)
-    toggle.setAttribute('aria-expanded', String(open))
-    if (!open) {
-      // Keep space for the panel in the narrow header until it finishes closing.
-      void Promise.allSettled(panel.getAnimations().map((animation) => animation.finished)).then(() => {
-        if (version === menuVersion) delete menu.dataset.layoutOpen
-      })
-    }
-  }
-
-  toggle.addEventListener('click', () => setOpen(menu.dataset.open !== 'true'))
-  themeToggle.addEventListener('click', () => {
-    setProfileOpen(false)
-    setThemePickerOpen(Boolean(themePicker.hidden))
-  })
-  wallpaperToggle.addEventListener('click', () => {
-    setOpen(false)
-    setWallpaperPickerOpen(true)
-  })
-  wallpaperBack.addEventListener('click', () => {
-    setWallpaperPickerOpen(false)
-    setOpen(true)
-    setThemePickerOpen(true)
-    wallpaperToggle.focus({ preventScroll: true })
-  })
-  element('chat-wallpaper-close').addEventListener('click', closeWallpaperPicker)
-  wallpaperPicker.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return
-    event.preventDefault()
-    event.stopPropagation()
-    closeWallpaperPicker()
-  })
-  profileToggle.addEventListener('click', () => setProfileOpen(Boolean(profile.hidden)))
-  profile.addEventListener('submit', (event) => {
-    event.preventDefault()
-    preferredName = normalizeNickname(nickname.value)
-    saveNickname(preferredName)
-    setNickname(preferredName)
-    setProfileOpen(false)
-  })
-  window.addEventListener('storage', (event) => {
-    if (event.key !== nicknameStorageKey && event.key !== null) return
-    preferredName = readNickname()
-    setNickname(preferredName)
-  })
-  themePicker.addEventListener('change', ({ target }) => {
-    if (!(target instanceof HTMLInputElement)) return
-    const theme = applyTheme(target.value)
-    try { localStorage.setItem(themeStorageKey, theme) } catch { /* The selection still applies to this page. */ }
-  })
-  document.addEventListener('click', (event) => {
-    if (!(event.target instanceof Node)) return
-    const insideWallpaper = wallpaperPicker.contains(event.target)
-    if (menu.dataset.open === 'true' && !menu.contains(event.target) && !insideWallpaper) setOpen(false)
-    if (!wallpaperPicker.hidden && !insideWallpaper && !wallpaperToggle.contains(event.target)) setWallpaperPickerOpen(false)
-  })
-  menu.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || menu.dataset.open !== 'true') return
-    event.preventDefault()
-    if (!profile.hidden) {
-      setProfileOpen(false)
-      return
-    }
-    if (!themePicker.hidden) {
-      themeToggle.focus({ preventScroll: true })
-      setThemePickerOpen(false)
-      return
-    }
-    setOpen(false)
-  })
-  panel.addEventListener('click', (event) => {
-    if (event.target instanceof Element && event.target.closest('a')) setOpen(false)
-  })
-
-  return () => setOpen(false)
 }
 
 function arrangeRoomControls(screen: HTMLElement) {

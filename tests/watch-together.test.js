@@ -6,7 +6,7 @@ import { chromium, firefox, devices, webkit } from 'playwright'
 import { startServer } from '../server/index.js'
 import { parseMediaLink, publicVideoTitle, selectMedia, youtubeMetadataLookup } from '../server/media.js'
 import { checkControlCommand, checkPlaybackMessage, parseRoomCommand, roomMessageTooLarge } from '../server/room-commands.js'
-import { addChatMessage, changeSource, chatUpdatesSince, emptyChat, joinRoom, newRoom, observeRutubePlayback, presence, stagePlayback, updateChatReaction, updateChatTyping } from '../server/room-state.js'
+import { addChatMessage, changeSource, chatUpdatesSince, emptyChat, joinRoom, newRoom, observeRutubePlayback, presence, roomProfiles, stagePlayback, updateChatReaction, updateChatTyping, updateRoomProfile } from '../server/room-state.js'
 import { advanceVideoQueue } from '../server/video-queue.js'
 import siteWorker from '../server/worker.js'
 import { positionAt } from '../shared/playback.js'
@@ -24,6 +24,19 @@ const LIVE_SOURCES = {
   'vk-sdk': { link: 'https://vkvideo.ru/video-10_20', provider: 'vk', fixture: true },
   rutube: { link: process.env.NRAVE_TEST_RUTUBE_URL ?? `https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`, provider: 'rutube' },
 }
+
+test('Профиль ограничивает формат аватара и сохраняет совместимость со старыми никами', () => {
+  const room = newRoom('test-room', 'host', 0)
+  room.nicknames = { host: 'Сохранённый ник' }
+  assert.equal(presence(room).members[0].nickname, 'Сохранённый ник')
+  const profile = parseRoomCommand(JSON.stringify({ type: 'profile', nickname: 'Новый ник', color: 'mint', avatar: 'data:image/svg+xml,<svg/>' }))
+  assert.ok(updateRoomProfile(room, 'host', profile))
+  assert.deepEqual(roomProfiles(room).styles, { host: { color: 'mint', avatar: '' } })
+  assert.equal(presence(room).members[0].nickname, 'Новый ник')
+  assert.equal(updateRoomProfile(room, 'host', profile), false)
+  assert.ok(updateRoomProfile(room, 'host', { ...profile, color: 'lavender', avatar: 'data:image/jpeg;base64,/9j/' + 'a'.repeat(7200) }))
+  assert.deepEqual(roomProfiles(room).styles, {})
+})
 
 test('Проверка команд учитывает формат, права, версии и повторы', () => {
   const room = newRoom('test-room', 'host', 0)
@@ -664,7 +677,7 @@ async function sendChat(page, text, shortcut = false) {
   else await page.getByRole('button', { name: 'Отправить', exact: true }).click()
 }
 
-test('Свайп отвечает в чате, а очередь и ники возвращаются в новой комнате', { timeout: 85_000 }, async (t) => {
+test('Свайп отвечает в чате, а очередь и профили возвращаются в новой комнате', { timeout: 85_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
   const desktop = await firefox.launch()
@@ -675,19 +688,27 @@ test('Свайп отвечает в чате, а очередь и ники в�
   t.after(() => Promise.all([desktop.close(), mobile.close(), app.close?.()]))
   await openRoom(host, guest, app.origin, false)
 
-  async function setNickname(page, nickname) {
+  async function setProfile(page, nickname, withAvatar = false) {
     const menu = await openRoomMenuInPlace(page)
-    await page.getByRole('button', { name: 'Профиль', exact: true }).click()
-    const panel = page.locator('#room-profile')
+    await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+    const panel = page.getByRole('region', { name: 'Настройки', exact: true })
+    await panel.waitFor()
     const bounds = await panel.boundingBox()
     assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width)
     await page.getByRole('textbox', { name: 'Никнейм', exact: true }).fill(nickname)
+    if (withAvatar) {
+      await panel.locator('label[data-profile-color="mint"] span').click()
+      await panel.locator('#room-avatar-file').setInputFiles({
+        name: 'avatar.png', mimeType: 'image/png', buffer: await readFile(new URL('../public/nrave-icon-192.png', import.meta.url)),
+      })
+      await panel.locator('.room-avatar img').waitFor()
+    }
     await panel.getByRole('button', { name: 'Сохранить', exact: true }).click()
     await panel.waitFor({ state: 'hidden' })
     await menu.click()
   }
-  await setNickname(host, 'Лунный киноман')
-  await setNickname(guest, 'Тихий зритель 🍿')
+  await setProfile(host, 'Лунный киноман', true)
+  await setProfile(guest, 'Тихий зритель 🍿')
   const hostHeading = host.getByRole('heading', { name: 'Тихий зритель 🍿', exact: true })
   await hostHeading.waitFor()
   assert.ok(await guest.locator('.chat-heading').isHidden())
@@ -695,11 +716,18 @@ test('Свайп отвечает в чате, а очередь и ники в�
   const message = 'Классный кадр?'
   await sendChat(host, message)
   await sendChat(host, 'А следующий?')
-  const incoming = chatRow(guest, message).locator('.message-bubble')
+  const incomingRow = chatRow(guest, message)
+  const incoming = incomingRow.locator('.message-bubble')
   await chatMessage(guest, 'А следующий?').waitFor()
-  const author = incoming.locator('.message-author')
+  const author = incomingRow.locator('.message-author')
+  const avatar = incomingRow.locator('.room-avatar img')
   await author.filter({ hasText: 'Лунный киноман' }).waitFor()
-  await setNickname(host, 'Северный зритель')
+  assert.equal(await avatar.evaluate((image) => image.decode().then(() => image.naturalWidth)), 80)
+  assert.equal(await incomingRow.getAttribute('data-profile-color'), 'mint')
+  assert.ok(await chatRow(guest, 'А следующий?').locator('.message-author').isHidden())
+  assert.ok(await chatRow(guest, 'А следующий?').locator('.room-avatar').isHidden())
+  assert.equal(await chatRow(host, message).locator('.message-author, .room-avatar').count(), 0)
+  await setProfile(host, 'Северный зритель')
   await author.filter({ hasText: 'Северный зритель' }).waitFor()
   const touch = await guest.context().newCDPSession(guest)
   async function swipe(bubble, dx, dy, startX) {
@@ -756,6 +784,8 @@ test('Свайп отвечает в чате, а очередь и ники в�
   await hostHeading.waitFor()
   await sendChat(host, message)
   await author.filter({ hasText: 'Северный зритель' }).waitFor()
+  assert.equal(await avatar.evaluate((image) => image.decode().then(() => image.naturalWidth)), 80)
+  assert.equal(await incomingRow.getAttribute('data-profile-color'), 'mint')
   for (const page of [host, guest]) {
     await openVideoQueue(page)
     await page.locator('#queue-items li').nth(1).waitFor()
@@ -2798,7 +2828,7 @@ test('На широком экране видео и чат используют
   }, undefined, { timeout: 5000 })
 })
 
-test('Темы комнаты применяются сразу и сохраняются отдельно в каждом браузере', { timeout: 60_000 }, async (t) => {
+test('Темы комнаты можно примерить и сохранить отдельно в каждом браузере', { timeout: 60_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
   const hostBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
@@ -2815,12 +2845,12 @@ test('Темы комнаты применяются сразу и сохран�
   assert.equal(await theme(guest), 'graphite')
   const video = await host.locator(VIDEO).elementHandle()
   const menu = await openRoomMenuInPlace(host)
-  const palette = host.getByRole('button', { name: 'Сменить тему' })
-  await palette.click()
+  const settingsToggle = host.getByRole('button', { name: 'Настройки', exact: true })
+  await settingsToggle.click()
   const picker = host.getByRole('radiogroup', { name: 'Тема оформления' })
   const graphite = picker.getByRole('radio', { name: 'Графит' })
   assert.ok(await graphite.isChecked())
-  assert.ok(await graphite.evaluate((choice) => choice === document.activeElement))
+  await graphite.focus()
   await host.keyboard.press('ArrowDown')
   assert.ok(await picker.getByRole('radio', { name: 'Ночной эфир' }).isChecked())
   assert.equal(await theme(host), 'night')
@@ -2832,7 +2862,11 @@ test('Темы комнаты применяются сразу и сохран�
 
   await host.keyboard.press('Escape')
   assert.ok(await picker.isHidden())
-  assert.ok(await palette.evaluate((button) => button === document.activeElement))
+  assert.equal(await theme(host), 'graphite')
+  assert.ok(await settingsToggle.evaluate((button) => button === document.activeElement))
+  await settingsToggle.click()
+  await picker.getByText('Кинозал', { exact: true }).click()
+  await host.getByRole('region', { name: 'Настройки', exact: true }).getByRole('button', { name: 'Сохранить', exact: true }).click()
   await host.keyboard.press('Escape')
   assert.equal(await menu.getAttribute('aria-expanded'), 'false')
   await host.reload()
@@ -2859,7 +2893,7 @@ test('Обои чата видны только выбравшему их уча
   const wallpaper = (page) => page.locator('.chat-history').getAttribute('data-wallpaper')
   async function openWallpapers(page) {
     await page.getByRole('button', { name: 'Действия комнаты', exact: true }).click()
-    await page.getByRole('button', { name: 'Сменить тему', exact: true }).click()
+    await page.getByRole('button', { name: 'Настройки', exact: true }).click()
     await page.getByRole('button', { name: 'Обои чата', exact: true }).click()
     const picker = page.getByRole('region', { name: 'Обои чата', exact: true })
     await picker.waitFor()
@@ -3089,7 +3123,11 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     }, undefined, { timeout: 15_000 })))
     const hostToggle = await openRoomMenuInPlace(host)
     assert.equal(await hostToggle.evaluate((button) => getComputedStyle(button).backgroundColor), 'rgba(0, 0, 0, 0)')
-    await host.getByRole('button', { name: 'Сменить тему' }).tap()
+    await host.getByRole('button', { name: 'Настройки', exact: true }).tap()
+    const settings = host.getByRole('region', { name: 'Настройки', exact: true })
+    const settingsBox = await settings.boundingBox()
+    const videoBox = await host.locator('#player-stage').boundingBox()
+    assert.ok(settingsBox && videoBox && settingsBox.y >= videoBox.y + videoBox.height)
     const themePicker = host.getByRole('radiogroup', { name: 'Тема оформления' })
     const pickerBox = await themePicker.boundingBox()
     assert.ok(pickerBox && pickerBox.x >= 0 && pickerBox.x + pickerBox.width <= host.viewportSize().width)

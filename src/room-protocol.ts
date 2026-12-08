@@ -1,5 +1,6 @@
 import type { ChatEntry, ChatReactions, ChatSnapshot } from '../shared/chat.js'
 import type { PlaybackIssue, PlaybackTimeline, RoomRole } from '../shared/playback.js'
+import type { ProfileStyle } from '../shared/room-profile.js'
 import type { VideoQueue } from '../shared/video-queue.js'
 
 export type Role = RoomRole
@@ -9,6 +10,7 @@ export type Member = { role: Role; online: boolean; ready: boolean; nickname?: s
 export type Presence = { type: 'presence'; members: Member[]; canInvite: boolean; guestEpoch: number; mediaVersion?: number }
 export type Suggestion = { url: string; title: string }
 export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
+  | { type: 'chat-profiles'; styles: Partial<Record<Role, ProfileStyle>> }
   | { type: 'chat-entry'; epoch: number; entry: ChatEntry }
   | { type: 'chat-reaction'; epoch: number; sequence: number; reactions: ChatReactions; reactionRevision: number }
   | { type: 'chat-error'; id: string; error: string }

@@ -6,7 +6,7 @@ const CONTROL_WINDOW_MS = 1000
 const CONTROL_LIMIT = 12
 const encoder = new TextEncoder()
 const commandTypes = new Set([
-  'ping', 'resume', 'pull', 'chat-sync', 'nickname', 'chat-typing', 'chat-react', 'chat-send',
+  'ping', 'resume', 'pull', 'chat-sync', 'nickname', 'profile', 'chat-typing', 'chat-react', 'chat-send',
   'transfer-control', 'ready', 'wait-for-peer', 'prepared', 'ended', 'duration', 'control',
 ])
 

@@ -1,5 +1,6 @@
 import { CHAT_HISTORY, CHAT_LIMIT, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, normalizeNickname } from '../shared/chat.js'
 import { clampPosition, DEMO_MEDIA, MAX_DURATION, positionAt, shouldWaitForIssue } from '../shared/playback.js'
+import { DEFAULT_PROFILE_COLOR, normalizeProfileStyle } from '../shared/room-profile.js'
 
 export const ROOM_LIFETIME = 24 * 60 * 60 * 1000
 export const INVITE_LIFETIME = 30 * 60 * 1000
@@ -93,6 +94,24 @@ export function updateNickname(room, role, value) {
   if (nickname) room.nicknames[role] = nickname
   else delete room.nicknames[role]
   return true
+}
+
+export function updateRoomProfile(room, role, profile) {
+  if (typeof profile?.nickname !== 'string') return false
+  const style = normalizeProfileStyle(profile)
+  const previous = room.profileStyles?.[role]
+  const styleChanged = (previous?.color ?? DEFAULT_PROFILE_COLOR) !== style.color || (previous?.avatar ?? '') !== style.avatar
+  if (styleChanged) {
+    room.profileStyles ??= {}
+    if (style.color === DEFAULT_PROFILE_COLOR && !style.avatar) delete room.profileStyles[role]
+    else room.profileStyles[role] = style
+    room.profileRevision = (room.profileRevision ?? 0) + 1
+  }
+  return updateNickname(room, role, profile.nickname) || styleChanged
+}
+
+export function roomProfiles(room) {
+  return { type: 'chat-profiles', styles: room.profileStyles ?? {} }
 }
 
 export function playbackSnapshot(room, now) {
