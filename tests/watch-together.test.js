@@ -631,6 +631,13 @@ function chatRow(page, text) {
   return page.locator('#chat-messages li').filter({ has: page.locator('.message-text').and(page.getByText(text, { exact: true })) })
 }
 
+function savedQueue(page) {
+  return page.evaluate(() => {
+    const room = localStorage.getItem('nrave-saved-queue-room')
+    return JSON.parse(localStorage.getItem(`nrave-saved-queue:${room}`) ?? '[]')
+  })
+}
+
 async function assertMessageFooter(row, reactionCount = 0) {
   assert.ok(await row.evaluate((message, reactionCount) => {
     const bubble = message.querySelector('.message-bubble')
@@ -753,11 +760,11 @@ test('Свайп отвечает в чате, а очередь и ники в�
     await page.locator('#queue-items li').nth(1).waitFor()
     assert.deepEqual(await page.locator('#queue-items strong').allTextContents(), ['first.mp4', 'second.webm'])
   }
-  const saved = await host.evaluate(() => JSON.parse(localStorage.getItem('nrave-saved-queue')))
+  const saved = await savedQueue(host)
   assert.deepEqual(saved.map(({ url, position }) => ({ url, position })), sources.map((url, index) => ({ url, position: 12 + index })))
 })
 
-test('Очередь восстанавливается после закрытия вкладки', { timeout: 60_000 }, async (t) => {
+test('Очередь восстанавливается после закрытия другой комнаты и вкладки', { timeout: 60_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
   const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
@@ -781,18 +788,25 @@ test('Очередь восстанавливается после закрыт�
     return page
   }
 
+  const earlier = await createRoom()
   const first = await createRoom()
   const url = 'https://nrave-queue.test/first.mp4'
   await openVideoLinks(first)
   await first.getByLabel('Ссылка на видео', { exact: true }).fill(`${url}#t=12`)
   await first.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
   await first.locator('#queue-count').waitFor({ state: 'visible' })
+
+  await openRoomMenuInPlace(earlier)
+  await earlier.getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
+  const confirmation = earlier.getByRole('dialog', { name: 'Закрыть комнату?' })
+  await confirmation.getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
+  await earlier.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
   await first.close()
 
   const next = await createRoom()
   await openVideoQueue(next)
   await next.locator('#queue-items').getByText('first.mp4', { exact: true }).waitFor()
-  const saved = await next.evaluate(() => JSON.parse(localStorage.getItem('nrave-saved-queue')))
+  const saved = await savedQueue(next)
   assert.deepEqual(saved.map(({ url, position }) => ({ url, position })), [{ url, position: 12 }])
   await next.getByRole('button', { name: 'Убрать из очереди first.mp4', exact: true }).click()
   await next.getByRole('button', { name: 'Убрать', exact: true }).click()
@@ -803,7 +817,7 @@ test('Очередь восстанавливается после закрыт�
   await openVideoQueue(last)
   await last.locator('#queue-empty').waitFor()
   assert.equal(await last.locator('#queue-items li').count(), 0)
-  assert.equal(new Set(rooms).size, 3)
+  assert.equal(new Set(rooms).size, 4)
 })
 
 test('Чат принимает ответы только на сообщения собеседника из текущей истории', () => {
@@ -1187,7 +1201,7 @@ test('Чат догоняет сообщения без перезагрузки
 
   await guest.reload()
   await guest.getByRole('heading', { name: hostName, exact: true }).waitFor()
-  assert.equal(await chatRow(guest, missed).locator('.message-content').textContent(), missed)
+  assert.equal(await chatMessage(guest, missed).textContent(), missed)
   assert.equal(await chatRow(guest, reply).locator('.message-quote span').textContent(), missed)
   assert.equal(await chip(guest, 'heart').getAttribute('aria-pressed'), 'false')
   assert.equal(await chip(guest, 'poop').getAttribute('aria-pressed'), 'true')

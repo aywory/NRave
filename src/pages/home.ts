@@ -3,7 +3,7 @@ import { messageOf, post } from '../api.js'
 import { watchAppUpdates } from '../app-updates.js'
 import { bindHomePreview, homePreviewMarkup } from '../home-preview.js'
 import { parseRoomLink } from '../room-link.js'
-import { readSavedQueue } from '../room-preferences.js'
+import { readSavedQueue, setSavedQueueRoom } from '../room-preferences.js'
 import { element, formatTime, header, privacyLink } from '../site-shell.js'
 import { readWatchBookmark, type WatchBookmark } from '../watch-bookmark.js'
 
@@ -78,7 +78,8 @@ export function showHome(app: HTMLElement) {
       await post('/api/session')
       const selection = bookmark?.kind === 'link'
         ? { resume: { url: bookmark.url, position: bookmark.position } } : {}
-      const room = await post<{ id: string }>('/api/rooms', { ...selection, queue: readSavedQueue() })
+      const queue = readSavedQueue()
+      const room = await post<{ id: string }>('/api/rooms', { ...selection, queue })
       roomId = room.id
       if (file) {
         upload = new AbortController()
@@ -89,6 +90,7 @@ export function showHome(app: HTMLElement) {
           uploadProgress.value = Math.floor(fraction * 100)
         }, bookmark?.position)
       }
+      setSavedQueueRoom(room.id, queue)
       location.assign(`/r/${room.id}`)
     } catch (failure) {
       if (roomId) void post(`/api/rooms/${roomId}/close`).catch(() => {})

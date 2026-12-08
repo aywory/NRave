@@ -307,8 +307,7 @@ export function bindRoomMedia(
       const sameItems = value.items.length === queue.items.length
         && value.items.every(({ id }, index) => id === queue.items[index].id)
       queue = value
-      // An untouched, empty room should not clear the last saved queue.
-      if (host && (value.revision > 0 || value.items.length > 0)) saveQueue(saveableQueue(value.items))
+      if (host) saveQueue(roomId, saveableQueue(value.items), value.revision > 0 || value.items.length > 0)
       count.textContent = String(value.items.length)
       count.hidden = !value.items.length
       empty.hidden = Boolean(value.items.length)

@@ -604,7 +604,7 @@ function bindCloseRoom(roomId: string, dismissRoomMenu: () => void) {
     error.hidden = true
     try {
       const { queue } = await post<{ queue?: SavedQueuedVideo[] }>(`/api/rooms/${roomId}/close`)
-      if (Array.isArray(queue)) saveQueue(queue)
+      if (Array.isArray(queue)) saveQueue(roomId, queue)
       location.assign('/')
     } catch (failure) {
       error.textContent = messageOf(failure)

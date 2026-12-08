@@ -31,21 +31,27 @@ export function detachRoomFiles(room) {
 }
 
 async function discard(bucket, action) {
-  try { await action(bucket) } catch (error) {
+  try {
+    await action(bucket)
+    return true
+  } catch (error) {
     console.error('NRAVE file cleanup failed', error.message)
+    return false
   }
 }
 
 export async function discardRoomFiles(bucket, room) {
-  if (!bucket || !room) return
+  if (!bucket || !room) return true
   const { upload, file } = room
   const keys = []
+  let aborted = true
   if (upload) {
-    await discard(bucket, (store) => store.resumeMultipartUpload(upload.key, upload.storageId).abort())
+    aborted = await discard(bucket, (store) => store.resumeMultipartUpload(upload.key, upload.storageId).abort())
     keys.push(upload.key)
   }
   if (file) keys.push(file.key)
-  if (keys.length) await discard(bucket, (store) => store.delete(keys))
+  const deleted = !keys.length || await discard(bucket, (store) => store.delete(keys))
+  return aborted && deleted
 }
 
 export async function sweepExpiredFiles(bucket, now, removedRooms) {
@@ -234,15 +240,36 @@ async function completeUpload(request, bucket, upload, apply) {
   return json(200, { ok: true })
 }
 
-export function createRoomFileHandler() {
+export function createRoomFileHandler({ idleTimeout = 0 } = {}) {
   const activeUploads = new Set()
-  return (request, route, options) => handleRoomFiles(request, route, options, activeUploads)
+  const expiredUploads = new Set()
+  let cleanup
+
+  return {
+    handle: (request, route, options) => handleRoomFiles(request, route, options, activeUploads, idleTimeout),
+    expireIdleUploads(bucket, rooms, now = Date.now()) {
+      if (cleanup) return cleanup
+      for (const room of rooms) {
+        if (room.upload?.idleUntil <= now && !activeUploads.has(room.id)) {
+          expiredUploads.add(room.upload)
+          room.upload = null
+        }
+      }
+      if (!expiredUploads.size) return
+
+      // Keep failed deletions for the next sweep, even after a room starts another upload.
+      cleanup = Promise.all([...expiredUploads].map(async (upload) => {
+        if (await discardRoomFiles(bucket, { upload })) expiredUploads.delete(upload)
+      })).finally(() => { cleanup = undefined })
+      return cleanup
+    },
+  }
 }
 
 async function handleRoomFiles(request, route, {
   bucket, room, session, apply,
   createUpload = (key, _size, type) => bucket.createMultipartUpload(key, { httpMetadata: { contentType: type } }),
-}, activeUploads) {
+}, activeUploads, idleTimeout) {
   const [, , uploadId, part, fileId] = route
   const role = room && roleOf(room, session)
   if (!role) return json(404, FILE_MISSING)
@@ -278,9 +305,11 @@ async function handleRoomFiles(request, route, {
     if (activeUploads.size >= MAX_ACTIVE_UPLOADS || activeUploads.has(room.id)) return json(429, UPLOAD_BUSY)
     activeUploads.add(room.id)
     processing = true
-    if (!uploadId) return await beginUpload(request, bucket, room, apply, createUpload)
-    return part ? await storePart(request, bucket, room.upload, Number(part))
-      : await completeUpload(request, bucket, room.upload, apply)
+    const response = !uploadId ? await beginUpload(request, bucket, room, apply, createUpload)
+      : part ? await storePart(request, bucket, room.upload, Number(part))
+        : await completeUpload(request, bucket, room.upload, apply)
+    if (idleTimeout && response.ok && room.upload) room.upload.idleUntil = Date.now() + idleTimeout
+    return response
   } catch (error) {
     console.error('NRAVE upload failed', error.message)
     return json(503, { error: 'Не удалось передать файл. Проверьте соединение и повторите загрузку.' })

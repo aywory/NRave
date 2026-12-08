@@ -3,7 +3,12 @@ import { MAX_DURATION } from '../shared/playback.js'
 import { VIDEO_QUEUE_LIMIT, type SavedQueuedVideo } from '../shared/video-queue.js'
 
 export const nicknameStorageKey = 'nrave-nickname'
-const queueStorageKey = 'nrave-saved-queue'
+const legacyQueueStorageKey = 'nrave-saved-queue'
+const queueRoomStorageKey = 'nrave-saved-queue-room'
+
+function queueStorageKey(roomId: string) {
+  return `${legacyQueueStorageKey}:${roomId}`
+}
 
 export function readNickname() {
   try { return normalizeNickname(localStorage.getItem(nicknameStorageKey)) } catch { return '' }
@@ -18,7 +23,9 @@ export function saveNickname(nickname: string) {
 
 export function readSavedQueue(): SavedQueuedVideo[] {
   try {
-    const items = JSON.parse(localStorage.getItem(queueStorageKey) ?? 'null')
+    const roomId = localStorage.getItem(queueRoomStorageKey)
+    const key = roomId ? queueStorageKey(roomId) : legacyQueueStorageKey
+    const items = JSON.parse(localStorage.getItem(key) ?? 'null')
     if (!Array.isArray(items)) return []
     return items.filter((item): item is SavedQueuedVideo => item && typeof item.url === 'string'
       && item.url.startsWith('https://') && item.url.length <= 2048 && typeof item.title === 'string' && item.title.length <= 160
@@ -26,9 +33,19 @@ export function readSavedQueue(): SavedQueuedVideo[] {
   } catch { return [] }
 }
 
-export function saveQueue(items: SavedQueuedVideo[]) {
+export function setSavedQueueRoom(roomId: string, items: SavedQueuedVideo[]) {
   try {
-    if (items.length) localStorage.setItem(queueStorageKey, JSON.stringify(items))
-    else localStorage.removeItem(queueStorageKey)
+    const previous = localStorage.getItem(queueRoomStorageKey)
+    localStorage.setItem(queueStorageKey(roomId), JSON.stringify(items))
+    localStorage.setItem(queueRoomStorageKey, roomId)
+    if (previous && previous !== roomId) localStorage.removeItem(queueStorageKey(previous))
+  } catch { /* Watching also works when browser storage is unavailable. */ }
+}
+
+export function saveQueue(roomId: string, items: SavedQueuedVideo[], adoptExistingRoom = false) {
+  try {
+    const owner = localStorage.getItem(queueRoomStorageKey)
+    if (owner === roomId) localStorage.setItem(queueStorageKey(roomId), JSON.stringify(items))
+    else if (!owner && adoptExistingRoom) setSavedQueueRoom(roomId, items)
   } catch { /* Watching also works when browser storage is unavailable. */ }
 }

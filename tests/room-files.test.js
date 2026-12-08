@@ -7,7 +7,7 @@ import { newRoom } from '../server/room-state.js'
 const mp4Header = new Uint8Array([0, 0, 0, 12, 0x66, 0x74, 0x79, 0x70, 0, 0, 0, 0])
 
 test('Загрузка занимает один слот на комнату и до четырёх на сервер', async () => {
-  const handle = createRoomFileHandler()
+  const { handle } = createRoomFileHandler()
   const rooms = Array.from({ length: 5 }, (_, index) => {
     const room = newRoom(String(index).repeat(16), 'host', 0)
     room.upload = { id: 'a'.repeat(32), key: room.id, type: 'video/mp4', size: mp4Header.byteLength }
@@ -69,4 +69,61 @@ test('Квота диска резервирует место для часте�
   const extra = await bucket.createMultipartUpload('extra', 16)
   assert.ok(extra)
   await extra.abort()
+})
+
+test('Очистка незавершённой загрузки освобождает квоту и сохраняет готовый файл', async (t) => {
+  const size = mp4Header.byteLength
+  const bucket = createLocalFileBucket(3 * size)
+  t.after(() => bucket.close())
+  const room = newRoom('a'.repeat(16), 'host', 0)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const idleTimeout = 5_000
+  const { handle, expireIdleUploads } = createRoomFileHandler({ idleTimeout })
+  const roomPath = '/api/rooms/' + room.id
+
+  const send = (method, path, body) => {
+    const request = new Request('https://nrave.test' + path, { method, body, duplex: 'half' })
+    return handle(request, path.match(ROOM_FILE_ROUTE), {
+      bucket, room, session: 'host', createUpload: bucket.createMultipartUpload,
+      apply: (transform) => transform(room, now),
+    })
+  }
+  const uploads = roomPath + '/uploads'
+  const begin = (id) => send('POST', uploads, JSON.stringify({ id, name: 'test.mp4', size }))
+  const ready = 'b'.repeat(32)
+  assert.equal((await begin(ready)).status, 201)
+  const part = await send('PUT', `${uploads}/${ready}/1`, mp4Header)
+  assert.equal(part.status, 200)
+  assert.equal((await send('POST', `${uploads}/${ready}`, JSON.stringify({ parts: [await part.json()] }))).status, 200)
+
+  const abandoned = 'c'.repeat(32)
+  assert.equal((await begin(abandoned)).status, 201)
+  now += idleTimeout - 1
+  const { readable, writable } = new TransformStream()
+  const receiving = send('PUT', `${uploads}/${abandoned}/1`, readable)
+  now += 2
+  try {
+    await expireIdleUploads(bucket, [room])
+    assert.equal(room.upload?.id, abandoned, 'Часть ещё передаётся')
+  } finally {
+    const writer = writable.getWriter()
+    await writer.write(mp4Header)
+    await writer.close()
+  }
+  assert.equal((await receiving).status, 200)
+
+  now += idleTimeout - 1
+  await expireIdleUploads(bucket, [room])
+  assert.equal(room.upload?.id, abandoned, 'Полученная часть продлила срок ожидания')
+  assert.equal(await bucket.createMultipartUpload('next', size), null)
+
+  now += 1
+  await expireIdleUploads(bucket, [room])
+  assert.equal(room.upload, null)
+  assert.equal((await send('PUT', `${uploads}/${abandoned}/1`, mp4Header)).status, 409)
+  assert.equal((await begin('d'.repeat(32))).status, 201)
+  const file = await send('GET', `${roomPath}/file/${ready}`)
+  assert.equal(file.status, 200)
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), mp4Header)
 })

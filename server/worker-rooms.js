@@ -17,7 +17,7 @@ const LEASE_REFRESH = 8000
 const ROOM_ENDED = { error: 'Комната закрыта или срок её жизни истёк.' }
 const INVITE_REQUIRED = { error: 'Попросите ведущего прислать действующее приглашение.' }
 const HOST_ONLY = { error: 'Этим действием управляет ведущий.' }
-const handleRoomFiles = createRoomFileHandler()
+const { handle: handleRoomFiles } = createRoomFileHandler()
 const lookupVideoTitle = createVideoTitleLookup()
 
 function json(status, body, headers) {

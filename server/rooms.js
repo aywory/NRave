@@ -98,7 +98,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
   const rooms = new Map()
   const sockets = new WebSocketServer({ noServer: true, maxPayload: ROOM_MESSAGE_LIMIT })
   const bucket = createLocalFileBucket()
-  const handleRoomFiles = createRoomFileHandler()
+  const { handle: handleRoomFiles, expireIdleUploads } = createRoomFileHandler({ idleTimeout: 5 * 60_000 })
 
   function closeRoom(room) {
     rooms.delete(room.id)
@@ -470,6 +470,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
         else ping(peer)
       }
     }
+    void expireIdleUploads(bucket, rooms.values())
   }, 10_000).unref()
 
   async function close() {
@@ -478,6 +479,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     for (const socket of sockets.clients) socket.terminate()
     sockets.close()
     await Promise.all(releases)
+    await expireIdleUploads(bucket, rooms.values())
     await bucket.close()
   }
 
