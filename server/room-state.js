@@ -11,7 +11,7 @@ export const INVITE_REQUIRED = { error: 'Попросите ведущего п�
 const START_TIMEOUT = 14_000
 const RUTUBE_START_TIMEOUT = 38_000
 export const COOKIE_NAME = 'nrave_session'
-export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|replace-guest|close|source|suggestion|queue|socket)$/
+export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|close|source|suggestion|queue|socket)$/
 const DEFAULT_CONTROL = { role: 'host', version: 0 }
 
 export function sessionCookie(cookies = '') {
@@ -45,25 +45,6 @@ export function joinRoom(room, session, inviteHash, now) {
   const role = count ? `guest-${count + 1}` : 'guest'
   room.guests = { ...guests, [role]: session }
   return { role, joined: true }
-}
-
-export function resetGuests(room, epoch) {
-  const roles = Object.keys(guestSessions(room))
-  if (!roles.length || epoch !== room.chat.epoch) return null
-  const peers = roles.map((role) => room.peers[role]).filter(Boolean)
-  for (const role of roles) {
-    delete room.peers[role]
-    if (room.nicknames) delete room.nicknames[role]
-  }
-  room.guests = {}
-  delete room.guest
-  room.suggestion = null
-  room.chat = emptyChat(room.chat.epoch + 1)
-  const returnedControl = setPlaybackController(room, 'host', room.control?.version ?? 0)
-  const wasWaiting = Boolean(room.waitingFor)
-  room.waitingFor = null
-  if (room.start) room.start.waiting = room.start.waiting.filter((role) => role === 'host')
-  return { peers, playbackChanged: returnedControl || wasWaiting }
 }
 
 export function newRoom(id, host, now, wallTime = now) {

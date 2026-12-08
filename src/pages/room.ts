@@ -34,20 +34,7 @@ function renderPresence(presence: Presence, role: Role) {
   const count = element('member-count')
   const label = `${presence.members.filter((member) => member.online).length} / ${Math.max(2, presence.members.length)}`
   if (count.textContent !== label) count.textContent = label
-  if (role === 'host') {
-    element('invite-room').hidden = !presence.canInvite
-    const replace = element('replace-guest')
-    const hasGroup = presence.members.length > 2
-    const replaceLabel = hasGroup ? 'Сменить гостей' : 'Сменить гостя'
-    replace.hidden = presence.members.length < 2
-    replace.dataset.epoch = String(presence.guestEpoch)
-    replace.toggleAttribute('data-group', hasGroup)
-    if (replace.title !== replaceLabel) {
-      replace.title = replaceLabel
-      replace.setAttribute('aria-label', replaceLabel)
-      replace.querySelector('.room-menu-label')!.textContent = replaceLabel
-    }
-  }
+  if (role === 'host') element('invite-room').hidden = !presence.canInvite
 }
 
 function renderRoom(app: HTMLElement, roomId: string, role: Role) {
@@ -65,7 +52,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
               <div class="room-menu-clip">
                 <div class="room-menu-list" role="group" aria-label="Действия комнаты">
                   ${host ? `<button id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать приглашение"><span class="copy-icon" aria-hidden="true"></span></button>
-                  <button id="replace-guest" type="button" aria-label="Сменить гостя" title="Сменить гостя" hidden><span class="room-menu-icon" aria-hidden="true">⇄</span><span class="room-menu-label">Сменить гостя</span></button>
                   <button id="transfer-control" type="button" aria-label="Передать управление" title="Передать управление" hidden><span class="room-menu-icon" aria-hidden="true">⏯︎</span><span class="room-menu-label">Передать управление</span></button>
                   <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату" aria-haspopup="dialog" aria-controls="close-room-dialog"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
                   <button id="theme-toggle" type="button" aria-label="Сменить тему" title="Сменить тему" aria-expanded="false" aria-controls="theme-picker"><span class="theme-icon" aria-hidden="true"></span></button>
@@ -250,7 +236,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
       buttonLabel = 'На главную'
       actionForMessage = () => location.assign('/')
     } else if (view.connection === 'removed') {
-      notice = 'Ведущий передал место другому гостю.'
+      notice = 'Доступ к комнате завершён.'
       buttonLabel = 'На главную'
       actionForMessage = () => location.assign('/')
     } else if (view.connection === 'reconnecting') {
@@ -296,7 +282,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const dismissRoomMenu = bindRoomMenu(roomMenu, (nickname) => player.connection.setNickname(nickname))
   watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
     && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !screen.querySelector(
-      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #chat-wallpaper-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled, dialog[open]',
+      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #chat-wallpaper-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, dialog[open]',
     ))
   playerAction.addEventListener('click', () => actionForMessage?.())
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
@@ -616,17 +602,15 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
   const feedback = element('copy-feedback')
   const status = element('invite-status')
   const error = element('invite-error')
-  const replace = element<HTMLButtonElement>('replace-guest')
   let statusTimer = 0
-  async function showInvite(operation: 'invite' | 'replace-guest') {
-    const button = operation === 'invite' ? invite : replace
-    button.disabled = true
+  async function showInvite() {
+    invite.disabled = true
     error.hidden = true
     status.hidden = true
     window.clearTimeout(statusTimer)
-    const link = post<{ token: string }>(`/api/rooms/${roomId}/${operation}`, operation === 'replace-guest' ? { epoch: Number(replace.dataset.epoch) } : undefined)
+    const link = post<{ token: string }>(`/api/rooms/${roomId}/invite`)
       .then(({ token }) => `${location.origin}/r/${roomId}#invite=${token}`)
-    const copying = operation === 'invite' && copyInviteWhenReady(link).then(() => true, () => false)
+    const copying = copyInviteWhenReady(link).then(() => true, () => false)
     try {
       url.value = await link
       dismissRoomMenu()
@@ -637,7 +621,7 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
         statusTimer = window.setTimeout(() => { status.hidden = true }, 2500)
         return
       }
-      feedback.textContent = operation === 'invite' ? 'Скопируйте выделенную ссылку.' : 'Ссылка действует 30 минут.'
+      feedback.textContent = 'Скопируйте выделенную ссылку.'
       dialog.hidden = false
       url.focus()
       url.select()
@@ -645,16 +629,10 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
       error.textContent = messageOf(failure)
       error.hidden = false
     } finally {
-      button.disabled = false
+      invite.disabled = false
     }
   }
-  invite.addEventListener('click', () => void showInvite('invite'))
-  replace.addEventListener('click', () => {
-    const description = replace.hasAttribute('data-group')
-      ? 'Сменить гостей? Все гости потеряют доступ, а чат очистится.'
-      : 'Сменить гостя? Текущий гость потеряет доступ, а чат очистится.'
-    if (window.confirm(description)) void showInvite('replace-guest')
-  })
+  invite.addEventListener('click', () => void showInvite())
   element('dismiss-invite').addEventListener('click', () => { dialog.hidden = true })
   element('copy-invite').addEventListener('click', async () => {
     try {

@@ -12,7 +12,7 @@ import { ROOM_FILE_ROUTE, createRoomFileHandler, detachRoomFiles, discardRoomFil
 import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, START_ERROR,
-  addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, hasGuestSpace, joinRoom, newRoom, resetGuests,
+  addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, hasGuestSpace, joinRoom, newRoom,
   playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, waitForPeer,
 } from './room-state.js'
@@ -217,7 +217,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     if (operation === 'suggestion' && role) {
       const input = await readJson(request)
       if (getRoom(room.id) !== room) return sendJson(response, 404, { error: 'Комната закрыта.' })
-      if (roleOf(room, session) !== role) return sendJson(response, 403, { error: 'Место гостя уже передано другому участнику.' })
+      if (roleOf(room, session) !== role) return sendJson(response, 403, { error: 'Доступ к комнате завершён.' })
       if (role === 'host' && input?.url === room.suggestion?.url) {
         room.suggestion = null
       } else if (role !== 'host') {
@@ -279,20 +279,6 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     if (operation === 'invite') {
       if (!hasGuestSpace(room)) return sendJson(response, 409, ROOM_FULL)
       return sendJson(response, 200, { token: issueInvite(room) })
-    }
-    if (operation === 'replace-guest') {
-      const input = await readJson(request)
-      if (getRoom(room.id) !== room) return sendJson(response, 404, { error: 'Комната закрыта.' })
-      const reset = resetGuests(room, input?.epoch)
-      if (!reset) return sendJson(response, 409, { error: 'Список гостей уже обновился. Используйте текущее приглашение.' })
-      const token = issueInvite(room)
-      for (const peer of reset.peers) peer.socket.close(4003, 'guest-removed')
-      finishStart(room)
-      if (reset.playbackChanged) broadcast(room, playbackSnapshot(room))
-      broadcast(room, { type: 'chat-snapshot', chat: chatSnapshot(room) })
-      broadcast(room, suggestionMessage(room))
-      broadcast(room, presence(room))
-      return sendJson(response, 200, { token })
     }
     if (operation === 'close') {
       const queue = saveableQueue(videoQueueSnapshot(room).items)

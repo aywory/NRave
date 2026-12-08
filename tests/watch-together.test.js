@@ -916,12 +916,6 @@ test('Две комнаты работают одновременно, а три
   await Promise.all(group.map((page) => waitForPosition(page, 18, true)))
   assert.equal(await otherGuest.locator(VIDEO).evaluate((video) => Math.round(video.currentTime)), 0)
 
-  await openRoomMenuInPlace(host)
-  host.once('dialog', (dialog) => dialog.accept())
-  await host.getByRole('button', { name: 'Сменить гостей', exact: true }).click()
-  await host.getByLabel('Ссылка-приглашение').waitFor()
-  await Promise.all(group.slice(1).map((page) => page.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'removed')))
-  assert.equal(await chatMessage(host, message).count(), 0)
   assert.equal(await otherGuest.locator('#member-count').textContent(), '2 / 2')
 })
 
@@ -1106,7 +1100,7 @@ test('Главная, скачивание и конфиденциальност
   t.after(() => browser.close())
   const page = await browser.newPage()
   const scripts = []
-  page.on('request', (request) => {
+  page.context().on('request', (request) => {
     if (request.resourceType() === 'script') scripts.push(new URL(request.url()).pathname)
   })
   await page.goto(app.origin)
@@ -1114,13 +1108,15 @@ test('Главная, скачивание и конфиденциальност
   assert.ok(scripts.some((path) => /^\/assets\/home-/.test(path)))
   assert.ok(scripts.every((path) => !/^\/assets\/(room|download|privacy)-/.test(path)))
   const header = page.getByRole('banner')
-  assert.equal(await header.getByRole('link', { name: 'Скачать видео' }).getAttribute('href'), '/download')
+  const downloader = header.getByRole('link', { name: 'Загрузчик видео', exact: true })
+  assert.equal(await downloader.getAttribute('href'), '/download')
   assert.equal(await header.getByRole('link', { name: 'Конфиденциальность' }).count(), 0)
   const privacy = page.getByRole('contentinfo').getByRole('link', { name: 'Конфиденциальность' })
   assert.equal(await privacy.getAttribute('href'), '/privacy')
 
-  await page.goto(app.origin + '/download')
-  await page.getByRole('heading', { name: 'Скачать видео', exact: true }).waitFor()
+  const [download] = await Promise.all([page.waitForEvent('popup'), downloader.click()])
+  await download.getByRole('heading', { name: 'Скачать видео', exact: true }).waitFor()
+  assert.equal(new URL(download.url()).pathname, '/download')
   assert.ok(scripts.some((path) => /^\/assets\/download-/.test(path)))
   await page.goto(app.origin + '/privacy')
   await page.getByRole('heading', { name: 'Конфиденциальность и условия' }).waitFor()
@@ -1748,22 +1744,15 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
   const blackoutGap = await sampleGap(pages, { paused: false, samples: 8 })
   gaps.push(blackoutGap)
 
-  const beforeSwap = (await positions([host]))[0].position
-  await host.getByRole('button', { name: 'Действия комнаты' }).click()
-  host.once('dialog', (dialog) => dialog.accept())
-  await host.getByRole('button', { name: 'Сменить гостя' }).click()
-  const newInvite = host.getByLabel('Ссылка-приглашение')
-  await newInvite.waitFor({ state: 'visible' })
-  const newUrl = await newInvite.inputValue()
+  const newUrl = await copyInvite(host)
   assert.notEqual(newUrl, oldInvite)
   assert.equal(new URL(newUrl).pathname, new URL(oldInvite).pathname)
-  await guest.getByText('Ведущий передал место другому гостю.', { exact: true }).waitFor()
-  assert.equal(await guest.locator(VIDEO).count(), 0)
-  assert.equal(await guest.locator('#chat-messages li').count(), 0)
-  await host.getByRole('button', { name: 'Закрыть приглашение' }).click()
 
   const newcomer = await guestBrowser.newPage()
   t.after(() => newcomer.close())
+  await newcomer.goto(oldInvite)
+  assert.match(await newcomer.locator('#room-error').textContent(), /действующее приглашение/)
+  await newcomer.goto(origin)
   await delayRoomMessages(newcomer, 130, 170)
   await newcomer.addInitScript(() => {
     const prototype = HTMLMediaElement.prototype
@@ -1789,17 +1778,15 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
       },
     })
   })
+  const beforeJoin = (await positions([host]))[0].position
   await newcomer.goto(newUrl)
-  await waitForPosition(newcomer, beforeSwap, false)
+  await waitForPosition(newcomer, beforeJoin, false)
   assert.equal(await newcomer.getByRole('button', { name: 'Смотреть вместе' }).count(), 0)
-  assert.equal(await newcomer.locator('#chat-messages li').count(), 0)
-  assert.equal(await host.locator('#chat-messages li').count(), 0)
+  await Promise.all([first, reply, draft].map((message) => chatMessage(newcomer, message).waitFor()))
   const newGuestGap = await sampleGap([host, newcomer], { paused: false, samples: 8 })
   gaps.push(newGuestGap)
   await sendChat(newcomer, 'Я в комнате')
-  await chatMessage(host, 'Я в комнате').waitFor()
-  await guest.goto(oldInvite)
-  assert.match(await guest.getByRole('alert').textContent(), /действующее приглашение/)
+  await Promise.all(pages.map((page) => chatMessage(page, 'Я в комнате').waitFor()))
 
   const milliseconds = (seconds) => Math.round(seconds * 1000)
   t.diagnostic(`300 мс RTT. Возврат ${milliseconds(foregroundGap)} мс, на паузе ${milliseconds(pausedGap)} мс, обрыв ${milliseconds(reconnectGap)} мс, зависший сокет ${milliseconds(blackoutGap)} мс, новый гость ${milliseconds(newGuestGap)} мс.`)
@@ -2589,7 +2576,7 @@ test('Приглашение и синхронизация в двух брау�
   await t.test(target ? 'Соединение через заданный адрес' : 'Локальная связь', (subtest) => runScenario(subtest, chrome, gecko, app.origin, {}))
   await t.test('Дополнительные 150 мс RTT к гостю', (subtest) =>
     runScenario(subtest, gecko, chrome, app.origin, { delayMs: 75 }))
-  await t.test('Возврат, обрывы, чат и смена гостя при 300 мс RTT', (subtest) => recoveryScenario(subtest, chrome, gecko, app.origin))
+  await t.test('Возврат, обрывы, чат и вход по новому приглашению при 300 мс RTT', (subtest) => recoveryScenario(subtest, chrome, gecko, app.origin))
 })
 
 test('При блокировке автозапуска гость продолжает с позиции ведущего по касанию видео', { timeout: 75_000 }, async (t) => {
@@ -2774,7 +2761,7 @@ test('На широком экране видео и чат используют
   await host.keyboard.press('Tab')
   assert.ok(await invite.evaluate((button) => button === document.activeElement))
   await host.keyboard.press('Tab')
-  assert.ok(await host.getByRole('button', { name: 'Сменить гостя' }).evaluate((action) => action === document.activeElement))
+  assert.ok(await host.getByRole('button', { name: 'Передать управление' }).evaluate((action) => action === document.activeElement))
   const menuPanel = host.locator('#room-menu-panel')
   const openWidth = await menuPanel.evaluate((panel) => panel.clientWidth)
   await host.locator('#room-menu').evaluate((menu) => {

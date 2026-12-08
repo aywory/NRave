@@ -6,7 +6,7 @@ import { ROOM_FILE_ROUTE, createRoomFileHandler, detachRoomFiles, discardRoomFil
 import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, INVITE_REQUIRED, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, START_ERROR,
-  addChatMessage, changeSource, chatUpdatesSince, clearStart, hasGuestSpace, joinRoom, newRoom, resetGuests,
+  addChatMessage, changeSource, chatUpdatesSince, clearStart, hasGuestSpace, joinRoom, newRoom,
   playbackSnapshot, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, waitForPeer,
 } from './room-state.js'
@@ -217,7 +217,7 @@ async function roomAction(request, env, id, operation, session, context) {
   let newInvite
   if (operation === 'join') {
     if (typeof input?.invite === 'string' && /^[A-Za-z0-9_-]{32}$/.test(input.invite)) inviteHash = await hash(input.invite)
-  } else if (operation === 'invite' || operation === 'replace-guest') {
+  } else if (operation === 'invite') {
     newInvite = token(24)
     inviteHash = await hash(newInvite)
   }
@@ -242,12 +242,7 @@ async function roomAction(request, env, id, operation, session, context) {
       changed: true, remove: true, files: detachRoomFiles(room),
       response: json(200, { ok: true, queue: saveableQueue(videoQueueSnapshot(room).items) }),
     }
-    if (operation === 'replace-guest') {
-      if (!resetGuests(room, input?.epoch)) {
-        return { response: json(409, { error: 'Список гостей уже обновился. Используйте текущее приглашение.' }) }
-      }
-      finishStart(room, now)
-    } else if (!hasGuestSpace(room)) {
+    if (!hasGuestSpace(room)) {
       return { response: json(409, ROOM_FULL) }
     }
     room.invite = { hash: inviteHash, expiresAt: now + INVITE_LIFETIME }
