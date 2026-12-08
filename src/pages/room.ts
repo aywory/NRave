@@ -58,13 +58,13 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
       <div class="shell header-inner">${brand}
         <div class="room-tools">
           ${mediaToolbarMarkup(host)}
-          ${host ? '<button class="room-action-button" id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать приглашение"><span class="copy-icon" aria-hidden="true"></span></button>' : ''}
           <div id="room-menu" class="room-menu" data-open="false">
             <button id="room-menu-toggle" class="room-menu-toggle" type="button" aria-label="Действия комнаты" title="Действия комнаты" aria-expanded="false" aria-controls="room-menu-panel"><span aria-hidden="true"></span></button>
             <div id="room-menu-panel" class="room-menu-panel" inert>
               <div class="room-menu-clip">
                 <div class="room-menu-list" role="group" aria-label="Действия комнаты">
-                  ${host ? `<button id="replace-guest" type="button" aria-label="Сменить гостя" title="Сменить гостя" hidden><span class="room-menu-icon" aria-hidden="true">⇄</span><span class="room-menu-label">Сменить гостя</span></button>
+                  ${host ? `<button id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать приглашение"><span class="copy-icon" aria-hidden="true"></span></button>
+                  <button id="replace-guest" type="button" aria-label="Сменить гостя" title="Сменить гостя" hidden><span class="room-menu-icon" aria-hidden="true">⇄</span><span class="room-menu-label">Сменить гостя</span></button>
                   <button id="transfer-control" type="button" aria-label="Передать управление" title="Передать управление" hidden><span class="room-menu-icon" aria-hidden="true">⏯︎</span><span class="room-menu-label">Передать управление</span></button>
                   <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату" aria-haspopup="dialog" aria-controls="close-room-dialog"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
                   <button id="theme-toggle" type="button" aria-label="Сменить тему" title="Сменить тему" aria-expanded="false" aria-controls="theme-picker"><span class="theme-icon" aria-hidden="true"></span></button>
@@ -450,9 +450,6 @@ function arrangeRoomControls(screen: HTMLElement) {
   const headerInner = header.querySelector('.header-inner')!
   const tools = header.querySelector('.room-tools')!
   const playerPanel = screen.querySelector('.player-panel')!
-  const menu = tools.querySelector('.room-menu')!
-  const menuList = menu.querySelector('.room-menu-list')!
-  const invite = tools.querySelector('#invite-room')
   const invitePanels = header.querySelectorAll('#invite-status, #invite-dialog, #invite-error')
   const chatHeading = screen.querySelector('.chat-heading')!
   const chatWatch = chatHeading.querySelector('.chat-watch')!
@@ -470,11 +467,6 @@ function arrangeRoomControls(screen: HTMLElement) {
       else {
         headerInner.append(tools)
         header.append(...invitePanels)
-      }
-      if (invite) {
-        invite.classList.toggle('room-action-button', !mobile)
-        if (mobile) menuList.prepend(invite)
-        else menu.before(invite)
       }
     }
     if (moveWatch) {

@@ -561,7 +561,7 @@ h1, h2, p, figure { margin: 0; }
 .room-tools { flex-shrink: 0; gap: 8px; margin-inline-start: auto; }
 .room-tools .media-toolbar { display: contents; }
 .room-menu { position: relative; }
-.room-menu-toggle, .room-action-button {
+.room-menu-toggle {
   display: grid;
   flex: 0 0 44px;
   place-items: center;
@@ -574,12 +574,11 @@ h1, h2, p, figure { margin: 0; }
   background: var(--surface);
 }
 .room-menu-toggle span { width: 3px; height: 3px; border-radius: 50%; background: currentColor; box-shadow: -6px 0 currentColor, 6px 0 currentColor; }
-.room-menu-toggle:hover, .room-menu-toggle[aria-expanded='true'], .room-action-button:hover:enabled { background: var(--surface-hover); }
+.room-menu-toggle:hover, .room-menu-toggle[aria-expanded='true'] { background: var(--surface-hover); }
 .copy-icon { position: relative; width: 17px; height: 17px; }
 .copy-icon::before, .copy-icon::after { position: absolute; width: 12px; height: 12px; border: 1.5px solid currentColor; border-radius: 3px; content: ''; }
 .copy-icon::before { inset: 0 auto auto 0; opacity: .66; }
 .copy-icon::after { inset: auto 0 0 auto; background: var(--surface); }
-.room-action-button:hover:enabled .copy-icon::after { background: var(--surface-hover); }
 .room-menu-panel {
   display: grid;
   order: -1;
@@ -621,7 +620,9 @@ h1, h2, p, figure { margin: 0; }
 .room-menu-list #close-room { color: var(--danger); }
 .room-menu-list #close-room:hover { background: #3b272d; }
 .room-menu-icon { width: 18px; font-size: 1.22rem; line-height: 1; text-align: center; }
-.room-menu-list :is(#theme-toggle, #profile-toggle) { width: 40px; padding-inline: 0; }
+.room-menu-list :is(#invite-room, #theme-toggle, #profile-toggle) { width: 40px; padding-inline: 0; }
+.room-menu-list .copy-icon::after { background: var(--overlay); }
+.room-menu-list button:hover:enabled .copy-icon::after { background: var(--surface-hover); }
 :is(#theme-toggle, #profile-toggle)[aria-expanded='true'] { color: var(--accent); background: var(--accent-surface); }
 .profile-icon { position: relative; width: 18px; height: 18px; }
 .profile-icon::before, .profile-icon::after { position: absolute; border: 1.5px solid currentColor; content: ''; }
@@ -1428,7 +1429,7 @@ h1, h2, p, figure { margin: 0; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .room-menu-toggle, .room-action-button, .room-menu-list :is(button, a) { transition: background-color 150ms, border-color 150ms; }
+  .room-menu-toggle, .room-menu-list :is(button, a) { transition: background-color 150ms, border-color 150ms; }
   :is(.platform-picker, .room-menu-panel) {
     --menu-slide: 380ms ease-in-out;
     --menu-fade: 220ms ease-in 140ms;

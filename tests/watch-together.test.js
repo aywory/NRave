@@ -427,10 +427,9 @@ function seekTo(context, position, selector = VIDEO) {
 }
 
 async function copyInvite(host, { blocked = false } = {}) {
-  const copy = host.getByRole('button', { name: 'Скопировать приглашение', exact: true })
-  if (await host.locator('#invite-room').evaluate((button) => Boolean(button.closest('#room-menu-panel'))) && !await copy.isVisible()) {
-    await host.getByRole('button', { name: 'Действия комнаты', exact: true }).click()
-  }
+  const toggle = host.getByRole('button', { name: 'Действия комнаты', exact: true })
+  const copy = host.locator('#room-menu-panel').getByRole('button', { name: 'Скопировать приглашение', exact: true })
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
   await copy.waitFor({ state: 'visible' })
   assert.equal(await copy.getAttribute('title'), 'Скопировать приглашение')
   await host.evaluate((blocked) => {
@@ -2766,9 +2765,14 @@ test('На широком экране видео и чат используют
 
   await host.setViewportSize({ width: 1366, height: 768 })
   await host.emulateMedia({ reducedMotion: 'no-preference' })
+  const invite = host.locator('#room-menu-panel #invite-room')
+  assert.ok(await invite.isHidden())
   const toggle = await openRoomMenuInPlace(host)
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  assert.ok(await invite.isVisible())
   await toggle.focus()
+  await host.keyboard.press('Tab')
+  assert.ok(await invite.evaluate((button) => button === document.activeElement))
   await host.keyboard.press('Tab')
   assert.ok(await host.getByRole('button', { name: 'Сменить гостя' }).evaluate((action) => action === document.activeElement))
   const menuPanel = host.locator('#room-menu-panel')
@@ -2792,18 +2796,17 @@ test('На широком экране видео и чат используют
   })
   assert.ok(closingWidth > 0 && closingWidth < openWidth, 'Панель плавно сжимается по горизонтали')
   await host.waitForFunction(() => document.querySelector('#room-menu-panel').clientWidth === 0)
+  assert.ok(await invite.isHidden())
 
   await openVideoQueue(host)
   await host.waitForFunction(() => {
     const queue = document.querySelector('#room-queue')
     const videoButton = document.querySelector('#choose-video').getBoundingClientRect()
-    const inviteButton = document.querySelector('#invite-room').getBoundingClientRect()
     const menuButton = document.querySelector('#room-menu-toggle').getBoundingClientRect()
     const brand = document.querySelector('.room-header .brand').getBoundingClientRect()
     return !queue.hidden && queue.getBoundingClientRect().bottom <= innerHeight
       && videoButton.left > brand.right && Math.abs(videoButton.top - menuButton.top) < 1
-      && inviteButton.width > 0 && videoButton.right <= inviteButton.left
-      && inviteButton.right <= menuButton.left && menuButton.left - inviteButton.right <= 8
+      && videoButton.right <= menuButton.left && menuButton.left - videoButton.right <= 8
       && document.querySelector('#player-stage').getBoundingClientRect().height >= 180
   }, undefined, { timeout: 5000 })
 })
