@@ -11,8 +11,8 @@ import { ROOM_MESSAGE_LIMIT, checkControlCommand, checkPlaybackMessage, parseRoo
 import { ROOM_FILE_ROUTE, createRoomFileHandler, detachRoomFiles, discardRoomFiles } from './room-files.js'
 import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
-  CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_CREATION_LIMIT, ROOM_ROUTE, START_ERROR,
-  addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, emptyChat, newRoom,
+  CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, START_ERROR,
+  addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, hasGuestSpace, joinRoom, newRoom, resetGuests,
   playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, waitForPeer,
 } from './room-state.js'
@@ -32,8 +32,7 @@ function send(peer, message) {
 }
 
 function broadcast(room, message) {
-  send(room.peers.host, message)
-  send(room.peers.guest, message)
+  for (const peer of Object.values(room.peers)) send(peer, message)
 }
 
 function playbackSnapshot(room, now = playbackTime()) {
@@ -41,7 +40,7 @@ function playbackSnapshot(room, now = playbackTime()) {
 }
 
 function playbackLead(room) {
-  const rtt = Math.max(room.peers.host?.rtt ?? 0, room.peers.guest?.rtt ?? 0)
+  const rtt = Math.max(0, ...Object.values(room.peers).map((peer) => peer?.rtt ?? 0))
   return Math.min(750, Math.max(190, Math.ceil(rtt) + 90))
 }
 
@@ -209,17 +208,10 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
       if (getRoom(room.id) !== room) {
         return sendJson(response, 404, { error: 'Комната закрыта или срок её жизни истёк.' })
       }
-      if (typeof invite !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(invite) || digest(invite) !== room.invite?.hash) {
-        return sendJson(response, 403, { error: 'Попросите ведущего прислать действующее приглашение.' })
-      }
-      if (room.guest === session) return sendJson(response, 200, { role: 'guest' })
-      if (room.guest) return sendJson(response, 409, { error: 'Место гостя уже занято.' })
-      if (room.invite.expiresAt <= Date.now()) {
-        return sendJson(response, 410, { error: 'Ссылка устарела. Попросите ведущего создать новую.' })
-      }
-      room.guest = session
-      broadcast(room, presence(room))
-      return sendJson(response, 200, { role: 'guest' })
+      const inviteHash = typeof invite === 'string' && /^[A-Za-z0-9_-]{32}$/.test(invite) ? digest(invite) : null
+      const result = joinRoom(room, session, inviteHash, Date.now())
+      if (result.joined) broadcast(room, presence(room))
+      return sendJson(response, result.status ?? 200, result.body ?? { role: result.role })
     }
 
     if (operation === 'suggestion' && role) {
@@ -228,7 +220,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
       if (roleOf(room, session) !== role) return sendJson(response, 403, { error: 'Место гостя уже передано другому участнику.' })
       if (role === 'host' && input?.url === room.suggestion?.url) {
         room.suggestion = null
-      } else if (role === 'guest') {
+      } else if (role !== 'host') {
         try {
           const { media } = parseMediaLink(input?.url)
           room.suggestion = { url: input.url.trim(), title: media.title }
@@ -285,31 +277,18 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     }
 
     if (operation === 'invite') {
-      if (room.guest) return sendJson(response, 409, { error: 'Место гостя уже занято.' })
+      if (!hasGuestSpace(room)) return sendJson(response, 409, ROOM_FULL)
       return sendJson(response, 200, { token: issueInvite(room) })
     }
     if (operation === 'replace-guest') {
       const input = await readJson(request)
       if (getRoom(room.id) !== room) return sendJson(response, 404, { error: 'Комната закрыта.' })
-      if (!room.guest || input?.epoch !== room.chat.epoch) {
-        return sendJson(response, 409, { error: 'Место гостя уже обновилось. Используйте текущее приглашение.' })
-      }
-      const previous = room.peers.guest
-      room.peers.guest = null
-      room.guest = null
-      if (room.nicknames) delete room.nicknames.guest
-      room.suggestion = null
-      room.chat = emptyChat(room.chat.epoch + 1)
-      const returnedControl = setPlaybackController(room, 'host', room.control.version)
-      const wasWaiting = Boolean(room.waitingFor)
-      room.waitingFor = null
+      const reset = resetGuests(room, input?.epoch)
+      if (!reset) return sendJson(response, 409, { error: 'Список гостей уже обновился. Используйте текущее приглашение.' })
       const token = issueInvite(room)
-      previous?.socket.close(4003, 'guest-removed')
-      if (room.start) {
-        startWaitingFor(room, 'guest', false)
-        finishStart(room)
-      }
-      if (returnedControl || wasWaiting) broadcast(room, playbackSnapshot(room))
+      for (const peer of reset.peers) peer.socket.close(4003, 'guest-removed')
+      finishStart(room)
+      if (reset.playbackChanged) broadcast(room, playbackSnapshot(room))
       broadcast(room, { type: 'chat-snapshot', chat: chatSnapshot(room) })
       broadcast(room, suggestionMessage(room))
       broadcast(room, presence(room))
@@ -350,8 +329,8 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
       if (rooms.get(room.id) !== room) return
       broadcast(room, presence(room))
       const controls = role === room.control.role
-      let timelineChanged = Boolean(room.waitingFor)
-      room.waitingFor = null
+      let timelineChanged = Boolean(room.waitingFor && (controls || room.waitingFor === role))
+      if (timelineChanged) room.waitingFor = null
       if (room.start) {
         if (controls) {
           clearStart(room)

@@ -5,8 +5,8 @@ import { ROOM_MESSAGE_LIMIT, checkControlCommand, checkPlaybackMessage, parseRoo
 import { ROOM_FILE_ROUTE, createRoomFileHandler, detachRoomFiles, discardRoomFiles, sweepExpiredFiles } from './room-files.js'
 import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
-  CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_CREATION_LIMIT, ROOM_ROUTE, START_ERROR,
-  addChatMessage, changeSource, chatUpdatesSince, clearStart, emptyChat, newRoom,
+  CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, INVITE_REQUIRED, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, START_ERROR,
+  addChatMessage, changeSource, chatUpdatesSince, clearStart, hasGuestSpace, joinRoom, newRoom, resetGuests,
   playbackSnapshot, prepareStart, presence, roleOf, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, waitForPeer,
 } from './room-state.js'
@@ -15,7 +15,6 @@ const POLL_INTERVAL = 240
 const PEER_LEASE = 25_000
 const LEASE_REFRESH = 8000
 const ROOM_ENDED = { error: 'Комната закрыта или срок её жизни истёк.' }
-const INVITE_REQUIRED = { error: 'Попросите ведущего прислать действующее приглашение.' }
 const HOST_ONLY = { error: 'Этим действием управляет ведущий.' }
 const { handle: handleRoomFiles } = createRoomFileHandler()
 const lookupVideoTitle = createVideoTitleLookup()
@@ -62,8 +61,8 @@ async function readJson(request, limit = ROOM_MESSAGE_LIMIT) {
 }
 
 function leadTime(room) {
-  const rtt = Math.max(room.peers.host?.rtt ?? 0, room.peers.guest?.rtt ?? 0)
-  // Leave time for the database write and for the next read from either network.
+  const rtt = Math.max(0, ...Object.values(room.peers).map((peer) => peer?.rtt ?? 0))
+  // Leave time for the database write and for the next participant poll.
   return Math.min(1300, Math.max(820, POLL_INTERVAL + rtt + 420))
 }
 
@@ -78,8 +77,9 @@ function finishStart(room, now) {
 
 function disconnectPeer(room, role, now) {
   room.peers[role] = null
-  room.waitingFor = null
-  if (role === (room.control?.role ?? 'host')) {
+  const controls = role === (room.control?.role ?? 'host')
+  if (controls || room.waitingFor === role) room.waitingFor = null
+  if (controls) {
     room.pauseAt = now + CONTROLLER_GRACE
     clearStart(room)
   } else {
@@ -90,13 +90,13 @@ function disconnectPeer(room, role, now) {
 
 function nextRoomUpdate(room) {
   return Math.min(room.expiresAt, room.pauseAt ?? Infinity, room.start?.expiresAt ?? Infinity,
-    room.peers.host?.expiresAt ?? Infinity, room.peers.guest?.expiresAt ?? Infinity)
+    ...Object.values(room.peers).map((peer) => peer?.expiresAt ?? Infinity))
 }
 
 function expireRoomState(room, now) {
   let changed = false
-  for (const role of ['host', 'guest']) {
-    const expiredAt = room.peers[role]?.expiresAt
+  for (const [role, peer] of Object.entries(room.peers)) {
+    const expiredAt = peer?.expiresAt
     if (expiredAt <= now) {
       disconnectPeer(room, role, expiredAt)
       changed = true
@@ -123,7 +123,7 @@ async function findRoom(db, id, now, knownRevision = -1) {
 
 // A room can be opened in multiple Worker instances. Only commit against the revision we read.
 async function updateRoom(db, id, transform, initial, reserveUpload = 0) {
-  for (let attempt = 0; attempt < 6; attempt += 1) {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
     const current = attempt === 0 && initial ? initial : await findRoom(db, id, Date.now())
     const now = Date.now()
     if (!current || current.room.expiresAt <= now) return null
@@ -184,7 +184,7 @@ async function roomAction(request, env, id, operation, session, context) {
   if (!current) return json(404, ROOM_ENDED)
   const role = roleOf(current.room, session)
   if (operation === 'join' && role) return json(200, { role })
-  if (role !== 'host' && operation !== 'join' && !(operation === 'suggestion' && role === 'guest')) return json(403, HOST_ONLY)
+  if (role !== 'host' && operation !== 'join' && !(operation === 'suggestion' && role)) return json(403, HOST_ONLY)
 
   const input = await readJson(request)
   if (operation === 'queue') {
@@ -216,8 +216,7 @@ async function roomAction(request, env, id, operation, session, context) {
   let inviteHash
   let newInvite
   if (operation === 'join') {
-    if (typeof input?.invite !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(input.invite)) return json(403, INVITE_REQUIRED)
-    inviteHash = await hash(input.invite)
+    if (typeof input?.invite === 'string' && /^[A-Za-z0-9_-]{32}$/.test(input.invite)) inviteHash = await hash(input.invite)
   } else if (operation === 'invite' || operation === 'replace-guest') {
     newInvite = token(24)
     inviteHash = await hash(newInvite)
@@ -226,16 +225,12 @@ async function roomAction(request, env, id, operation, session, context) {
   const result = await updateRoom(db, id, (room, now) => {
     const currentRole = roleOf(room, session)
     if (operation === 'join') {
-      if (currentRole) return { response: json(200, { role: currentRole }) }
-      if (inviteHash !== room.invite?.hash) return { response: json(403, INVITE_REQUIRED) }
-      if (room.guest) return { response: json(409, { error: 'Место гостя уже занято.' }) }
-      if (room.invite.expiresAt <= now) return { response: json(410, { error: 'Ссылка устарела. Попросите ведущего создать новую.' }) }
-      room.guest = session
-      return { changed: true, response: json(200, { role: 'guest' }) }
+      const result = joinRoom(room, session, inviteHash, now)
+      return { changed: result.joined, response: json(result.status ?? 200, result.body ?? { role: result.role }) }
     }
     if (operation === 'suggestion') {
       if (!currentRole) return { response: json(403, INVITE_REQUIRED) }
-      if (currentRole === 'guest') {
+      if (currentRole !== 'host') {
         const { media } = parseMediaLink(input?.url)
         room.suggestion = { url: input.url.trim(), title: media.title }
       } else if (input?.url === room.suggestion?.url) {
@@ -248,17 +243,12 @@ async function roomAction(request, env, id, operation, session, context) {
       response: json(200, { ok: true, queue: saveableQueue(videoQueueSnapshot(room).items) }),
     }
     if (operation === 'replace-guest') {
-      if (!room.guest || input?.epoch !== room.chat.epoch) {
-        return { response: json(409, { error: 'Место гостя уже обновилось. Используйте текущее приглашение.' }) }
+      if (!resetGuests(room, input?.epoch)) {
+        return { response: json(409, { error: 'Список гостей уже обновился. Используйте текущее приглашение.' }) }
       }
-      setPlaybackController(room, 'host', room.control?.version ?? 0)
-      disconnectPeer(room, 'guest', now)
-      room.guest = null
-      if (room.nicknames) delete room.nicknames.guest
-      room.suggestion = null
-      room.chat = emptyChat(room.chat.epoch + 1)
-    } else if (room.guest) {
-      return { response: json(409, { error: 'Место гостя уже занято.' }) }
+      finishStart(room, now)
+    } else if (!hasGuestSpace(room)) {
+      return { response: json(409, ROOM_FULL) }
     }
     room.invite = { hash: inviteHash, expiresAt: now + INVITE_LIFETIME }
     return { changed: true, response: json(200, { token: newInvite }) }

@@ -1,4 +1,4 @@
-import { DEMO_MEDIA, MAX_DURATION, PLAYBACK_END_WINDOW_SECONDS, otherRole, positionAt, type MediaSource, type PlaybackIssue, type PlaybackStart, type PlaybackState, type PlaybackTimeline } from '../shared/playback.js'
+import { DEMO_MEDIA, MAX_DURATION, PLAYBACK_END_WINDOW_SECONDS, positionAt, type MediaSource, type PlaybackIssue, type PlaybackStart, type PlaybackState, type PlaybackTimeline } from '../shared/playback.js'
 import type { VideoQueue } from '../shared/video-queue.js'
 import { mountPlayer, type Player, type PlayerEvent, type Reading } from './players.js'
 import { RoomConnection } from './room-connection.js'
@@ -114,7 +114,9 @@ export class RoomPlayer {
   }
 
   private canContinue() {
-    return !this.timeline?.waitingFor || Boolean(this.members?.host.ready && this.members.guest.ready)
+    const waitingFor = this.timeline?.waitingFor
+    return !waitingFor || Boolean(this.members?.members.find((member) => member.role === this.controller)?.ready
+      && this.members.members.find((member) => member.role === waitingFor)?.ready)
   }
 
   private control(action: 'play' | 'pause' | 'seek', position: number | undefined, observedRevision: number) {
@@ -695,9 +697,11 @@ export class RoomPlayer {
     const latest = this.timeline?.pending.at(-1) ?? this.timeline?.active
     const reading = this.player?.read()
     const duration = this.confirmedDuration ?? reading?.duration ?? this.media.duration
-    const peer = this.members?.mediaVersion === this.mediaVersion ? this.members[otherRole(this.role)] : undefined
+    const peers = this.members?.mediaVersion === this.mediaVersion
+      ? this.members.members.filter((peer) => peer.role !== this.role && peer.online) : []
     const initialRutube = Boolean(this.timeline?.rutubeFirstPlay && !this.timeline.start)
-    const waitingForRutube = initialRutube && this.role === this.controller && Boolean(peer?.online && !peer.rutubePrimed)
+    const waitingForRutube = initialRutube && this.role === this.controller
+      && peers.length > 0 && peers.every((peer) => !peer.rutubePrimed)
     const warmingRutube = initialRutube && this.role !== this.controller && !this.rutubeWarmup?.primed
     const preparing = Boolean(this.timeline?.start) || waitingForRutube || warmingRutube
     if (!preparing && !this.rutubeWarmup && this.media.provider !== 'demo' && reading?.muted !== undefined) this.muted = reading.muted

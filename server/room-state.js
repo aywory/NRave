@@ -1,10 +1,13 @@
 import { CHAT_HISTORY, CHAT_LIMIT, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, normalizeNickname } from '../shared/chat.js'
-import { clampPosition, DEMO_MEDIA, MAX_DURATION, otherRole, positionAt, shouldWaitForIssue } from '../shared/playback.js'
+import { clampPosition, DEMO_MEDIA, MAX_DURATION, positionAt, shouldWaitForIssue } from '../shared/playback.js'
 
 export const ROOM_LIFETIME = 24 * 60 * 60 * 1000
 export const INVITE_LIFETIME = 30 * 60 * 1000
 export const CONTROLLER_GRACE = 10_000
 export const ROOM_CREATION_LIMIT = 64 * 1024
+const ROOM_GUEST_LIMIT = 7
+export const ROOM_FULL = { error: `В комнате уже ${ROOM_GUEST_LIMIT + 1} участников.` }
+export const INVITE_REQUIRED = { error: 'Попросите ведущего прислать действующее приглашение.' }
 const START_TIMEOUT = 14_000
 const RUTUBE_START_TIMEOUT = 38_000
 export const COOKIE_NAME = 'nrave_session'
@@ -15,21 +18,63 @@ export function sessionCookie(cookies = '') {
   return cookies.match(/(?:^|;\s*)nrave_session=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1] ?? null
 }
 
+function guestSessions(room) {
+  // Existing Worker rooms can still store their first guest in the old field.
+  return room.guests ?? (room.guest ? { guest: room.guest } : {})
+}
+
 export function roleOf(room, session) {
-  if (session && room.host === session) return 'host'
-  if (session && room.guest === session) return 'guest'
-  return null
+  if (!session) return null
+  if (room.host === session) return 'host'
+  return Object.entries(guestSessions(room)).find(([, member]) => member === session)?.[0] ?? null
+}
+
+export function hasGuestSpace(room) {
+  return Object.keys(guestSessions(room)).length < ROOM_GUEST_LIMIT
+}
+
+export function joinRoom(room, session, inviteHash, now) {
+  const existing = roleOf(room, session)
+  if (existing) return { role: existing }
+  if (!session || !inviteHash || inviteHash !== room.invite?.hash) return { status: 403, body: INVITE_REQUIRED }
+  if (room.invite.expiresAt <= now) return { status: 410, body: { error: 'Ссылка устарела. Попросите ведущего создать новую.' } }
+
+  const guests = guestSessions(room)
+  const count = Object.keys(guests).length
+  if (count >= ROOM_GUEST_LIMIT) return { status: 409, body: ROOM_FULL }
+  const role = count ? `guest-${count + 1}` : 'guest'
+  room.guests = { ...guests, [role]: session }
+  return { role, joined: true }
+}
+
+export function resetGuests(room, epoch) {
+  const roles = Object.keys(guestSessions(room))
+  if (!roles.length || epoch !== room.chat.epoch) return null
+  const peers = roles.map((role) => room.peers[role]).filter(Boolean)
+  for (const role of roles) {
+    delete room.peers[role]
+    if (room.nicknames) delete room.nicknames[role]
+  }
+  room.guests = {}
+  delete room.guest
+  room.suggestion = null
+  room.chat = emptyChat(room.chat.epoch + 1)
+  const returnedControl = setPlaybackController(room, 'host', room.control?.version ?? 0)
+  const wasWaiting = Boolean(room.waitingFor)
+  room.waitingFor = null
+  if (room.start) room.start.waiting = room.start.waiting.filter((role) => role === 'host')
+  return { peers, playbackChanged: returnedControl || wasWaiting }
 }
 
 export function newRoom(id, host, now, wallTime = now) {
   return {
-    id, host, guest: null, invite: null, expiresAt: wallTime + ROOM_LIFETIME,
+    id, host, guests: {}, invite: null, expiresAt: wallTime + ROOM_LIFETIME,
     media: DEMO_MEDIA, mediaVersion: 0, sourceRequest: 0, suggestion: null, videoQueue: [], queueRevision: 0,
     upload: null, file: null,
     chat: emptyChat(0), start: null, startError: null, startSequence: 0, waitingFor: null,
     control: { ...DEFAULT_CONTROL },
     active: { revision: 0, playing: false, position: 0, effectiveAt: now, action: 'pause' },
-    pending: [], peers: { host: null, guest: null },
+    pending: [], peers: { host: null },
   }
 }
 
@@ -42,17 +87,18 @@ export function presence(room, now = Date.now()) {
   const member = (role) => {
     const peer = room.peers[role]
     return {
-      online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
+      role, online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
       issue: peer?.issue ?? null, issueFor: peer?.issue ? Math.max(0, now - peer.issueSince) : 0,
       position: peer?.position ?? null, nickname: room.nicknames?.[role] ?? '',
       rutubePrimed: peer?.rutubePrimed || undefined,
     }
   }
+  const members = ['host', ...Object.keys(guestSessions(room))].map(member)
   return {
     type: 'presence',
-    host: member('host'),
-    guest: member('guest'),
-    guestJoined: Boolean(room.guest),
+    members,
+    host: members[0], guest: members[1] ?? member('guest'), guestJoined: members.length > 1,
+    canInvite: hasGuestSpace(room),
     guestEpoch: epoch,
     mediaVersion: room.mediaVersion,
   }
@@ -88,8 +134,9 @@ export function controlsPlayback(room, role, version = 0) {
 
 export function setPlaybackController(room, role, version, guestEpoch) {
   const current = room.control ?? DEFAULT_CONTROL
-  if (version !== current.version || role === current.role || (role !== 'host' && role !== 'guest')) return false
-  if (role === 'guest' && (!room.peers.guest || guestEpoch !== room.chat.epoch)) return false
+  if (version !== current.version || role === current.role) return false
+  if (role !== 'host' && (typeof role !== 'string' || !Object.hasOwn(room.peers, role)
+    || !room.peers[role] || guestEpoch !== room.chat.epoch)) return false
   room.control = { role, version: current.version + 1 }
   return true
 }
@@ -138,19 +185,20 @@ export function observeRutubePlayback(room, role, sample, now) {
 
 export function waitForPeer(room, role, now, lead, wallTime = now) {
   if (room.waitingFor || room.start || !room.peers[role]?.ready) return false
-  const other = otherRole(role)
-  const peer = room.peers[other]
-  if (!peer || !shouldWaitForIssue(peer.issue, wallTime - peer.issueSince)) return false
+  const peer = Object.entries(room.peers).find(([member, state]) => member !== role && state
+    && shouldWaitForIssue(state.issue, wallTime - state.issueSince))
+  if (!peer) return false
   playbackSnapshot(room, now)
   const latest = room.pending.at(-1) ?? room.active
   if (!latest.playing || positionAt(latest, Math.max(now, latest.effectiveAt), room.media.duration) >= (room.media.duration ?? Infinity)) return false
-  room.waitingFor = other
+  room.waitingFor = peer[0]
   stagePlayback(room, 'pause', undefined, undefined, now, lead)
   return true
 }
 
 export function canStartPlayback(room) {
-  return !room.start && (!room.waitingFor || Boolean(room.peers.host?.ready && room.peers.guest?.ready))
+  const controller = room.control?.role ?? 'host'
+  return !room.start && (!room.waitingFor || Boolean(room.peers[controller]?.ready && room.peers[room.waitingFor]?.ready))
 }
 
 export function clearStart(room, error = null) {
@@ -196,7 +244,7 @@ export function prepareStart(room, position, observedRevision, now) {
   room.start = {
     id: ++room.startSequence,
     position: duration !== null && wanted >= duration ? 0 : wanted,
-    waiting: ['host', 'guest'],
+    waiting: Object.keys(room.peers).filter((role) => room.peers[role]),
     expiresAt: now + (room.media.provider === 'rutube' ? RUTUBE_START_TIMEOUT : START_TIMEOUT),
   }
   return room.start
@@ -225,7 +273,7 @@ export function changeSource(room, { media, position }, now) {
 }
 
 export function emptyChat(epoch) {
-  return { epoch, messages: [], sequence: 0, reactionRevision: 0, recent: { host: [], guest: [] } }
+  return { epoch, messages: [], sequence: 0, reactionRevision: 0, recent: {} }
 }
 
 export function chatSnapshot(room) {
@@ -278,7 +326,7 @@ export function addChatMessage(room, role, message, now) {
   if (typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id)) return null
   const text = typeof message.text === 'string' ? message.text.trim() : ''
   if (epoch !== room.chat.epoch || !text || text.length > CHAT_LIMIT) {
-    const error = epoch !== room.chat.epoch ? 'Чат обновился. Введите сообщение для нового гостя.' : `Сообщение может содержать до ${CHAT_LIMIT} символов.`
+    const error = epoch !== room.chat.epoch ? 'Чат обновился. Напишите сообщение ещё раз.' : `Сообщение может содержать до ${CHAT_LIMIT} символов.`
     return { response: { type: 'chat-error', id, error } }
   }
 
@@ -286,11 +334,11 @@ export function addChatMessage(room, role, message, now) {
   if (existing) return { response: { type: 'chat-entry', epoch, entry: existing } }
   let reply
   if (replyTo !== undefined) {
-    const original = Number.isSafeInteger(replyTo) && room.chat.messages.find((entry) => entry.sequence === replyTo && entry.role !== role)
+    const original = Number.isSafeInteger(replyTo) && room.chat.messages.find((entry) => entry.sequence === replyTo)
     if (!original) return { response: { type: 'chat-error', id, error: 'Сообщение недоступно. Уберите цитату и повторите отправку.' } }
     reply = { sequence: original.sequence, role: original.role, text: chatExcerpt(original.text) }
   }
-  const recent = room.chat.recent[role].filter((time) => now - time < 4000)
+  const recent = (room.chat.recent[role] ?? []).filter((time) => now - time < 4000)
   if (recent.length >= 5) return { response: { type: 'chat-error', id, error: 'Подождите секунду перед отправкой.' } }
   room.chat.recent[role] = [...recent, now]
   const entry = { id, sequence: ++room.chat.sequence, role, text, sentAt: now, ...(reply && { reply }) }

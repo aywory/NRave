@@ -5,8 +5,8 @@ import type { VideoQueue } from '../shared/video-queue.js'
 export type Role = RoomRole
 export type Connection = 'connecting' | 'connected' | 'resuming' | 'reconnecting' | 'replaced' | 'closed' | 'removed'
 
-type Member = { online: boolean; ready: boolean; nickname?: string; typingFor?: number; issue?: PlaybackIssue | null; issueFor?: number; position?: number | null; rutubePrimed?: boolean }
-export type Presence = { type: 'presence'; host: Member; guest: Member; guestJoined: boolean; guestEpoch: number; mediaVersion?: number }
+export type Member = { role: Role; online: boolean; ready: boolean; nickname?: string; typingFor?: number; issue?: PlaybackIssue | null; issueFor?: number; position?: number | null; rutubePrimed?: boolean }
+export type Presence = { type: 'presence'; members: Member[]; canInvite: boolean; guestEpoch: number; mediaVersion?: number }
 export type Suggestion = { url: string; title: string }
 export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
   | { type: 'chat-entry'; epoch: number; entry: ChatEntry }

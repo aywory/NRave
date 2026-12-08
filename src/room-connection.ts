@@ -212,8 +212,12 @@ export class RoomConnection {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: controller.signal,
       })
       if (response.status === 404) this.disconnect(4004)
-      else if (response.status === 401 || response.status === 403) this.disconnect(this.role === 'guest' ? 4003 : 4004)
-      else if (response.ok) this.connect()
+      else if (response.status === 401 || response.status === 403) this.disconnect(this.role === 'host' ? 4004 : 4003)
+      else if (response.ok) {
+        const { role } = await response.json() as { role: Role }
+        if (role === this.role) this.connect()
+        else location.reload()
+      }
       else this.scheduleReconnect()
     } catch {
       this.scheduleReconnect()

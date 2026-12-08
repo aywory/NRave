@@ -16,10 +16,11 @@ export function showHome(app: HTMLElement) {
           <svg class="home-door" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 21h16M6 21V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v16M7 4l8-2v19l-8 1V4m5 8v.02"/></svg>
         </button>
         <form class="home-join" id="join-form" aria-labelledby="join-label" novalidate>
-          <label id="join-label" for="join-link">Войти по ссылке в комнату</label>
+          <label class="sr-only" id="join-label" for="join-link">Войти по ссылке в комнату</label>
           <div class="home-join-row">
-            <input id="join-link" type="url" placeholder="Вставьте ссылку" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" required />
-            <button class="button secondary" id="join-room" type="submit">Войти</button>
+            <span class="home-join-icon" aria-hidden="true"></span>
+            <input id="join-link" type="url" placeholder="Ссылка на комнату" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" required />
+            <button class="button" id="join-room" type="submit">Войти</button>
           </div>
           <p class="error-text" id="join-error" role="alert" hidden>Вставьте ссылку на комнату NRAVE.</p>
         </form>

@@ -2,7 +2,7 @@ import { PLAYBACK_END_WINDOW_SECONDS, positionAt } from '../shared/playback.js'
 import { needsYoutubeMetadata, VIDEO_QUEUE_LIMIT } from '../shared/video-queue.js'
 import { MediaError, selectMedia, selectResumeMedia, videoTitle, videoTitleKey } from './media.js'
 import { detachRoomFiles } from './room-files.js'
-import { changeSource, playbackSnapshot, prepareStart, stagePlayback, startWaitingFor } from './room-state.js'
+import { changeSource, playbackSnapshot, prepareStart, stagePlayback } from './room-state.js'
 
 export function videoQueueSnapshot(room) {
   return { revision: room.queueRevision ?? 0, items: room.videoQueue ?? [] }
@@ -76,10 +76,7 @@ export function applyVideoTitles(room, titles) {
 function openVideo(room, selection, now, autoplay) {
   const files = detachRoomFiles(room)
   changeSource(room, selection, now)
-  if (autoplay) {
-    prepareStart(room, room.active.position, room.active.revision, now)
-    if (!room.peers.guest) startWaitingFor(room, 'guest', false)
-  }
+  if (autoplay) prepareStart(room, room.active.position, room.active.revision, now)
   return { changed: true, sourceChanged: true, files }
 }
 

@@ -1,10 +1,12 @@
 import { CHAT_HISTORY, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, type ChatEntry, type ChatReaction } from '../shared/chat.js'
+import { createReactionPreference } from './chat-reactions.js'
+import { roomMemberName } from './room-members.js'
 import type { ChatUpdate, Connection, Presence, Role } from './room-protocol.js'
 
-const adjectives = ['Лунный', 'Северный', 'Рыжий', 'Тихий', 'Синий', 'Зимний', 'Солнечный', 'Янтарный', 'Лесной', 'Мятный', 'Серебряный', 'Пушистый']
-const animals = ['Енот', 'Лис', 'Филин', 'Кит', 'Кот', 'Барс', 'Сокол', 'Волк', 'Дельфин', 'Тигр', 'Ёж', 'Кролик']
 const messageClock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const replySwipeDistance = 52
+const doubleTapInterval = 320
+const tapMovement = 10
 const composerEmojis = [
   { emoji: '😀', label: 'Улыбка' },
   ...CHAT_REACTIONS,
@@ -16,17 +18,6 @@ const composerEmojis = [
 ]
 
 type MessageView = { entry: ChatEntry; chips: HTMLElement; trigger: HTMLButtonElement; author?: HTMLElement }
-
-function roomNicknames(roomId: string, epoch: number) {
-  // The random room ID keeps both names consistent across browsers and reconnects.
-  let hash = 2166136261
-  for (const character of roomId) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619)
-  const count = adjectives.length * animals.length
-  const host = (hash >>> 0) % count
-  const guest = ((hash >>> 16) + Math.max(0, epoch)) % (count - 1)
-  const name = (index: number) => `${adjectives[Math.floor(index / animals.length)]} ${animals[index % animals.length]}`
-  return { host: name(host), guest: name(guest < host ? guest : guest + 1) }
-}
 
 function bindScrollbar(log: HTMLElement, track: HTMLElement, takeScrollControl: () => void) {
   const thumb = track.querySelector<HTMLElement>('.chat-scroll-thumb')!
@@ -91,14 +82,15 @@ export function bindChat(
   const updateScrollbar = bindScrollbar(log, panel.querySelector<HTMLElement>('#chat-scrollbar')!, stopScrollAnimation)
   const desktopPointer = window.matchMedia('(hover: hover) and (pointer: fine)')
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
-  const peerRole = role === 'host' ? 'guest' : 'host'
+  const reactionPreference = createReactionPreference()
   const messages = new Map<number, MessageView>()
   let connection: Connection = 'connecting'
   let epoch: number | null = null
-  let names = roomNicknames(roomId, 0)
+  let names = new Map<Role, string>()
   let members: Presence | null = null
-  let swipe: { pointer: number; x: number; y: number; row: HTMLElement; trigger: HTMLButtonElement; entry: ChatEntry; dragging: boolean } | null = null
+  let swipe: { pointer: number; x: number; y: number; row: HTMLElement; trigger: HTMLButtonElement; entry: ChatEntry; dragging: boolean; tap: boolean } | null = null
   let skipTap: HTMLButtonElement | null = null
+  let pendingTap: { trigger: HTMLButtonElement; x: number; y: number; time: number; timer: number } | null = null
   let lastSequence = 0
   let followTail = true
   let scrollFrame = 0
@@ -217,7 +209,7 @@ export function bindChat(
   }
 
   function beginReply(entry: ChatEntry) {
-    if (connection !== 'connected' || entry.role === role || !messages.has(entry.sequence)) return
+    if (connection !== 'connected' || !messages.has(entry.sequence)) return
     setReply(entry)
     closeActions()
     input.focus({ preventScroll: true })
@@ -233,21 +225,23 @@ export function bindChat(
 
   function refreshNames() {
     const currentEpoch = Math.max(epoch ?? 0, members?.guestEpoch ?? 0)
-    const fallback = roomNicknames(roomId, currentEpoch)
-    const guestJoined = members?.guestEpoch === currentEpoch && members.guestJoined
-    const next = {
-      host: members?.host.nickname || fallback.host,
-      guest: guestJoined && members?.guest.nickname || fallback.guest,
-    }
-    const label = members && (role === 'guest' || guestJoined) ? next[peerRole] : 'Чат'
+    const connectedMembers = (members?.members ?? []).filter((member) => member.role === 'host' || members?.guestEpoch === currentEpoch)
+    const next = new Map(connectedMembers.map(({ role, nickname }) => [role, roomMemberName(roomId, role, currentEpoch, nickname)]))
+    const others = connectedMembers.filter((member) => member.role !== role)
+    const label = others.length === 1 ? next.get(others[0].role)! : 'Чат'
     if (heading.textContent !== label) heading.textContent = label
-    if (names.host === next.host && names.guest === next.guest) return
+    panel.toggleAttribute('data-group-chat', connectedMembers.length > 2)
+    if (names.size === next.size && [...next].every(([member, name]) => names.get(member) === name)) return
     names = next
     for (const { entry, trigger, author } of messages.values()) {
-      const name = names[entry.role]
+      const name = nameOf(entry.role)
       trigger.setAttribute('aria-label', `${name}: ${entry.text}`)
       if (author) author.textContent = name
     }
+  }
+
+  function nameOf(member: Role) {
+    return names.get(member) ?? roomMemberName(roomId, member, Math.max(epoch ?? 0, members?.guestEpoch ?? 0))
   }
 
   function closeActions() {
@@ -276,7 +270,36 @@ export function bindChat(
   }
 
   function react(entry: ChatEntry, id: ChatReaction) {
-    sendReaction(entry.sequence, entry.reactions?.[role] === id ? null : id)
+    const next = entry.reactions?.[role] === id ? null : id
+    if (sendReaction(entry.sequence, next) && next) reactionPreference.record(next)
+  }
+
+  function quickReact(entry: ChatEntry) {
+    closeActions()
+    const id = reactionPreference.favorite()
+    if (entry.reactions?.[role] !== id) react(entry, id)
+  }
+
+  function cancelPendingTap() {
+    if (pendingTap) window.clearTimeout(pendingTap.timer)
+    pendingTap = null
+  }
+
+  function activateMessage(trigger: HTMLButtonElement, entry: ChatEntry, focusMenu = false) {
+    if (openActions?.trigger === trigger) closeActions()
+    else showActions(trigger, entry, focusMenu)
+  }
+
+  function tapMessage(trigger: HTMLButtonElement, entry: ChatEntry, x: number, y: number) {
+    const time = performance.now()
+    const doubleTap = pendingTap?.trigger === trigger && time - pendingTap.time <= doubleTapInterval
+      && Math.hypot(x - pendingTap.x, y - pendingTap.y) <= 24
+    cancelPendingTap()
+    if (doubleTap) quickReact(entry)
+    else pendingTap = { trigger, x, y, time, timer: window.setTimeout(() => {
+      pendingTap = null
+      if (trigger.isConnected) activateMessage(trigger, entry)
+    }, doubleTapInterval) }
   }
 
   const reactionButtons = CHAT_REACTIONS.map(({ id, emoji, label }) => {
@@ -306,7 +329,6 @@ export function bindChat(
     if (connection !== 'connected') return
     openActions = { entry, trigger }
     trigger.setAttribute('aria-expanded', 'true')
-    replyAction.hidden = entry.role === role
     actions.hidden = false
     updateActionReactions()
     placeActions()
@@ -316,9 +338,10 @@ export function bindChat(
   function renderReactions(message: MessageView) {
     const { entry, chips, trigger } = message
     const focused = chips.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.reaction : undefined
+    const reactions = Object.values(entry.reactions ?? {})
     chips.replaceChildren()
     for (const { id, emoji, label } of CHAT_REACTIONS) {
-      const count = Number(entry.reactions?.host === id) + Number(entry.reactions?.guest === id)
+      const count = reactions.filter((reaction) => reaction === id).length
       if (!count) continue
       const chip = document.createElement('button')
       chip.type = 'button'
@@ -335,7 +358,10 @@ export function bindChat(
 
   function applyReactions(sequence: number, reactions: ChatEntry['reactions']) {
     const message = messages.get(sequence)
-    if (!message || (message.entry.reactions?.host === reactions?.host && message.entry.reactions?.guest === reactions?.guest)) return
+    if (!message) return
+    const previous = Object.entries(message.entry.reactions ?? {})
+    if (previous.length === Object.keys(reactions ?? {}).length
+      && previous.every(([member, reaction]) => reactions?.[member as Role] === reaction)) return
     message.entry.reactions = reactions
     renderReactions(message)
     if (openActions?.entry === message.entry) updateActionReactions()
@@ -354,19 +380,22 @@ export function bindChat(
     body.setAttribute('aria-controls', actions.id)
     body.setAttribute('aria-expanded', 'false')
     body.addEventListener('click', (event) => {
-      if (openActions?.trigger === body) closeActions()
-      else showActions(body, entry, event.detail === 0)
+      cancelPendingTap()
+      if (event.detail === 2) quickReact(entry)
+      else activateMessage(body, entry, event.detail === 0)
     })
     body.addEventListener('contextmenu', (event) => {
       event.preventDefault()
+      if (swipe?.trigger === body) swipe.tap = false
+      cancelPendingTap()
       showActions(body, entry, false)
     })
-    body.setAttribute('aria-label', `${names[entry.role]}: ${entry.text}`)
+    body.setAttribute('aria-label', `${nameOf(entry.role)}: ${entry.text}`)
     let author: HTMLSpanElement | undefined
     if (!own) {
       author = document.createElement('span')
       author.className = 'message-author'
-      author.textContent = names[entry.role]
+      author.textContent = nameOf(entry.role)
       body.append(author)
     }
     if (entry.reply) {
@@ -397,17 +426,14 @@ export function bindChat(
       }
     }
     frame.append(body, footer)
-    if (own) row.append(frame)
-    else {
-      const wrap = document.createElement('div')
-      wrap.className = 'message-bubble-wrap'
-      const swipeIcon = document.createElement('span')
-      swipeIcon.className = 'message-swipe-icon'
-      swipeIcon.textContent = '↩'
-      swipeIcon.setAttribute('aria-hidden', 'true')
-      wrap.append(swipeIcon, frame)
-      row.append(wrap)
-    }
+    const wrap = document.createElement('div')
+    wrap.className = 'message-bubble-wrap'
+    const swipeIcon = document.createElement('span')
+    swipeIcon.className = 'message-swipe-icon'
+    swipeIcon.textContent = '↩'
+    swipeIcon.setAttribute('aria-hidden', 'true')
+    wrap.append(swipeIcon, frame)
+    row.append(wrap)
     const message = { entry, chips, trigger: body, author }
     messages.set(entry.sequence, message)
     renderReactions(message)
@@ -539,11 +565,12 @@ export function bindChat(
     skipTap = null
     if (event.pointerType !== 'touch' || connection !== 'connected' || !(event.target instanceof Element)) return
     if (event.target.closest('.message-reactions button')) return
-    const row = event.target.closest<HTMLElement>('.message-peer')
+    const row = event.target.closest<HTMLElement>('.message-peer, .message-own')
     const message = messages.get(Number(row?.dataset.sequence))
+    if (pendingTap && !pendingTap.trigger.contains(event.target)) cancelPendingTap()
     if (row && message) {
       const { trigger, entry } = message
-      swipe = { pointer: event.pointerId, x: event.clientX, y: event.clientY, row, trigger, entry, dragging: false }
+      swipe = { pointer: event.pointerId, x: event.clientX, y: event.clientY, row, trigger, entry, dragging: false, tap: trigger.contains(event.target) }
     }
   })
   list.addEventListener('pointermove', (event) => {
@@ -552,7 +579,8 @@ export function bindChat(
     const horizontal = Math.abs(offset)
     const vertical = Math.abs(event.clientY - swipe.y)
     if (!swipe.dragging) {
-      if (Math.max(horizontal, vertical) < 10) return
+      if (Math.max(horizontal, vertical) < tapMovement) return
+      cancelPendingTap()
       if (horizontal < vertical * 1.35) return resetSwipe()
       swipe.dragging = true
       skipTap = swipe.trigger
@@ -564,13 +592,21 @@ export function bindChat(
   })
   list.addEventListener('pointerup', (event) => {
     if (!swipe || event.pointerId !== swipe.pointer) return
-    const { x, y, dragging, entry } = swipe
+    const { x, y, dragging, entry, trigger, tap } = swipe
     resetSwipe()
     const horizontal = Math.abs(event.clientX - x)
-    if (dragging && horizontal >= replySwipeDistance && horizontal >= Math.abs(event.clientY - y) * 1.35) beginReply(entry)
+    const vertical = Math.abs(event.clientY - y)
+    if (dragging && horizontal >= replySwipeDistance && horizontal >= vertical * 1.35) beginReply(entry)
+    else if (!dragging && tap && Math.max(horizontal, vertical) < tapMovement) {
+      skipTap = trigger
+      tapMessage(trigger, entry, event.clientX, event.clientY)
+    }
   })
   list.addEventListener('pointercancel', (event) => {
-    if (swipe?.pointer === event.pointerId) resetSwipe()
+    if (swipe?.pointer === event.pointerId) {
+      resetSwipe()
+      cancelPendingTap()
+    }
   })
   list.addEventListener('click', (event) => {
     if (!event.detail || !skipTap || !(event.target instanceof Node) || !skipTap.contains(event.target)) return
@@ -585,12 +621,14 @@ export function bindChat(
   }, true)
   document.addEventListener('click', (event) => {
     if (!(event.target instanceof Node)) return
+    if (pendingTap && !pendingTap.trigger.contains(event.target)) cancelPendingTap()
     if (openActions && !openActions.trigger.contains(event.target)
       && !actions.contains(event.target)) closeActions()
     if (!emojiPicker.hidden && !emojiToggle.contains(event.target) && !emojiPicker.contains(event.target)) setEmojiOpen(false)
   })
   panel.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return
+    cancelPendingTap()
     if (!emojiPicker.hidden) {
       event.preventDefault()
       setEmojiOpen(false)
@@ -628,12 +666,21 @@ export function bindChat(
     setParticipants(presence: Presence) {
       members = presence
       refreshNames()
+      const remaining = Math.max(0, ...presence.members.filter((member) => member.role !== role).map((member) => member.typingFor ?? 0))
+      window.clearTimeout(peerTypingTimer)
+      peerTypingEpoch = remaining > 0 ? presence.guestEpoch : null
+      if (peerTypingEpoch !== null) peerTypingTimer = window.setTimeout(() => {
+        peerTypingEpoch = null
+        renderTyping()
+      }, Math.min(remaining, CHAT_TYPING_LIFETIME))
+      renderTyping()
     },
     setConnection(state: Connection) {
       if (connection === state) return
       connection = state
       if (state !== 'connected') {
         resetSwipe()
+        cancelPendingTap()
         closeActions()
         setEmojiOpen(false)
         typingSentAt = null
@@ -643,15 +690,6 @@ export function bindChat(
       renderTyping()
       scheduleRetry()
       updateComposer()
-    },
-    setPeerTyping(remaining: number, currentEpoch: number) {
-      window.clearTimeout(peerTypingTimer)
-      peerTypingEpoch = remaining > 0 ? currentEpoch : null
-      if (peerTypingEpoch !== null) peerTypingTimer = window.setTimeout(() => {
-        peerTypingEpoch = null
-        renderTyping()
-      }, Math.min(remaining, CHAT_TYPING_LIFETIME))
-      renderTyping()
     },
     receive(update: ChatUpdate) {
       if (update.type === 'chat-reaction') {
@@ -680,6 +718,7 @@ export function bindChat(
         } else {
           log.setAttribute('aria-busy', 'true')
           resetSwipe()
+          cancelPendingTap()
           closeActions()
           messages.clear()
           list.replaceChildren(...update.chat.messages.map(bubble))

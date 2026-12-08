@@ -1,14 +1,15 @@
-import { otherRole, shouldWaitForIssue } from '../../shared/playback.js'
+import { shouldWaitForIssue } from '../../shared/playback.js'
 import { CHAT_LIMIT, NICKNAME_LIMIT, normalizeNickname } from '../../shared/chat.js'
 import type { SavedQueuedVideo } from '../../shared/video-queue.js'
 import { messageOf, post } from '../api.js'
 import { watchAppUpdates } from '../app-updates.js'
 import { bindChat } from '../chat.js'
 import { mediaToolbarMarkup } from '../media-toolbar.js'
+import { roomMemberName } from '../room-members.js'
 import { bindRoomMedia } from '../room-media.js'
 import { nicknameStorageKey, readNickname, saveNickname, saveQueue } from '../room-preferences.js'
 import { brand, element, googlePrivacy, header, youtubeTerms } from '../site-shell.js'
-import type { Presence, Role } from '../room-protocol.js'
+import type { Member, Presence, Role } from '../room-protocol.js'
 import { RoomPlayer, type PlayerView } from '../sync.js'
 import { applyTheme, themePickerMarkup, themeStorageKey } from '../theme.js'
 import { trackWatchBookmark } from '../watch-bookmark.js'
@@ -19,7 +20,7 @@ function showRoomError(app: HTMLElement, detail: string) {
   watchAppUpdates(() => true)
 }
 
-function memberStatus(member: Presence[Role] | undefined, offlineLabel: string) {
+function memberStatus(member: Member | undefined, offlineLabel: string) {
   if (!member?.online) return { state: 'waiting', label: offlineLabel }
   if (member.issue === 'error') return { state: 'error', label: 'Ошибка воспроизведения у собеседника' }
   if (member.ready) return { state: 'ready', label: 'Готов к просмотру' }
@@ -30,13 +31,21 @@ function memberStatus(member: Presence[Role] | undefined, offlineLabel: string) 
 
 function renderPresence(presence: Presence, role: Role) {
   const count = element('member-count')
-  const label = `${Number(presence.host.online) + Number(presence.guest.online)} / 2`
+  const label = `${presence.members.filter((member) => member.online).length} / ${Math.max(2, presence.members.length)}`
   if (count.textContent !== label) count.textContent = label
   if (role === 'host') {
-    element('invite-room').hidden = presence.guestJoined
+    element('invite-room').hidden = !presence.canInvite
     const replace = element('replace-guest')
-    replace.hidden = !presence.guestJoined
+    const hasGroup = presence.members.length > 2
+    const replaceLabel = hasGroup ? 'Сменить гостей' : 'Сменить гостя'
+    replace.hidden = presence.members.length < 2
     replace.dataset.epoch = String(presence.guestEpoch)
+    replace.toggleAttribute('data-group', hasGroup)
+    if (replace.title !== replaceLabel) {
+      replace.title = replaceLabel
+      replace.setAttribute('aria-label', replaceLabel)
+      replace.querySelector('.room-menu-label')!.textContent = replaceLabel
+    }
   }
 }
 
@@ -49,7 +58,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
       <div class="shell header-inner">${brand}
         <div class="room-tools">
           ${mediaToolbarMarkup(host)}
-          ${host ? '<button class="room-action-button" id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать ссылку и пригласить друга"><span class="copy-icon" aria-hidden="true"></span></button>' : ''}
+          ${host ? '<button class="room-action-button" id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать приглашение"><span class="copy-icon" aria-hidden="true"></span></button>' : ''}
           <div id="room-menu" class="room-menu" data-open="false">
             <button id="room-menu-toggle" class="room-menu-toggle" type="button" aria-label="Действия комнаты" title="Действия комнаты" aria-expanded="false" aria-controls="room-menu-panel"><span aria-hidden="true"></span></button>
             <div id="room-menu-panel" class="room-menu-panel" inert>
@@ -58,7 +67,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
                   ${host ? `<button id="replace-guest" type="button" aria-label="Сменить гостя" title="Сменить гостя" hidden><span class="room-menu-icon" aria-hidden="true">⇄</span><span class="room-menu-label">Сменить гостя</span></button>
                   <button id="transfer-control" type="button" aria-label="Передать управление" title="Передать управление" hidden><span class="room-menu-icon" aria-hidden="true">⏯︎</span><span class="room-menu-label">Передать управление</span></button>
                   <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату" aria-haspopup="dialog" aria-controls="close-room-dialog"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
-                  <a href="/privacy" target="_blank" rel="noopener" aria-label="Конфиденциальность" title="Конфиденциальность"><span class="room-menu-icon" aria-hidden="true">ⓘ</span><span class="room-menu-label">Конфиденциальность</span></a>
                   <button id="theme-toggle" type="button" aria-label="Сменить тему" title="Сменить тему" aria-expanded="false" aria-controls="theme-picker"><span class="theme-icon" aria-hidden="true"></span></button>
                   <button id="profile-toggle" type="button" aria-label="Профиль" title="Профиль" aria-expanded="false" aria-controls="room-profile"><span class="profile-icon" aria-hidden="true"></span></button>
                 </div>
@@ -134,13 +142,17 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
       <div class="close-room-heading">
         <span class="close-room-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M4 21h16M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16m-5-9h.01"/></svg></span>
         <h2 id="close-room-title">Закрыть комнату?</h2>
-        <p id="close-room-description">Просмотр и чат завершатся у обоих.</p>
+        <p id="close-room-description">Просмотр и чат завершатся у всех участников.</p>
       </div>
       <p id="close-room-error" class="error-text" role="alert" hidden></p>
       <div class="close-room-actions">
         <button id="cancel-close-room" class="button secondary" type="button" autofocus>Отмена</button>
         <button id="confirm-close-room" class="button primary" type="button">Закрыть комнату</button>
       </div>
+    </dialog><dialog id="transfer-room-dialog" class="transfer-room-dialog" aria-labelledby="transfer-room-title">
+      <h2 id="transfer-room-title">Передать управление</h2>
+      <div id="transfer-room-options" class="transfer-room-options"></div>
+      <button id="cancel-transfer-room" class="button secondary" type="button" autofocus>Отмена</button>
     </dialog>` : ''}
     </div>`
 
@@ -150,7 +162,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const peerStatus = element('peer-status')
   const peerStatusLabel = element('peer-status-label')
   const transfer = host ? element<HTMLButtonElement>('transfer-control') : null
-  const peerRole = otherRole(role)
   const rememberPosition = host ? trackWatchBookmark() : undefined
   const connection = element('connection')
   const connectionText = element('connection-text')
@@ -173,26 +184,31 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
 
   function renderViewingActions() {
     const connected = view.connection === 'connected'
-    const peer = presence?.[peerRole]
+    const peers = presence?.members.filter((member) => member.role !== role) ?? []
+    const online = peers.filter((member) => member.online)
     const terminal = view.connection === 'closed' || view.connection === 'removed' || view.connection === 'replaced'
-    const status = connected
-      ? memberStatus(peer, host && !presence?.guestJoined ? 'Ожидаем вход' : 'Переподключается')
-      : { state: terminal ? 'error' : 'waiting', label: connectionLabels[view.connection] }
+    let status = { state: terminal ? 'error' : 'waiting', label: connectionLabels[view.connection] }
+    if (connected) {
+      status = peers.length > 1
+        ? { state: online.length === peers.length && online.every((peer) => peer.ready) ? 'ready' : 'waiting', label: `В сети ${online.length + 1} из ${peers.length + 1}` }
+        : memberStatus(peers[0], host && !peers.length ? 'Ожидаем вход' : 'Переподключается')
+    }
     if (peerStatus.dataset.state !== status.state) peerStatus.dataset.state = status.state
     if (peerStatusLabel.textContent !== status.label) {
       peerStatusLabel.textContent = status.label
       peerStatus.title = status.label
     }
     wait.hidden = !connected || !view.playing || view.preparing || Boolean(view.waitingFor)
-      || !presence?.[role].ready || !peer?.online || !shouldWaitForIssue(peer.issue, (peer.issueFor ?? 0) + performance.now() - presenceAt)
+      || !presence?.members.find((member) => member.role === role)?.ready
+      || !online.some((peer) => shouldWaitForIssue(peer.issue, (peer.issueFor ?? 0) + performance.now() - presenceAt))
     waitingStatus.hidden = !connected || !view.waitingFor
     const waitLabel = view.canContinue ? 'Можно продолжать' : 'Общий просмотр на паузе'
     if (waitingStatus.textContent !== waitLabel) waitingStatus.textContent = waitLabel
 
     if (transfer) {
-      transfer.hidden = !presence?.guest.online && view.controller !== 'guest'
+      transfer.hidden = !online.length && view.controller === 'host'
       transfer.disabled = !connected
-      const label = view.controller === 'guest' ? 'Вернуть управление' : 'Передать управление'
+      const label = view.controller === 'host' ? 'Передать управление' : 'Вернуть управление'
       if (transfer.title !== label) {
         transfer.title = label
         transfer.setAttribute('aria-label', label)
@@ -267,7 +283,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     presenceAt = performance.now()
     renderPresence(members, role)
     chat.setParticipants(members)
-    chat.setPeerTyping(members[peerRole].typingFor ?? 0, members.guestEpoch)
   }, media.setSuggestion, media.setQueue, chat.receive)
   const screen = element('room-screen')
   arrangeRoomControls(screen)
@@ -277,18 +292,56 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const dismissRoomMenu = bindRoomMenu(roomMenu, (nickname) => player.connection.setNickname(nickname))
   watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
     && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !screen.querySelector(
-      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled, #close-room-dialog[open]',
+      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, #replace-guest:disabled, dialog[open]',
     ))
   playerAction.addEventListener('click', () => actionForMessage?.())
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
   wait.addEventListener('click', () => player.waitForPeer())
-  transfer?.addEventListener('click', () => {
-    if (presence && player.transferControl(otherRole(view.controller), presence.guestEpoch)) dismissRoomMenu()
-  })
   if (host) {
+    bindTransfer(roomId, () => presence, () => view.controller, (target, epoch) => player.transferControl(target, epoch), dismissRoomMenu)
     bindInvite(roomId, dismissRoomMenu)
     bindCloseRoom(roomId, dismissRoomMenu)
   }
+}
+
+function bindTransfer(
+  roomId: string, presence: () => Presence | undefined, controller: () => Role,
+  transfer: (target: Role, epoch: number) => boolean, dismissRoomMenu: () => void,
+) {
+  const dialog = element<HTMLDialogElement>('transfer-room-dialog')
+  const options = element('transfer-room-options')
+  const menuToggle = element('room-menu-toggle')
+  element('cancel-transfer-room').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('close', () => menuToggle.focus({ preventScroll: true }))
+
+  function choose(target: Role, epoch: number) {
+    const current = presence()
+    if (current?.guestEpoch !== epoch || (target !== 'host' && !current.members.some((member) => member.role === target && member.online))) return
+    if (transfer(target, epoch)) dismissRoomMenu()
+    if (dialog.open) dialog.close()
+  }
+
+  element('transfer-control').addEventListener('click', () => {
+    const current = presence()
+    if (!current) return
+    const { guestEpoch } = current
+    if (controller() !== 'host') return choose('host', guestEpoch)
+    const guests = current.members.filter((member) => member.role !== 'host' && member.online)
+    if (guests.length < 2) {
+      if (guests[0]) choose(guests[0].role, guestEpoch)
+      return
+    }
+    options.replaceChildren(...guests.map(({ role, nickname }) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'button secondary'
+      button.textContent = roomMemberName(roomId, role, guestEpoch, nickname)
+      button.addEventListener('click', () => choose(role, guestEpoch))
+      return button
+    }))
+    dismissRoomMenu()
+    dialog.showModal()
+  })
 }
 
 function bindRoomMenu(menu: HTMLElement, setNickname: (nickname: string) => void) {
@@ -564,7 +617,10 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
   }
   invite.addEventListener('click', () => void showInvite('invite'))
   replace.addEventListener('click', () => {
-    if (window.confirm('Сменить гостя? Текущий гость потеряет доступ, а чат очистится.')) void showInvite('replace-guest')
+    const description = replace.hasAttribute('data-group')
+      ? 'Сменить гостей? Все гости потеряют доступ, а чат очистится.'
+      : 'Сменить гостя? Текущий гость потеряет доступ, а чат очистится.'
+    if (window.confirm(description)) void showInvite('replace-guest')
   })
   element('dismiss-invite').addEventListener('click', () => { dialog.hidden = true })
   element('copy-invite').addEventListener('click', async () => {

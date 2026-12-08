@@ -11,10 +11,11 @@ export const CHAT_REACTIONS = /** @type {const} */ ([
   { id: 'poop', emoji: '💩', label: 'Какашка' },
 ])
 
-/** @typedef {{sequence: number, role: 'host' | 'guest', text: string}} ChatQuote */
+/** @typedef {import('./playback.js').RoomRole} RoomRole */
+/** @typedef {{sequence: number, role: RoomRole, text: string}} ChatQuote */
 /** @typedef {(typeof CHAT_REACTIONS)[number]['id']} ChatReaction */
-/** @typedef {Partial<Record<'host' | 'guest', ChatReaction>>} ChatReactions */
-/** @typedef {{id: string, sequence: number, role: 'host' | 'guest', text: string, sentAt?: number, reply?: ChatQuote, reactions?: ChatReactions}} ChatEntry */
+/** @typedef {Partial<Record<RoomRole, ChatReaction>>} ChatReactions */
+/** @typedef {{id: string, sequence: number, role: RoomRole, text: string, sentAt?: number, reply?: ChatQuote, reactions?: ChatReactions}} ChatEntry */
 /** @typedef {{epoch: number, messages: ChatEntry[], reactionRevision?: number}} ChatSnapshot */
 /** @typedef {{epoch: number, sequence: number, reactionRevision: number}} ChatCursor */
 

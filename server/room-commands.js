@@ -1,4 +1,4 @@
-import { MAX_DURATION, otherRole } from '../shared/playback.js'
+import { MAX_DURATION } from '../shared/playback.js'
 import { canStartPlayback, controlsPlayback } from './room-state.js'
 
 export const ROOM_MESSAGE_LIMIT = 8192
@@ -50,6 +50,6 @@ export function checkControlCommand(room, role, message, previous, now) {
   const state = { id, count: count + 1, windowStart: inWindow ? previous.windowStart : now }
   const allowed = action !== 'play' || canStartPlayback(room)
   const prepare = action === 'play' && (room.media.provider === 'youtube' || Boolean(room.file))
-    && Boolean(room.peers[otherRole(role)]?.ready)
+    && Object.entries(room.peers).some(([member, peer]) => member !== role && peer?.ready)
   return { state, allowed, prepare }
 }
