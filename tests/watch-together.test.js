@@ -2861,6 +2861,66 @@ test('Темы комнаты применяются сразу и сохран�
   assert.equal(await theme(home), 'graphite')
 })
 
+test('Обои чата видны только выбравшему их участнику и сохраняются после перезагрузки', { timeout: 45_000 }, async (t) => {
+  const app = await startServer({ port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  const [host, guest] = await Promise.all([browser.newPage(), browser.newPage({ ...devices['Pixel 7'] })])
+  closeTestRoom(t, host, guest, app.origin)
+  t.after(() => Promise.all([browser.close(), app.close()]))
+  await openRoom(host, guest, app.origin, false)
+
+  const wallpaper = (page) => page.locator('.chat-history').getAttribute('data-wallpaper')
+  async function openWallpapers(page) {
+    await page.getByRole('button', { name: 'Действия комнаты', exact: true }).click()
+    await page.getByRole('button', { name: 'Сменить тему', exact: true }).click()
+    await page.getByRole('button', { name: 'Обои чата', exact: true }).click()
+    const picker = page.getByRole('region', { name: 'Обои чата', exact: true })
+    await picker.waitFor()
+    return picker
+  }
+
+  const hostPicker = await openWallpapers(host)
+  assert.ok(await hostPicker.getByRole('radio', { name: 'Без обоев' }).isChecked())
+  await hostPicker.getByText('Орбита', { exact: true }).click()
+  assert.equal(await wallpaper(host), 'orbit')
+  assert.equal(await wallpaper(guest), null)
+  const tiles = await hostPicker.locator('.chat-wallpaper-sample').evaluateAll(async (samples) => Promise.all(samples.map(async (sample) => {
+    const { backgroundImage, backgroundSize } = getComputedStyle(sample)
+    const url = backgroundImage.match(/url\("([^"]+)"\)/)?.[1]
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    return [image.naturalWidth, image.naturalHeight, backgroundSize]
+  })))
+  assert.deepEqual(tiles, Array.from({ length: 4 }, () => [736, 736, '203px 203px, cover']))
+
+  await hostPicker.getByRole('button', { name: 'К настройкам оформления' }).click()
+  assert.ok(await host.getByRole('radiogroup', { name: 'Тема оформления' }).isVisible())
+  const wallpaperToggle = host.getByRole('button', { name: 'Обои чата', exact: true })
+  assert.ok(await wallpaperToggle.evaluate((button) => button === document.activeElement))
+  await wallpaperToggle.click()
+  assert.ok(await hostPicker.getByRole('radio', { name: 'Орбита' }).isChecked())
+  await host.keyboard.press('Escape')
+  assert.ok(await hostPicker.isHidden())
+  assert.ok(await host.locator('#room-menu-toggle').evaluate((button) => button === document.activeElement))
+
+  const guestPicker = await openWallpapers(guest)
+  await guestPicker.getByText('Ночной лес', { exact: true }).click()
+  assert.equal(await wallpaper(guest), 'forest')
+  assert.equal(await wallpaper(host), 'orbit')
+
+  await host.reload()
+  await host.locator('#room-menu-toggle').waitFor()
+  assert.equal(await wallpaper(host), 'orbit')
+  await openWallpapers(host)
+  await hostPicker.getByText('Без обоев', { exact: true }).click()
+  assert.equal(await wallpaper(host), null)
+  assert.equal(await wallpaper(guest), 'forest')
+  await host.reload()
+  await host.locator('#room-menu-toggle').waitFor()
+  assert.equal(await wallpaper(host), null)
+})
+
 if (process.env.NRAVE_MOBILE_TESTS === '1') {
   test('Двойной тап ставит любимую реакцию в мобильных браузерах', { timeout: 75_000 }, async (t) => {
     const app = await startServer({ port: 0 })
@@ -3048,7 +3108,16 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     assert.ok(pickerBox && pickerBox.x >= 0 && pickerBox.x + pickerBox.width <= host.viewportSize().width)
     await themePicker.getByText('Ночной эфир', { exact: true }).tap()
     assert.equal(await host.locator('html').getAttribute('data-theme'), 'night')
-    await hostToggle.tap()
+    await host.getByRole('button', { name: 'Обои чата', exact: true }).tap()
+    const wallpaperPicker = host.getByRole('region', { name: 'Обои чата', exact: true })
+    const [wallpaperBox, playerBox] = await Promise.all([wallpaperPicker.boundingBox(), host.locator('#player-stage').boundingBox()])
+    assert.ok(wallpaperBox && playerBox && wallpaperBox.y >= playerBox.y + playerBox.height
+      && wallpaperBox.x >= 0 && wallpaperBox.x + wallpaperBox.width <= host.viewportSize().width)
+    await wallpaperPicker.getByText('Аркада', { exact: true }).tap()
+    assert.equal(await host.locator('.chat-history').getAttribute('data-wallpaper'), 'arcade')
+    assert.equal(await guest.locator('.chat-history').getAttribute('data-wallpaper'), null)
+    await wallpaperPicker.getByRole('button', { name: 'Закрыть обои чата' }).tap()
+    assert.equal(await hostToggle.getAttribute('aria-expanded'), 'false')
     assert.ok(await themePicker.isHidden())
     const guestToggle = await openRoomMenuInPlace(guest)
     assert.ok(await guest.getByRole('link', { name: 'Выйти из комнаты' }).isVisible())

@@ -1,0 +1,170 @@
+[data-wallpaper='orbit'] {
+  --wallpaper-color: #151321;
+  --wallpaper-glow: #27213b;
+  --wallpaper-image: url('./assets/chat-wallpaper-orbit.webp');
+}
+
+[data-wallpaper='cinema'] {
+  --wallpaper-color: #1d1717;
+  --wallpaper-glow: #2c221c;
+  --wallpaper-image: url('./assets/chat-wallpaper-cinema.webp');
+}
+
+[data-wallpaper='forest'] {
+  --wallpaper-color: #121c1a;
+  --wallpaper-glow: #1b3129;
+  --wallpaper-image: url('./assets/chat-wallpaper-forest.webp');
+}
+
+[data-wallpaper='arcade'] {
+  --wallpaper-color: #131b24;
+  --wallpaper-glow: #1f2f40;
+  --wallpaper-image: url('./assets/chat-wallpaper-arcade.webp');
+}
+
+:where(.chat-history[data-wallpaper], .chat-wallpaper-sample) {
+  background-color: var(--wallpaper-color);
+  background-image: var(--wallpaper-image), radial-gradient(ellipse at 56% 17%, var(--wallpaper-glow), var(--wallpaper-color) 92%);
+  background-position: center top;
+  background-size: 368px 368px, cover;
+  background-repeat: repeat, no-repeat;
+}
+
+.theme-wallpaper-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: .875rem;
+}
+
+.theme-wallpaper-action:hover { background: var(--surface-hover); }
+.theme-wallpaper-action span { color: var(--muted); font-size: 1.2rem; }
+.theme-wallpaper-action:focus-visible { outline-offset: -2px; }
+
+.chat-wallpaper-picker {
+  position: absolute;
+  z-index: 4;
+  inset: 8px 8px auto;
+  width: min(calc(100% - 16px), 400px);
+  max-height: calc(100% - 16px);
+  margin-inline: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--overlay);
+  box-shadow: 0 12px 28px #0006;
+}
+
+.chat-wallpaper-header {
+  position: sticky;
+  z-index: 1;
+  inset-block-start: 0;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  background: var(--overlay);
+}
+
+.chat-wallpaper-header h2 { font-size: 1.0625rem; }
+
+.chat-wallpaper-header button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--muted);
+  font-size: 1.45rem;
+  line-height: 1;
+}
+
+.chat-wallpaper-header button:hover { color: var(--text); }
+.chat-wallpaper-header button:focus-visible { outline-offset: -2px; }
+
+.chat-wallpaper-content {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px 12px;
+}
+
+.chat-wallpaper-content > p {
+  color: var(--muted);
+  font-size: .8125rem;
+  line-height: 1.45;
+}
+
+.chat-wallpaper-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.chat-wallpaper-option,
+.chat-wallpaper-reset {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chat-wallpaper-option {
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--chat-surface);
+}
+
+.chat-wallpaper-option:has(input:checked),
+.chat-wallpaper-reset:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-surface);
+}
+
+:is(.chat-wallpaper-option, .chat-wallpaper-reset):has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.chat-wallpaper-sample {
+  display: block;
+  height: 71px;
+  border-radius: 4px;
+  background-position: center 27%;
+  background-size: 203px 203px, cover;
+}
+
+.chat-wallpaper-caption {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 5px;
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.chat-wallpaper-check { visibility: hidden; color: var(--accent-bright); }
+.chat-wallpaper-option:has(input:checked) .chat-wallpaper-check { visibility: visible; }
+
+.chat-wallpaper-reset {
+  grid-column: 1 / -1;
+  min-height: 44px;
+  place-items: center;
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  font-size: .8125rem;
+  font-weight: 650;
+}
