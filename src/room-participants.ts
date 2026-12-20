@@ -69,6 +69,7 @@ export function bindParticipants(roomId: string, role: Role, clearInvite: () => 
     } catch (error) {
       notice.textContent = messageOf(error)
     } finally {
+      selected = null
       panel.hidden = true
       notice.hidden = false
       cancel.disabled = confirm.disabled = false

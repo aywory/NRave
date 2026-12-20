@@ -363,6 +363,8 @@ async function trackMedia(page) {
     for (const name of ['playing', 'pause', 'seeked']) {
       document.addEventListener(name, (event) => {
         if (event.target instanceof HTMLVideoElement) {
+          // A queued playing event can arrive after the host paused to wait for a shared start.
+          if (name === 'playing' && event.target.paused) return
           window.mediaEvents.push({
             name, at: performance.timeOrigin + performance.now(), position: event.target.currentTime,
           })

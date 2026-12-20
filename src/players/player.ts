@@ -16,6 +16,7 @@ export type Reading = {
   needsActivation: boolean
   muted?: boolean
   playPending?: boolean
+  userSeeking?: boolean
   contentStarted?: boolean
   contentReady?: boolean
   pauseFailed?: boolean

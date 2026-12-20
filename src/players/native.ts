@@ -24,6 +24,7 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
   let requestedPlay = false
   let requestedPause = false
   let requestedSeek: number | null = null
+  const isUserSeek = () => requestedSeek === null || Math.abs(video.currentTime - requestedSeek) > 0.1
   let failed = false
   video.addEventListener('loadedmetadata', () => {
     const { videoWidth, videoHeight } = video
@@ -49,7 +50,7 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
     report(native ? 'pause' : 'update', native)
   }, { signal: listeners.signal })
   video.addEventListener('seeked', () => {
-    const native = requestedSeek === null || Math.abs(video.currentTime - requestedSeek) > 0.1
+    const native = isUserSeek()
     requestedSeek = null
     report(native ? 'seek' : 'update', native)
   }, { signal: listeners.signal })
@@ -84,7 +85,7 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
       const mode = video.ended ? 'ended' : video.seeking || (!video.paused && !ready) ? 'buffering'
         : !ready ? 'loading' : video.paused ? 'paused' : 'playing'
       return { ready, seekable, position, duration, mode, error, needsActivation: activation, muted: video.muted,
-        bufferedAhead, rate: video.playbackRate }
+        bufferedAhead, rate: video.playbackRate, userSeeking: video.seeking && isUserSeek() }
     },
     play() {
       if (!video.paused || playing) return

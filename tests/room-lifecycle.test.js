@@ -110,6 +110,17 @@ test('Новая вкладка забирает команды ведущего
 
 test('Освобождение места отменяет старую ссылку и сохраняет авторство', { timeout: 45_000 }, async (t) => {
   const { host, browser, create, invite, request, origin } = await setup(t)
+  const released = Promise.withResolvers()
+  let holdUpdate = false
+  await host.routeWebSocket(/\/socket$/, (client) => {
+    const server = client.connectToServer()
+    server.onMessage((data) => {
+      const message = JSON.parse(data)
+      if (holdUpdate && message.type === 'presence' && message.members.length === 1) {
+        released.resolve(() => client.send(data))
+      } else client.send(data)
+    })
+  })
   await create()
   const guest = await browser.newPage()
   const link = await invite()
@@ -125,8 +136,15 @@ test('Освобождение места отменяет старую ссыл
   await host.locator('#chat-participants').click()
   const dialog = host.locator('#participants')
   await dialog.getByRole('button', { name: 'Освободить место' }).click()
+  holdUpdate = true
   await dialog.getByRole('button', { name: 'Подтвердить' }).click()
-  await dialog.getByText('Место освобождено.', { exact: false }).waitFor()
+  const notice = dialog.getByText('Место освобождено.', { exact: false })
+  await notice.waitFor()
+  const deliver = await released.promise
+  holdUpdate = false
+  deliver()
+  await host.waitForFunction(() => document.querySelectorAll('#participant-list li').length === 1)
+  assert.ok(await notice.isVisible(), 'Запоздалое обновление списка сохраняет подтверждение')
   await host.keyboard.press('Escape')
   await guest.goto(link)
   await guest.locator('#room-error').waitFor()
@@ -135,6 +153,49 @@ test('Освобождение места отменяет старую ссыл
   await next.getByText('Старое сообщение', { exact: true }).waitFor()
   assert.equal(await next.locator('.message-author').first().textContent(), 'Первый автор')
   assert.equal(await next.locator('#member-count').textContent(), '2 / 2')
+})
+
+test('Запуск файла ждёт общего старта, а ответ на паузу не сбрасывает начатую перемотку', { timeout: 45_000 }, async (t) => {
+  const { host, browser, create, invite } = await setup(t)
+  await create()
+  const guest = await browser.newPage()
+  await guest.goto(await invite())
+  await guest.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  await host.locator('#media-file').setInputFiles('public/demo.webm')
+  await host.waitForFunction(() => document.querySelector('#media-title')?.textContent === 'demo.webm'
+    && document.querySelector('#room-video')?.readyState >= 3 && document.querySelector('#peer-status')?.dataset.state === 'ready')
+  const video = host.locator('#room-video')
+  const waiting = await video.evaluate((v) => new Promise((resolve) => {
+    v.addEventListener('play', () => resolve(v.paused), { once: true })
+    v.play().catch(() => resolve(false))
+  }))
+  assert.ok(waiting, 'Плеер не показывает первые кадры дважды')
+  await guest.waitForFunction(() => document.querySelector('#room-video')?.currentTime > 0.5)
+
+  // Model a browser waiting for a byte range while the acknowledgement of pause arrives.
+  await video.evaluate(async (v) => {
+    const paused = new Promise((resolve) => v.addEventListener('pause', resolve, { once: true }))
+    v.pause()
+    await paused
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')
+    Object.defineProperties(v, {
+      seeking: { configurable: true, get: () => true },
+      currentTime: { configurable: true, get: () => 25, set: (value) => { v.overwritten = value } },
+    })
+    v.dispatchEvent(new Event('seeking'))
+    v.finishSeek = () => {
+      delete v.seeking
+      delete v.currentTime
+      time.set.call(v, 25)
+      return v.overwritten
+    }
+  })
+  await guest.waitForFunction(() => document.querySelector('#room-video')?.paused)
+  assert.equal(await video.evaluate((v) => v.finishSeek()), undefined)
+  await guest.waitForFunction(() => {
+    const v = document.querySelector('#room-video')
+    return v?.paused && !v.seeking && Math.abs(v.currentTime - 25) < 0.1
+  })
 })
 
 test('Попытки входа и создание комнат ограничены отдельно для каждой сессии', () => {

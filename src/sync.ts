@@ -58,6 +58,7 @@ export class RoomPlayer {
   private nativeRequest: { revision: number; until: number } | null = null
   private preparation: Preparation | null = null
   private resumeSeekRevision: number | null = null
+  private resumeBufferWaitSince: number | null = null
   private ignorePlayerEventsUntil = 0
   private lastPlayAttempt = -Infinity
   private appliedRevision = -1
@@ -327,6 +328,11 @@ export class RoomPlayer {
         const observedPosition = actualPause && (reading.seekPending || reading.seekUnconfirmed) ? undefined : reading.position
         if (this.control(action, observedPosition, state.revision)) {
           this.nativeRequest = { revision: state.revision, until: now + 1200 }
+          // Keep the first frame in place while the server prepares a shared file start.
+          if (actualPlay && nativeControl && this.media.fileSize
+            && this.members?.members.some((peer) => peer.role !== this.role && peer.ready && !peer.hidden)) {
+            this.player.pause()
+          }
         } else if (actualSeek) {
           this.reconcile(true)
           return
@@ -455,11 +461,13 @@ export class RoomPlayer {
   }
 
   private finishResumeSeek(player: Player, reading: Reading, position: number, now: number) {
+    // Fetching a distant keyframe may itself take longer than the buffer wait.
     if (reading.mode === 'buffering') return false
+    this.resumeBufferWaitSince ??= now
     const drift = position - reading.position
     const canSeekWithinBuffer = (reading.bufferedAhead ?? 0) >= drift + SEEK_BUFFER_MARGIN
     const needsMoreData = !reading.ready || (drift >= CATCH_UP_DRIFT && !canSeekWithinBuffer)
-    if (needsMoreData && now - this.lastSeekAt < RESUME_BUFFER_WAIT_MS) return false
+    if (needsMoreData && now - this.resumeBufferWaitSince < RESUME_BUFFER_WAIT_MS) return false
 
     this.resumeSeekRevision = null
     // A cold seek can finish after the room has advanced. Align once in the loaded range before playing.
@@ -587,6 +595,11 @@ export class RoomPlayer {
     if (this.nativeRequest && (state.revision > this.nativeRequest.revision || performance.now() >= this.nativeRequest.until)) {
       this.nativeRequest = null
     }
+    // The native player reports the user's target on seeked. A late pause must not replace it in the meantime.
+    if (reading?.userSeeking && this.role === this.controller) {
+      this.emitView()
+      return
+    }
     if (player && reading && (reading.ready || reading.seekable) && !reading.error && reading.mode !== 'ad' && !this.nativeRequest) {
       const observedAt = performance.now()
       const duration = reading.duration ?? this.confirmedDuration
@@ -647,7 +660,10 @@ export class RoomPlayer {
           player.pause()
         }
         if (needsSeek && canSeek) {
-          if (resumeBeforePlaying) this.resumeSeekRevision = state.revision
+          if (resumeBeforePlaying) {
+            this.resumeSeekRevision = state.revision
+            this.resumeBufferWaitSince = null
+          }
           this.seekPlayer(player, position, playing && !resumeBeforePlaying, observedAt)
           if (resumeBeforePlaying) {
             this.emitView()
