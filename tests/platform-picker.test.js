@@ -8,6 +8,7 @@ import { chromium, firefox } from 'playwright'
 import { startServer } from '../server/index.js'
 import { parseMediaLink } from '../shared/media-links.js'
 import { VIDEO_PLATFORMS } from '../shared/video-platforms.js'
+import { roomHeaders, watchConnection } from './room-client.js'
 
 const videos = {
   youtube: 'https://www.youtube.com/watch?v=M7lc1UVf-VE',
@@ -32,7 +33,7 @@ test('Выбор на площадке открывает первый роли�
   let desktop, guestBrowser, host
   t.after(async () => {
     const room = host && new URL(host.url()).pathname.match(/^\/r\/([A-Za-z0-9_-]{16})$/)?.[1]
-    if (room) await host.request.post(`${app.origin}/api/rooms/${room}/close`, { headers: { Origin: app.origin } }).catch(() => {})
+    if (room) await host.request.post(`${app.origin}/api/rooms/${room}/close`, { headers: roomHeaders(host, app.origin) }).catch(() => {})
     await Promise.allSettled([desktop?.close(), guestBrowser?.close(), app.close?.()])
     await rm(extension, { recursive: true, force: true })
   })
@@ -54,6 +55,15 @@ test('Выбор на площадке открывает первый роли�
   guestBrowser = await firefox.launch()
   host = desktop.pages()[0] ?? await desktop.newPage()
   const guest = await guestBrowser.newPage({ viewport: { width: 390, height: 844 } })
+  const events = []
+  for (const [index, page] of [host, guest].entries()) {
+    watchConnection(page, (message) => {
+      if (['timeline', 'ready', 'prepared'].includes(message.type)) {
+        events.push([Date.now(), index, message.type, message.mediaVersion, message.start?.waiting ?? message.startId ?? message.ready])
+        if (events.length > 30) events.shift()
+      }
+    })
+  }
   const isExtension = (worker) => worker.url().startsWith('chrome-extension://') && worker.url().endsWith('/worker.js')
   const worker = desktop.serviceWorkers().find(isExtension)
     ?? await desktop.waitForEvent('serviceworker', { predicate: isExtension, timeout: 12_000 })
@@ -64,7 +74,8 @@ test('Выбор на площадке открывает первый роли�
   const roomUrl = host.url()
   const roomId = new URL(roomUrl).pathname.split('/').at(-1)
   const endpoint = `${app.origin}/api/rooms/${roomId}`
-  const invite = await host.request.post(`${endpoint}/invite`, { headers: { Origin: app.origin } })
+  await host.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected')
+  const invite = await host.request.post(`${endpoint}/invite`, { headers: roomHeaders(host, app.origin) })
   assert.ok(invite.ok())
   await guest.goto(`${roomUrl}#invite=${(await invite.json()).token}`)
   await Promise.all([host, guest].map((page) => page.waitForFunction(() => document.getElementById('member-count')?.textContent === '2 / 2')))
@@ -215,7 +226,7 @@ test('Выбор на площадке открывает первый роли�
       </script>`,
     }))
   }
-  const direct = await host.request.post(`${endpoint}/source`, { headers: { Origin: app.origin }, data: { demo: true } })
+  const direct = await host.request.post(`${endpoint}/source`, { headers: roomHeaders(host, app.origin), data: { demo: true } })
   assert.ok(direct.ok(), await direct.text())
   await waitForProvider('demo')
   const player = host.locator('#room-video')
@@ -260,7 +271,7 @@ test('Выбор на площадке открывает первый роли�
   await chooseOnPlatform('rutube', 'started')
   await waitForProvider('rutube')
   const nextRutubeId = '9f304dd5eed9f5cf5793da2a6549d267'
-  const next = await host.request.post(`${endpoint}/queue`, { headers: { Origin: app.origin },
+  const next = await host.request.post(`${endpoint}/queue`, { headers: roomHeaders(host, app.origin),
     data: { action: 'add', url: `https://rutube.ru/video/${nextRutubeId}/` } })
   assert.ok(next.ok(), await next.text())
   const frames = await Promise.all([host, guest].map(async (page) => (await page.locator('#player-stage iframe').elementHandle()).contentFrame()))
@@ -270,7 +281,7 @@ test('Выбор на площадке открывает первый роли�
   }, id, { timeout: 12_000 }).catch(async (cause) => {
     const state = await frame.evaluate(() => ({ ...document.body.dataset })).catch(() => null)
     const notice = await frame.page().locator('#player-message-text').textContent()
-    throw new Error(`Плеер RUTUBE ${frame.page() === host ? 'ведущего' : 'гостя'} ${JSON.stringify({ state, notice })}`, { cause })
+    throw new Error(`Плеер RUTUBE ${frame.page() === host ? 'ведущего' : 'гостя'} ${JSON.stringify({ state, notice, events })}`, { cause })
   })
   await Promise.all(frames.map((frame) => waitForSharedPlayback(frame, rutubeId)))
   t.diagnostic('После окончания тестового видео RUTUBE автоматически запустился у ведущего и гостя.')

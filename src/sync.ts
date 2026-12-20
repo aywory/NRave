@@ -13,6 +13,7 @@ export type PlayerView = {
   ended: boolean
   controller: Role
   waitingFor: Role | null
+  waitingToStart: Role[] | null
   canContinue: boolean
   ready: boolean
   buffering: boolean
@@ -69,6 +70,7 @@ export class RoomPlayer {
   private rutubeStartup: { revision: number; position: number; startedAt: number } | null = null
   private rutubeWarmup: { openedAt: number; attemptedAt: number; primed: boolean } | null = null
   private rutubeWarmupRetryVersion = -1
+  private skippedWarmupVersion = -1
   private rutubeCorrection: RutubeCorrection | null = null
   private lastRutubeCorrectionAt = -Infinity
   private rutubeLoadingSince: number | null = null
@@ -134,6 +136,18 @@ export class RoomPlayer {
   waitForPeer() {
     if (this.connection.state !== 'connected' || !this.timeline) return
     this.connection.send({ type: 'wait-for-peer', mediaVersion: this.mediaVersion })
+  }
+
+  skipWait() {
+    if (this.role !== this.controller || this.connection.state !== 'connected' || !this.timeline) return
+    const { start, waitingFor, pending, active } = this.timeline
+    if (!start && !waitingFor && this.timeline.rutubeFirstPlay) {
+      this.skippedWarmupVersion = this.mediaVersion
+      this.emitView()
+      return
+    }
+    this.connection.send({ type: 'skip-wait', startId: start?.id, waitingFor, observedRevision: (pending.at(-1) ?? active).revision,
+      mediaVersion: this.mediaVersion, controlVersion: this.controlVersion })
   }
 
   allowYouTube() {
@@ -701,7 +715,7 @@ export class RoomPlayer {
     const peers = this.members?.mediaVersion === this.mediaVersion
       ? this.members.members.filter((peer) => peer.role !== this.role && peer.online && !peer.hidden) : []
     const initialRutube = Boolean(this.timeline?.rutubeFirstPlay && !this.timeline.start)
-    const waitingForRutube = initialRutube && this.role === this.controller
+    const waitingForRutube = initialRutube && this.role === this.controller && this.skippedWarmupVersion !== this.mediaVersion
       && peers.length > 0 && peers.every((peer) => !peer.rutubePrimed)
     const warmingRutube = initialRutube && this.role !== this.controller && !this.rutubeWarmup?.primed
     const preparing = Boolean(this.timeline?.start) || waitingForRutube || warmingRutube
@@ -759,6 +773,7 @@ export class RoomPlayer {
       ended: reading?.mode === 'ended',
       controller: this.controller,
       waitingFor: this.timeline?.waitingFor ?? null,
+      waitingToStart: this.timeline?.start?.waiting ?? null,
       canContinue: this.canContinue(),
       ready,
       buffering,

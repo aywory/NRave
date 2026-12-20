@@ -7,6 +7,7 @@ import { bindChatWallpaper, chatWallpaperPickerMarkup } from '../chat-wallpapers
 import { bindChat } from '../chat.js'
 import { mediaToolbarMarkup } from '../media-toolbar.js'
 import { roomMemberName } from '../room-members.js'
+import { bindParticipants, participantsMarkup } from '../room-participants.js'
 import { bindRoomMedia } from '../room-media.js'
 import { saveQueue } from '../room-preferences.js'
 import { bindRoomSettings, roomSettingsMarkup } from '../room-settings.js'
@@ -55,6 +56,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
                   ${host ? `<button id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать приглашение"><span class="copy-icon" aria-hidden="true"></span></button>
                   <button id="transfer-control" type="button" aria-label="Передать управление" title="Передать управление" hidden><span class="room-menu-icon" aria-hidden="true">⏯︎</span><span class="room-menu-label">Передать управление</span></button>
                   <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату" aria-haspopup="dialog" aria-controls="close-room-dialog"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
+                  <button id="show-participants" type="button" aria-label="Участники" title="Участники" aria-haspopup="dialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a7 6 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5v1"/></svg></button>
                   <button id="room-settings-toggle" type="button" aria-label="Настройки" title="Настройки" aria-expanded="false" aria-controls="room-settings"><span class="room-settings-gear" aria-hidden="true">⚙︎</span></button>
                 </div>
               </div>
@@ -87,6 +89,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
             <div class="chat-name">
               <span id="peer-status" class="status-dot chat-presence" data-state="waiting" role="status" title="Подключаемся"><span id="peer-status-label" class="sr-only">Подключаемся</span></span>
               <h2 id="chat-title">Чат</h2>
+              <button id="chat-participants" type="button" aria-label="Показать участников" aria-haspopup="dialog"></button>
             </div>
             <div class="chat-watch">
               <button class="wait-button" id="wait-for-peer" type="button" hidden>Подождать</button>
@@ -121,6 +124,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
           ${chatWallpaperPickerMarkup()}
         </section>
     </main>
+    ${participantsMarkup}
     ${host ? `<dialog id="close-room-dialog" class="close-room-dialog" aria-labelledby="close-room-title" aria-describedby="close-room-description">
       <div class="close-room-heading">
         <span class="close-room-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M4 21h16M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16m-5-9h.01"/></svg></span>
@@ -149,6 +153,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const connection = element('connection')
   const connectionText = element('connection-text')
   const mediaTitle = element('media-title')
+  const renderParticipants = bindParticipants(roomId, role, () => forgetInvite(roomId))
   const playerMessage = element('player-message')
   const playerMessageText = element('player-message-text')
   const playerAction = element<HTMLButtonElement>('player-action')
@@ -203,6 +208,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   }
 
   function renderView(next: PlayerView) {
+    if (host && next.connection === 'closed' && view?.connection !== 'closed') forgetInvite(roomId)
     view = next
     const label = connectionLabels[view.connection]
     if (connectionText.textContent !== label) connectionText.textContent = label
@@ -213,10 +219,23 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     stage.inert = view.waitingForRutube
     rememberPosition?.(view)
     renderViewingActions()
+    renderParticipants(view, presence)
+    element<HTMLButtonElement>('show-participants').disabled = view.connection !== 'connected'
+    element<HTMLButtonElement>('chat-participants').disabled = view.connection !== 'connected'
 
     if (mediaTitle.textContent !== view.media.title) mediaTitle.textContent = view.media.title
-    const terminal = view.connection === 'closed' || view.connection === 'removed'
-    media.setMedia(view.media, terminal)
+    const inactive = view.connection !== 'connected' && view.connection !== 'resuming'
+    media.setMedia(view.media, inactive)
+    element('media-toolbar').inert = inactive
+    if (host) {
+      element<HTMLButtonElement>('close-room').disabled = inactive
+      element('invite-room').inert = inactive
+      if (inactive) {
+        element<HTMLDialogElement>('close-room-dialog').close()
+        element<HTMLDialogElement>('transfer-room-dialog').close()
+        element('invite-dialog').hidden = true
+      }
+    }
     element('youtube-consent').hidden = !view.consentNeeded
 
     let notice = ''
@@ -250,12 +269,24 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
       notice = 'Идёт реклама. После неё плеер вернётся к общей позиции.'
     } else if (view.waitingForRutube) {
       notice = 'Готовим RUTUBE у собеседника…'
+      buttonLabel = 'Не ждать'
+      actionForMessage = () => player.skipWait()
     } else if (view.preparing) {
       notice = 'Готовим синхронный запуск…'
     } else if (view.startError) {
       notice = view.startError
     } else if (!view.consentNeeded && (view.buffering || (view.connection === 'connected' && !view.ready))) {
       notice = 'Загружаем видео…'
+    }
+    if (view.connection === 'connected' && view.controller === role && !buttonLabel) {
+      if (view.waitingToStart?.some((member) => member !== role)) {
+        buttonLabel = 'Начать без ожидающих'
+        actionForMessage = () => player.skipWait()
+      } else if (view.waitingFor && !view.canContinue) {
+        notice ||= 'Ждём готовности участника'
+        buttonLabel = 'Отменить ожидание'
+        actionForMessage = () => player.skipWait()
+      }
     }
     if (playerMessageText.textContent !== notice) playerMessageText.textContent = notice
     playerMessage.hidden = !notice
@@ -276,11 +307,18 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const roomMenu = element('room-menu')
   const dismissRoomMenu = bindRoomSettings(roomMenu, () => roomMemberName(roomId, role, presence?.guestEpoch ?? 0),
     (profile) => player.connection.setProfile(profile))
-  watchAppUpdates(() => !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
+  watchAppUpdates(() => view.connection === 'connected' && !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
     && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !screen.querySelector(
       '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #room-settings:not([hidden]), #chat-wallpaper-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, dialog[open]',
     ))
   playerAction.addEventListener('click', () => actionForMessage?.())
+  for (const id of ['show-participants', 'chat-participants']) {
+    element(id).addEventListener('click', () => {
+      dismissRoomMenu()
+      element<HTMLDialogElement>('participants').showModal()
+      renderParticipants(view, presence)
+    })
+  }
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
   wait.addEventListener('click', () => player.waitForPeer())
   if (host) {
@@ -455,6 +493,15 @@ async function copyInviteWhenReady(link: Promise<string>) {
   await clipboard.writeText(await link)
 }
 
+const invitationCache = new Map<string, string>()
+
+function forgetInvite(roomId: string) {
+  invitationCache.delete(roomId)
+  element<HTMLInputElement>('invite-url').value = ''
+  element('invite-dialog').hidden = true
+  try { localStorage.removeItem('nrave-invite:' + roomId) } catch { /* No browser storage. */ }
+}
+
 function bindInvite(roomId: string, dismissRoomMenu: () => void) {
   const invite = element<HTMLButtonElement>('invite-room')
   const dialog = element('invite-dialog')
@@ -468,8 +515,18 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
     error.hidden = true
     status.hidden = true
     window.clearTimeout(statusTimer)
-    const link = post<{ token: string }>(`/api/rooms/${roomId}/invite`)
-      .then(({ token }) => `${location.origin}/r/${roomId}#invite=${token}`)
+    const key = 'nrave-invite:' + roomId
+    let previous = invitationCache.get(roomId)
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) ?? 'null')
+      if (saved?.expiresAt > Date.now()) previous = saved.token
+    } catch { /* Reuse the in-memory copy when possible. */ }
+    const link = post<{ token: string; expiresAt: number }>(`/api/rooms/${roomId}/invite`, { previous })
+      .then(({ token, expiresAt }) => {
+        invitationCache.set(roomId, token)
+        try { localStorage.setItem(key, JSON.stringify({ token, expiresAt })) } catch { /* Use memory only. */ }
+        return `${location.origin}/r/${roomId}#invite=${token}`
+      })
     const copying = copyInviteWhenReady(link).then(() => true, () => false)
     try {
       url.value = await link
@@ -532,6 +589,7 @@ function bindCloseRoom(roomId: string, dismissRoomMenu: () => void) {
     try {
       const { queue } = await post<{ queue?: SavedQueuedVideo[] }>(`/api/rooms/${roomId}/close`)
       if (Array.isArray(queue)) saveQueue(roomId, queue)
+      forgetInvite(roomId)
       location.assign('/')
     } catch (failure) {
       error.textContent = messageOf(failure)

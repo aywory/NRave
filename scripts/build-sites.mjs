@@ -21,6 +21,7 @@ const config = {
   name: 'nrave',
   main: 'index.js',
   compatibility_date: '2026-09-01',
+  triggers: { crons: ['17 * * * *'] },
   assets: { directory: '../client', binding: 'ASSETS', run_worker_first: true },
   d1_databases: [{ binding: 'DB', database_name: 'nrave-rooms', database_id: '00000000-0000-4000-8000-000000000000' }],
   r2_buckets: [{ binding: 'BUCKET', bucket_name: 'nrave-room-videos' }],

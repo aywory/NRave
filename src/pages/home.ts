@@ -1,5 +1,5 @@
 import { uploadedVideoTitle } from '../../shared/uploads.js'
-import { messageOf, post } from '../api.js'
+import { messageOf, post, setRoomConnection } from '../api.js'
 import { watchAppUpdates } from '../app-updates.js'
 import { bindHomePreview, homePreviewMarkup } from '../home-preview.js'
 import { parseRoomLink } from '../room-link.js'
@@ -15,6 +15,13 @@ export function showHome(app: HTMLElement) {
         <button class="button primary create-button" id="create-room" type="button">Новая комната
           <svg class="home-door" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 21h16M6 21V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v16M7 4l8-2v19l-8 1V4m5 8v.02"/></svg>
         </button>
+        <section class="saved-queue" id="saved-queue" hidden>
+          <label><input type="checkbox" id="restore-queue" autocomplete="off" /> <span id="restore-label"></span></label>
+          <details><summary>Проверить ссылки</summary>
+            <p>Если перенести очередь, все участники увидят ссылки, включая параметры доступа.</p>
+            <ol id="saved-queue-items"></ol>
+          </details>
+        </section>
         <form class="home-join" id="join-form" aria-labelledby="join-label" novalidate>
           <label class="sr-only" id="join-label" for="join-link">Войти по ссылке в комнату</label>
           <div class="home-join-row">
@@ -55,8 +62,23 @@ export function showHome(app: HTMLElement) {
   const error = element('create-error')
   const uploadProgress = element<HTMLProgressElement>('resume-upload-progress')
   const uploadPanel = element('resume-upload')
+  const restore = element<HTMLInputElement>('restore-queue')
+  let savedQueue = readSavedQueue()
+  function showSavedQueue() {
+    restore.checked = false
+    element('saved-queue').hidden = !savedQueue.length
+    element('restore-label').textContent = `Перенести прошлую очередь (${savedQueue.length})`
+    element('saved-queue-items').replaceChildren(...savedQueue.map(({ title, url }) => {
+      const row = document.createElement('li')
+      const address = document.createElement('span')
+      address.textContent = url
+      row.append(title, address)
+      return row
+    }))
+  }
+  showSavedQueue()
   let upload: AbortController | undefined
-  watchAppUpdates(() => !create.disabled && !joinLink.value.trim() && previewIdle())
+  watchAppUpdates(() => !create.disabled && !restore.checked && !joinLink.value.trim() && previewIdle())
   if (saved) {
     element('resume-title').textContent = saved.title
     element('resume-time').textContent = formatTime(saved.position)
@@ -66,12 +88,14 @@ export function showHome(app: HTMLElement) {
 
   function setOpeningRoom(opening: boolean) {
     create.disabled = opening
+    restore.disabled = opening
     resume.disabled = opening
     join.disabled = opening
   }
 
   async function createRoom(bookmark?: WatchBookmark, file?: File) {
     if (create.disabled) return
+    const queue = restore.checked ? savedQueue : []
     setOpeningRoom(true)
     error.hidden = true
     let roomId: string | undefined
@@ -79,8 +103,8 @@ export function showHome(app: HTMLElement) {
       await post('/api/session')
       const selection = bookmark?.kind === 'link'
         ? { resume: { url: bookmark.url, position: bookmark.position } } : {}
-      const queue = readSavedQueue()
-      const room = await post<{ id: string }>('/api/rooms', { ...selection, queue })
+      const room = await post<{ id: string; connectionId: string }>('/api/rooms', queue.length ? { ...selection, queue } : selection)
+      setRoomConnection(room.connectionId)
       roomId = room.id
       if (file) {
         upload = new AbortController()
@@ -141,6 +165,11 @@ export function showHome(app: HTMLElement) {
     void createRoom(saved, file)
   })
   element('cancel-resume-upload').addEventListener('click', () => upload?.abort())
-  window.addEventListener('pageshow', (event) => { if (event.persisted) setOpeningRoom(false) })
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return
+    setOpeningRoom(false)
+    savedQueue = readSavedQueue()
+    showSavedQueue()
+  })
   window.addEventListener('pagehide', () => upload?.abort())
 }

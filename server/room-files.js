@@ -1,7 +1,7 @@
 import { MAX_DURATION } from '../shared/playback.js'
 import { MAX_UPLOAD_BYTES, UPLOAD_LIMIT_MIB, UPLOAD_PART_BYTES, uploadedVideoTitle, videoFileType } from '../shared/uploads.js'
 import { byteRange } from './byte-range.js'
-import { changeSource, roleOf } from './room-state.js'
+import { INACTIVE_TAB, activeConnection, changeSource, roleOf } from './room-state.js'
 
 const UPLOAD_ID = /^[a-f0-9]{32}$/
 const FILE_PREFIX = 'room-video/'
@@ -58,13 +58,20 @@ export async function sweepExpiredFiles(bucket, now, removedRooms) {
   if (!bucket) return
   // Complete files can be found even when the room record or the original cleanup request is gone.
   await discard(bucket, async (store) => {
-    const page = await store.list({ prefix: FILE_PREFIX, limit: 100 })
-    const keys = page.objects.map(({ key }) => key).filter((key) => Number(key.split('/')[1]) <= now)
-    if (keys.length) await store.delete(keys)
+    let cursor
+    do {
+      const page = await store.list({ prefix: FILE_PREFIX, limit: 100, cursor })
+      const keys = page.objects.map(({ key }) => key).filter((key) =>
+        /^room-video\/\d+\//.test(key) && Number(key.split('/')[1]) <= now)
+      if (keys.length) await store.delete(keys)
+      cursor = page.truncated ? page.cursor : undefined
+    } while (cursor)
   })
   // R2 also automatically aborts abandoned multipart uploads.
-  const pending = removedRooms.filter((room) => room.upload).slice(0, 20)
-  await Promise.all(pending.map((room) => discardRoomFiles(bucket, { ...room, file: null })))
+  const pending = removedRooms.filter((room) => room.upload)
+  for (let index = 0; index < pending.length; index += 10) {
+    await Promise.all(pending.slice(index, index + 10).map(({ upload }) => discardRoomFiles(bucket, { upload })))
+  }
 }
 
 async function readBytes(request, limit) {
@@ -174,6 +181,7 @@ async function beginUpload(request, bucket, initial, apply, createUpload) {
     }, upload.size)
     accepted = result?.stored
     if (!result) return json(404, FILE_MISSING)
+    if (result.inactive) return json(409, INACTIVE_TAB)
     if (result.full) return json(507, STORAGE_BUSY)
     if (result.conflict) return json(409, UPLOAD_MISSING)
     await discardRoomFiles(bucket, result.previous)
@@ -183,7 +191,7 @@ async function beginUpload(request, bucket, initial, apply, createUpload) {
   }
 }
 
-async function storePart(request, bucket, upload, partNumber) {
+async function storePart(request, bucket, upload, partNumber, apply) {
   const length = Math.min(UPLOAD_PART_BYTES, upload.size - (partNumber - 1) * UPLOAD_PART_BYTES)
   if (length <= 0) return json(400, { error: 'Некорректная часть видео.' })
   const bytes = await readBytes(request, length)
@@ -191,6 +199,9 @@ async function storePart(request, bucket, upload, partNumber) {
   if (partNumber === 1 && !hasContainerHeader(bytes, upload.type)) {
     return json(415, { error: 'Содержимое файла не соответствует формату MP4 или WebM.' })
   }
+  const current = await apply((room) => ({ active: room.upload?.storageId === upload.storageId }))
+  if (current?.inactive) return json(409, INACTIVE_TAB)
+  if (!current?.active) return json(409, UPLOAD_MISSING)
   const part = await bucket.resumeMultipartUpload(upload.key, upload.storageId).uploadPart(partNumber, bytes)
   return json(200, { partNumber, etag: part.etag })
 }
@@ -267,7 +278,7 @@ export function createRoomFileHandler({ idleTimeout = 0 } = {}) {
 }
 
 async function handleRoomFiles(request, route, {
-  bucket, room, session, apply,
+  bucket, room, session, apply: store,
   createUpload = (key, _size, type) => bucket.createMultipartUpload(key, { httpMetadata: { contentType: type } }),
 }, activeUploads, idleTimeout) {
   const [, , uploadId, part, fileId] = route
@@ -279,6 +290,11 @@ async function handleRoomFiles(request, route, {
     return readVideo(request, bucket, room.file)
   }
   if (role !== 'host') return json(403, { error: 'Видео с компьютера загружает ведущий.' })
+  const active = (current) => activeConnection(current, role, request.headers.get('X-Nrave-Connection'))
+  if (!active(room)) return json(409, INACTIVE_TAB)
+  // Receiving or assembling a file can outlive the tab that started it.
+  const apply = (transform, reserve) => store((current, now) =>
+    active(current) ? transform(current, now) : { inactive: true }, reserve)
   if (!bucket) return json(503, { error: 'Хранилище видео временно недоступно.' })
 
   let processing = false
@@ -292,6 +308,7 @@ async function handleRoomFiles(request, route, {
         current.upload = null
         return { changed: true, previous }
       })
+      if (result?.inactive) return json(409, INACTIVE_TAB)
       await discardRoomFiles(bucket, result?.previous)
       return json(200, { ok: true })
     }
@@ -306,7 +323,7 @@ async function handleRoomFiles(request, route, {
     activeUploads.add(room.id)
     processing = true
     const response = !uploadId ? await beginUpload(request, bucket, room, apply, createUpload)
-      : part ? await storePart(request, bucket, room.upload, Number(part))
+      : part ? await storePart(request, bucket, room.upload, Number(part), apply)
         : await completeUpload(request, bucket, room.upload, apply)
     if (idleTimeout && response.ok && room.upload) room.upload.idleUntil = Date.now() + idleTimeout
     return response

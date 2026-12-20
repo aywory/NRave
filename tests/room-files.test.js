@@ -29,8 +29,9 @@ test('Загрузка занимает один слот на комнату и
   }
   const send = (room, part = true) => {
     const path = '/api/rooms/' + room.id + '/uploads/' + room.upload.id + (part ? '/1' : '')
-    const request = new Request('https://nrave.test' + path, { method: part ? 'PUT' : 'POST', body: mp4Header })
-    return handle(request, path.match(ROOM_FILE_ROUTE), { bucket, room, session: 'host' })
+    const request = new Request('https://nrave.test' + path, { method: part ? 'PUT' : 'POST', body: mp4Header,
+      headers: { 'X-Nrave-Connection': room.creationId } })
+    return handle(request, path.match(ROOM_FILE_ROUTE), { bucket, room, session: 'host', apply: (fn) => fn(room) })
   }
 
   const first = send(rooms[0])
@@ -83,7 +84,8 @@ test('Очистка незавершённой загрузки освобож�
   const roomPath = '/api/rooms/' + room.id
 
   const send = (method, path, body) => {
-    const request = new Request('https://nrave.test' + path, { method, body, duplex: 'half' })
+    const request = new Request('https://nrave.test' + path, { method, body, duplex: 'half',
+      headers: { 'X-Nrave-Connection': room.creationId } })
     return handle(request, path.match(ROOM_FILE_ROUTE), {
       bucket, room, session: 'host', createUpload: bucket.createMultipartUpload,
       apply: (transform) => transform(room, now),

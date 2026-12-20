@@ -237,6 +237,7 @@ export function bindChat(
     const currentEpoch = Math.max(epoch ?? 0, members?.guestEpoch ?? 0)
     const connectedMembers = (members?.members ?? []).filter((member) => member.role === 'host' || members?.guestEpoch === currentEpoch)
     const next = new Map(connectedMembers.map(({ role, nickname }) => [role, roomMemberName(roomId, role, currentEpoch, nickname)]))
+    for (const [member, name] of Object.entries(members?.formerNames ?? {})) next.set(member as Role, name)
     const others = connectedMembers.filter((member) => member.role !== role)
     const label = others.length === 1 ? next.get(others[0].role)! : 'Чат'
     if (heading.textContent !== label) heading.textContent = label

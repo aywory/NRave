@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRoomService } from './rooms.js'
+import { openRoomStorage } from './room-storage.js'
 import { createVideoTitleLookup, youtubeMetadataLookup } from './media.js'
 import { byteRange } from './byte-range.js'
 import { createDownloadService } from './downloads.js'
@@ -66,7 +67,7 @@ function sendFile(request, response, path, bytes) {
 export async function startServer({
   host = '127.0.0.1', port = 4173, dev = false, publicOrigin,
   youtubeApiKey = process.env.NRAVE_YOUTUBE_API_KEY, youtubeRequest, downloadRequest,
-  videoTitleRequest,
+  videoTitleRequest, dataDirectory, reportMetrics,
 } = {}) {
   const assetRoot = join(root, dev ? 'public' : 'dist')
   const [webm, mp4, poster, index] = await Promise.all([
@@ -79,7 +80,7 @@ export async function startServer({
   let vite
   const allowedOrigins = new Set()
   const rooms = createRoomService((value) => allowedOrigins.has(value), youtubeMetadataLookup(youtubeApiKey, youtubeRequest),
-    createVideoTitleLookup(videoTitleRequest, { coalesce: true }))
+    createVideoTitleLookup(videoTitleRequest, { coalesce: true }), await openRoomStorage(dataDirectory), reportMetrics)
   const downloads = createDownloadService((value) => allowedOrigins.has(value), downloadRequest)
 
   async function respond(request, response) {
@@ -168,6 +169,8 @@ export async function runServer() {
   const onRender = process.env.RENDER === 'true'
   const app = await startServer({
     dev: process.argv.includes('--dev'),
+    dataDirectory: process.env.NRAVE_DATA_DIR,
+    reportMetrics: process.env.NRAVE_METRICS === '1' ? (stats) => console.log('NRAVE playback', JSON.stringify(stats)) : undefined,
     host: process.env.NRAVE_HOST ?? (onRender ? '0.0.0.0' : undefined),
     port: Number(process.env.NRAVE_PORT ?? (onRender ? process.env.PORT : undefined) ?? 4173),
     publicOrigin: process.env.NRAVE_ORIGIN ?? (onRender ? process.env.RENDER_EXTERNAL_URL : undefined),

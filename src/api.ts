@@ -1,9 +1,19 @@
 class ApiError extends Error {}
 
+let connectionId: string | undefined
+
+export function setRoomConnection(id?: string) {
+  connectionId = id
+}
+
+export function roomHeaders(): Record<string, string> {
+  return connectionId ? { 'X-Nrave-Connection': connectionId } : {}
+}
+
 export async function post<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(path.startsWith('/api/rooms/') && roomHeaders()) },
     body: JSON.stringify(body ?? {}),
     signal,
   })

@@ -1,4 +1,5 @@
 import { MAX_UPLOAD_BYTES, UPLOAD_LIMIT_MIB, UPLOAD_PART_BYTES, videoFileType } from '../shared/uploads.js'
+import { roomHeaders } from './api.js'
 
 type UploadedPart = { partNumber: number; etag: string }
 
@@ -40,10 +41,10 @@ async function retryTransfer<T>(send: () => Promise<T>, signal: AbortSignal) {
   }
 }
 
-async function uploadPost(path: string, body: object, signal: AbortSignal) {
+async function uploadPost(path: string, body: object, signal: AbortSignal, headers: Record<string, string>) {
   const response = await fetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
     signal,
   })
@@ -51,7 +52,7 @@ async function uploadPost(path: string, body: object, signal: AbortSignal) {
   await response.json()
 }
 
-function sendPart(path: string, bytes: Blob, signal: AbortSignal, progress: (loaded: number) => void) {
+function sendPart(path: string, bytes: Blob, signal: AbortSignal, headers: Record<string, string>, progress: (loaded: number) => void) {
   return new Promise<UploadedPart>((resolve, reject) => {
     signal.throwIfAborted()
     const xhr = new XMLHttpRequest()
@@ -60,6 +61,7 @@ function sendPart(path: string, bytes: Blob, signal: AbortSignal, progress: (loa
     xhr.timeout = 180_000
     xhr.responseType = 'json'
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value)
     xhr.upload.addEventListener('progress', (event) => progress(event.loaded))
     xhr.addEventListener('load', () => {
       if (xhr.status >= 200 && xhr.status < 300 && typeof xhr.response?.etag === 'string') resolve(xhr.response as UploadedPart)
@@ -79,21 +81,22 @@ export async function uploadVideo(endpoint: string, file: File, signal: AbortSig
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
   const uploads = endpoint + '/uploads'
   const path = uploads + '/' + id
+  const headers = roomHeaders()
   try {
-    await retryTransfer(() => uploadPost(uploads, { id, name: file.name, size: file.size, position }, signal), signal)
+    await retryTransfer(() => uploadPost(uploads, { id, name: file.name, size: file.size, position }, signal, headers), signal)
     const parts: UploadedPart[] = []
     for (let offset = 0; offset < file.size; offset += UPLOAD_PART_BYTES) {
       const bytes = file.slice(offset, offset + UPLOAD_PART_BYTES)
       const number = parts.length + 1
-      const part = await retryTransfer(() => sendPart(path + '/' + number, bytes, signal, (loaded) => {
+      const part = await retryTransfer(() => sendPart(path + '/' + number, bytes, signal, headers, (loaded) => {
         progress(Math.min(1, (offset + loaded) / file.size))
       }), signal)
       parts.push(part)
       progress((offset + bytes.size) / file.size)
     }
-    await retryTransfer(() => uploadPost(path, { parts }, signal), signal)
+    await retryTransfer(() => uploadPost(path, { parts }, signal, headers), signal)
   } catch (error) {
-    void fetch(path, { method: 'DELETE', keepalive: true }).catch(() => {})
+    void fetch(path, { method: 'DELETE', headers, keepalive: true }).catch(() => {})
     throw error
   }
 }

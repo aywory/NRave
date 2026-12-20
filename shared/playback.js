@@ -8,7 +8,7 @@ export const PLAYBACK_END_WINDOW_SECONDS = 1.25
 /** @typedef {{role: RoomRole, version: number}} PlaybackControl */
 /** @typedef {{provider: 'demo' | 'file' | 'youtube' | 'vk' | 'rutube', url: string, title: string, duration: number | null, id?: string, embedUrl?: string, fileSize?: number}} MediaSource */
 /** @typedef {{revision: number, playing: boolean, position: number, effectiveAt: number, action: 'play' | 'pause' | 'seek', advancing?: boolean}} PlaybackState */
-/** @typedef {{id: number, position: number}} PlaybackStart */
+/** @typedef {{id: number, position: number, waiting: RoomRole[]}} PlaybackStart */
 /** @typedef {{media: MediaSource, mediaVersion: number, active: PlaybackState, pending: PlaybackState[], start: PlaybackStart | null, startError: string | null, control: PlaybackControl, waitingFor: RoomRole | null, rutubeFirstPlay?: boolean}} PlaybackTimeline */
 
 /** @param {import('./playback.js').PlaybackIssue | null | undefined} issue @param {number} elapsed */

@@ -7,7 +7,7 @@ const CONTROL_LIMIT = 12
 const encoder = new TextEncoder()
 const commandTypes = new Set([
   'ping', 'resume', 'pull', 'chat-sync', 'nickname', 'profile', 'chat-typing', 'chat-react', 'chat-send',
-  'transfer-control', 'visibility', 'ready', 'wait-for-peer', 'prepared', 'ended', 'duration', 'control',
+  'transfer-control', 'visibility', 'ready', 'wait-for-peer', 'skip-wait', 'prepared', 'ended', 'duration', 'control',
 ])
 
 export function roomMessageTooLarge(text) {
@@ -34,7 +34,7 @@ export function checkPlaybackMessage(room, role, message) {
   if (message.type === 'prepared') return room.start && room.start.id === message.startId ? 'accepted' : 'ignored'
 
   const ownsPlayback = controlsPlayback(room, role, message.controlVersion)
-  if (message.type === 'control' || message.type === 'ended') return ownsPlayback ? 'accepted' : 'ignored'
+  if (message.type === 'control' || message.type === 'ended' || message.type === 'skip-wait') return ownsPlayback ? 'accepted' : 'ignored'
   if (message.type === 'duration' && (role === 'host' || ownsPlayback) && room.media.duration === null
     && Number.isFinite(message.duration) && message.duration > 0 && message.duration <= MAX_DURATION) return 'accepted'
   return 'ignored'

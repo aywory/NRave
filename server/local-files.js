@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { ROOM_FILES_LIMIT } from '../shared/uploads.js'
+import { videoFilename } from './room-storage.js'
 
 async function remove(path) {
   try { await unlink(path) } catch (error) { if (error.code !== 'ENOENT') throw error }
@@ -22,11 +23,11 @@ async function removeObjectParts(object) {
   object.parts = []
 }
 
-export function createLocalFileBucket(limit = ROOM_FILES_LIMIT) {
-  let directory
+export function createLocalFileBucket(limit = ROOM_FILES_LIMIT, storage) {
+  let directory = storage?.directory
   let closing = false
   const uploads = new Map()
-  const objects = new Map()
+  const objects = storage?.files ?? new Map()
 
   function reservedBytes() {
     let bytes = 0
@@ -72,7 +73,7 @@ export function createLocalFileBucket(limit = ROOM_FILES_LIMIT) {
         upload.writing = (async () => {
           await removeScratch(upload)
           activeUpload()
-          const path = join(upload.directory, randomUUID())
+          const path = join(upload.directory, 'nrave-part-' + randomUUID())
           upload.scratch = path
           await writeFile(path, bytes, { flag: 'wx' })
           activeUpload()
@@ -92,7 +93,7 @@ export function createLocalFileBucket(limit = ROOM_FILES_LIMIT) {
           if (stored?.etag !== etag) throw new Error('Часть локального файла не найдена')
           return stored
         })
-        const path = join(upload.directory, randomUUID())
+        const path = join(upload.directory, storage ? videoFilename(key) : randomUUID())
         const size = selected.reduce((total, part) => total + part.size, 0)
         async function* bytes() {
           for (const part of selected) yield* createReadStream(part.path)
@@ -163,6 +164,10 @@ export function createLocalFileBucket(limit = ROOM_FILES_LIMIT) {
     async close() {
       closing = true
       await Promise.allSettled([...uploads].map(([id, upload]) => resumeMultipartUpload(upload.key, id).abort()))
+      if (storage) {
+        for (const object of objects.values()) for (const reader of object.readers) reader.destroy()
+        return
+      }
       await deleteObjects([...objects.keys()])
       if (directory) await rmdir(await directory).catch((error) => {
         if (error.code !== 'ENOENT') throw error

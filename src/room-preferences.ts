@@ -29,7 +29,7 @@ export function readSavedQueue(): SavedQueuedVideo[] {
   try {
     const roomId = localStorage.getItem(queueRoomStorageKey)
     const key = roomId ? queueStorageKey(roomId) : legacyQueueStorageKey
-    const items = JSON.parse(localStorage.getItem(key) ?? 'null')
+    const items = JSON.parse(localStorage.getItem(key) ?? localStorage.getItem(legacyQueueStorageKey) ?? 'null')
     if (!Array.isArray(items)) return []
     return items.filter((item): item is SavedQueuedVideo => item && typeof item.url === 'string'
       && item.url.startsWith('https://') && item.url.length <= 2048 && typeof item.title === 'string' && item.title.length <= 160
@@ -40,7 +40,14 @@ export function readSavedQueue(): SavedQueuedVideo[] {
 export function setSavedQueueRoom(roomId: string, items: SavedQueuedVideo[]) {
   try {
     const previous = localStorage.getItem(queueRoomStorageKey)
-    localStorage.setItem(queueStorageKey(roomId), JSON.stringify(items))
+    // Keep an unselected list local until the host edits the new room's queue.
+    if (items.length) {
+      localStorage.setItem(queueStorageKey(roomId), JSON.stringify(items))
+      localStorage.removeItem(legacyQueueStorageKey)
+    } else if (previous) {
+      const saved = localStorage.getItem(queueStorageKey(previous))
+      if (saved) localStorage.setItem(legacyQueueStorageKey, saved)
+    }
     localStorage.setItem(queueRoomStorageKey, roomId)
     if (previous && previous !== roomId) localStorage.removeItem(queueStorageKey(previous))
   } catch { /* Watching also works when browser storage is unavailable. */ }
@@ -49,7 +56,9 @@ export function setSavedQueueRoom(roomId: string, items: SavedQueuedVideo[]) {
 export function saveQueue(roomId: string, items: SavedQueuedVideo[], adoptExistingRoom = false) {
   try {
     const owner = localStorage.getItem(queueRoomStorageKey)
-    if (owner === roomId) localStorage.setItem(queueStorageKey(roomId), JSON.stringify(items))
-    else if (!owner && adoptExistingRoom) setSavedQueueRoom(roomId, items)
+    if (owner === roomId && (adoptExistingRoom || items.length)) {
+      localStorage.setItem(queueStorageKey(roomId), JSON.stringify(items))
+      localStorage.removeItem(legacyQueueStorageKey)
+    } else if (!owner && adoptExistingRoom) setSavedQueueRoom(roomId, items)
   } catch { /* Watching also works when browser storage is unavailable. */ }
 }

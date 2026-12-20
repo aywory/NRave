@@ -1,5 +1,6 @@
 import { CHAT_LIMIT, type ChatCursor, type ChatReaction } from '../shared/chat.js'
 import { normalizeRoomProfile, type RoomProfile } from '../shared/room-profile.js'
+import { setRoomConnection } from './api.js'
 import type { Connection, ResumedMessage, Role, RoomUpdate, ServerMessage } from './room-protocol.js'
 
 type ClockSample = { rtt: number; offset: number; receivedAt: number }
@@ -120,6 +121,7 @@ export class RoomConnection {
           this.pendingResume = null
           this.updateClock(message.clientTime, message.serverTime)
           const restoring = this.status !== 'connected'
+          setRoomConnection(message.connectionId)
           this.status = 'connected'
           if (restoring) {
             this.retries = 0
@@ -187,6 +189,7 @@ export class RoomConnection {
   }
 
   private disconnect(code?: number) {
+    setRoomConnection()
     const oldSocket = this.socket
     this.socket = null
     this.chatCursor = null
@@ -239,7 +242,11 @@ export class RoomConnection {
         this.status = 'resuming'
         this.callbacks.onSuspend()
       }
-      if (this.pendingResume !== null) return
+      if (this.pendingResume !== null) {
+        if (!restore) return
+        // A reply queued before the browser suspended can describe an older room state.
+        window.clearTimeout(this.resumeTimer)
+      }
       const socket = this.socket
       const id = ++this.resumeSequence
       const now = performance.now()

@@ -1,10 +1,11 @@
-import { handleRoomRequest } from './worker-rooms.js'
+import { cleanupExpiredRooms, handleRoomRequest } from './worker-rooms.js'
 import { byteRange } from './byte-range.js'
 
 const ROOM_PAGE = /^\/r\/[A-Za-z0-9_-]{16}\/?$/
 const DOWNLOAD_PAGE = /^\/download\/?$/
 const LEGACY_ORIGIN = 'https://nrave.epic-mouse-9960.chatgpt.site'
 const PUBLIC_HOME = 'https://nrave.onrender.com/'
+let nextLegacyCleanup = 0
 
 async function mediaResponse(request, assets, url, type) {
   const range = request.headers.get('Range')
@@ -37,10 +38,17 @@ async function mediaResponse(request, assets, url, type) {
 }
 
 export default {
+  async scheduled(_event, env) {
+    await cleanupExpiredRooms(env)
+  },
   async fetch(request, env, context) {
     const url = new URL(request.url)
     const isDownload = DOWNLOAD_PAGE.test(url.pathname)
     if (url.origin === LEGACY_ORIGIN) {
+      if (env?.DB && context?.waitUntil && Date.now() >= nextLegacyCleanup) {
+        nextLegacyCleanup = Date.now() + 60 * 60_000
+        context.waitUntil(cleanupExpiredRooms(env))
+      }
       if ((url.pathname === '/' || isDownload) && (request.method === 'GET' || request.method === 'HEAD')) {
         const location = isDownload ? new URL('/download' + url.search, PUBLIC_HOME).href : PUBLIC_HOME
         return new Response(null, { status: 307, headers: { Location: location, 'Cache-Control': 'no-store' } })

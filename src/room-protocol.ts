@@ -7,7 +7,7 @@ export type Role = RoomRole
 export type Connection = 'connecting' | 'connected' | 'resuming' | 'reconnecting' | 'replaced' | 'closed' | 'removed'
 
 export type Member = { role: Role; online: boolean; hidden?: boolean; ready: boolean; nickname?: string; typingFor?: number; issue?: PlaybackIssue | null; issueFor?: number; position?: number | null; rutubePrimed?: boolean }
-export type Presence = { type: 'presence'; members: Member[]; canInvite: boolean; guestEpoch: number; mediaVersion?: number }
+export type Presence = { type: 'presence'; members: Member[]; canInvite: boolean; inviteActive: boolean; formerNames?: Record<string, string>; guestEpoch: number; mediaVersion?: number }
 export type Suggestion = { url: string; title: string }
 export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
   | { type: 'chat-profiles'; styles: Partial<Record<Role, ProfileStyle>> }
@@ -18,7 +18,7 @@ export type RoomUpdate = (PlaybackTimeline & { type: 'timeline' }) | Presence | 
   | { type: 'suggestion'; suggestion: Suggestion | null }
   | { type: 'video-queue'; queue: VideoQueue }
 
-export type ResumedMessage = { type: 'resumed'; id: number; clientTime: number; serverTime: number; timeline: PlaybackTimeline; presence: Presence; suggestion: Suggestion | null; queue?: VideoQueue; pollInterval?: number }
+export type ResumedMessage = { type: 'resumed'; id: number; connectionId: string; clientTime: number; serverTime: number; timeline: PlaybackTimeline; presence: Presence; suggestion: Suggestion | null; queue?: VideoQueue; pollInterval?: number }
 
 export type ServerMessage = RoomUpdate | ResumedMessage
   | { type: 'pong'; clientTime: number; serverTime: number }

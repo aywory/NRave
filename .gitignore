@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .cache/
+nrave-rooms-v1/
 test-results/
 playwright-report/
 .env

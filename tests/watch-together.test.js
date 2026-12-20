@@ -14,6 +14,7 @@ import { advanceVideoQueue } from '../server/video-queue.js'
 import siteWorker from '../server/worker.js'
 import { positionAt } from '../shared/playback.js'
 import { UPLOAD_PART_BYTES } from '../shared/uploads.js'
+import { roomHeaders, watchConnection } from './room-client.js'
 
 const MAX_GAP_SECONDS = 1
 const VIDEO = '#room-video'
@@ -229,6 +230,7 @@ test('VK Видео и RUTUBE открываются до получения н�
   const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
   t.after(() => browser.close())
   const host = await browser.newPage()
+  watchConnection(host)
   await host.route(/https:\/\/(?:vkvideo\.ru|rutube\.ru)\//, (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Тестовый плеер</title>' }))
   await host.goto(app.origin)
@@ -238,7 +240,7 @@ test('VK Видео и RUTUBE открываются до получения н�
   const id = new URL(host.url()).pathname.split('/').at(-1)
   const post = async (operation, data) => {
     const result = await host.request.post(`${app.origin}/api/rooms/${id}/${operation}`, {
-      data, headers: { Origin: app.origin }, timeout: 5000,
+      data, headers: roomHeaders(host, app.origin), timeout: 5000,
     })
     assert.equal(result.status(), 200)
   }
@@ -511,8 +513,10 @@ async function copyInvite(host, { blocked = false } = {}) {
   return inviteUrl
 }
 
-async function openRoom(host, guest, origin, waitForVideo = true) {
+async function openRoom(host, guest, origin, waitForVideo = true, restoreQueue = false) {
+  watchConnection(host)
   await host.goto(origin)
+  if (restoreQueue) await host.locator('#restore-queue').check()
   await host.getByRole('button', { name: 'Новая комната', exact: true }).click()
   const inviteUrl = await copyInvite(host)
   await guest.goto(inviteUrl)
@@ -573,9 +577,10 @@ async function openVideoQueue(page) {
 }
 
 function closeTestRoom(t, host, guest, origin) {
+  watchConnection(host)
   t.after(async () => {
     const match = host.url().match(/\/r\/([A-Za-z0-9_-]{16})\/?$/)
-    if (match) await host.request.post(`${origin}/api/rooms/${match[1]}/close`, { headers: { Origin: origin } }).catch(() => {})
+    if (match) await host.request.post(`${origin}/api/rooms/${match[1]}/close`, { headers: roomHeaders(host, origin) }).catch(() => {})
     await Promise.all([host.close(), guest?.close()])
   })
 }
@@ -816,7 +821,7 @@ test('Свайп отвечает в чате, а очередь и профил
   await host.getByRole('dialog', { name: 'Закрыть комнату?' }).getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
   await host.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
 
-  await openRoom(host, guest, app.origin, false)
+  await openRoom(host, guest, app.origin, false, true)
   assert.notEqual(host.url(), oldRoom)
   await hostHeading.waitFor()
   await sendChat(host, message)
@@ -846,9 +851,10 @@ test('Очередь восстанавливается после закрыт�
     await app.close?.()
   })
 
-  async function createRoom() {
+  async function createRoom(restoreQueue = false) {
     const page = await context.newPage()
     await page.goto(app.origin)
+    if (restoreQueue) await page.locator('#restore-queue').check()
     await page.getByRole('button', { name: 'Новая комната', exact: true }).click()
     await page.waitForURL(/\/r\/[A-Za-z0-9_-]{16}$/)
     rooms.push(new URL(page.url()).pathname.split('/')[2])
@@ -871,7 +877,7 @@ test('Очередь восстанавливается после закрыт�
   await earlier.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
   await first.close()
 
-  const next = await createRoom()
+  const next = await createRoom(true)
   await openVideoQueue(next)
   await next.locator('#queue-items').getByText('first.mp4', { exact: true }).waitFor()
   const saved = await savedQueue(next)
@@ -1700,6 +1706,13 @@ test('Свёрнутая вкладка не задерживает запуск
   await setHidden(third, false)
   await waitForPosition(third, 25, true)
   await sampleGap([host, third], { paused: true })
+
+  await waitForUploadedVideo(pages, name)
+  wire.dropNextOutgoing('prepared')
+  await playVideo(host)
+  await host.getByRole('button', { name: 'Начать без ожидающих' }).click({ timeout: 4000 })
+  await Promise.all(pages.map((page) => waitForPosition(page, 25.5, false)))
+  await sampleGap([host, third], { paused: false })
 })
 
 test('Локальный файл доступен только двум участникам и воспроизводится синхронно', { timeout: 150_000 }, async (t) => {
@@ -1784,7 +1797,7 @@ test('Локальный файл доступен только двум уча�
   await playVideo(host)
   const webmPlay = await eventGap(pages, 'playing')
   const webmPositions = await sampleGap(pages, { paused: false, samples: 5 })
-  assert.equal((await host.request.post(api + '/close', { headers })).status(), 200)
+  assert.equal((await host.request.post(api + '/close', { headers: roomHeaders(host, app.origin) })).status(), 200)
   assert.equal((await guest.request.head(newFile)).status(), 404)
   const ms = (value) => Math.round(value * 1000)
   t.diagnostic(`MP4. Запуск ${ms(play)} мс, пауза ${ms(pause)} мс, перемотка ${ms(seek)} мс. Запуск WebM ${ms(webmPlay)} мс.`)
@@ -1858,6 +1871,12 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
   const blackoutGap = await sampleGap(pages, { paused: false, samples: 8 })
   gaps.push(blackoutGap)
 
+  assert.equal(await copyInvite(host), oldInvite)
+  await host.locator('#chat-participants').click()
+  await host.locator('#revoke-invite').click()
+  await host.locator('#confirm-participant-action').click()
+  await host.locator('#participant-notice').waitFor()
+  await host.locator('#dismiss-participants').click()
   const newUrl = await copyInvite(host)
   assert.notEqual(newUrl, oldInvite)
   assert.equal(new URL(newUrl).pathname, new URL(oldInvite).pathname)
@@ -2624,7 +2643,7 @@ test('Продолжить просмотр по ссылке и с повтор
   const continueButton = host.getByRole('button', { name: /Продолжить просмотр/ })
   const homeFromRoom = async () => {
     const oldRoom = new URL(host.url()).pathname.split('/')[2]
-    assert.ok((await host.request.post(`${app.origin}/api/rooms/${oldRoom}/close`, { headers: { Origin: app.origin } })).ok())
+    assert.ok((await host.request.post(`${app.origin}/api/rooms/${oldRoom}/close`, { headers: roomHeaders(host, app.origin) })).ok())
     await host.goto(app.origin, { waitUntil: 'domcontentloaded' })
     return oldRoom
   }

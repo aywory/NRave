@@ -1,0 +1,255 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium } from 'playwright'
+import { startServer } from '../server/index.js'
+import siteWorker from '../server/worker.js'
+import { createRoomLimiter } from '../server/room-limits.js'
+import { canStartPlayback, joinRoom, newRoom, releaseSeat, skipWait, stagePlayback, updatePlayerReadiness, waitForPeer } from '../server/room-state.js'
+import { roomHeaders, watchConnection } from './room-client.js'
+
+async function setup(t, options = {}) {
+  const app = await startServer({ port: 0, ...options })
+  t.after(app.close)
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(() => browser.close())
+  const context = await browser.newContext()
+  const host = await context.newPage()
+  watchConnection(host)
+  await host.goto(app.origin)
+  const create = async () => {
+    await host.locator('#create-room').click()
+    await host.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  }
+  const endpoint = () => app.origin + '/api/rooms/' + new URL(host.url()).pathname.split('/')[2]
+  const request = (action, data = {}, headers = roomHeaders(host, app.origin)) =>
+    host.request.post(endpoint() + '/' + action, { data, headers })
+  const invite = async () => host.url() + '#invite=' + (await (await request('invite')).json()).token
+  return { browser, context, host, create, request, invite, origin: app.origin }
+}
+
+test('Сохранённые ссылки остаются в браузере до явного выбора ведущего', { timeout: 45_000 }, async (t) => {
+  const { host, browser, create, invite, origin } = await setup(t)
+  const url = 'https://media.example/movie.mp4?access=private-demo'
+  await host.evaluate((url) => {
+    localStorage.setItem('nrave-saved-queue', JSON.stringify([{ title: 'Личная запись', url, position: 8 }]))
+    localStorage.setItem('nrave-watch-bookmark', JSON.stringify({ kind: 'link', title: 'Фильм', url: 'https://media.example/other.mp4', position: 20 }))
+  }, url)
+  const payloads = []
+  host.on('request', (req) => { if (req.url() === origin + '/api/rooms') payloads.push(req.postDataJSON()) })
+  await host.reload()
+  assert.equal(await host.locator('#restore-queue').isChecked(), false)
+  await host.locator('#saved-queue summary').click()
+  assert.ok((await host.locator('#saved-queue-items').innerText()).includes(url))
+  await create()
+  const guest = await browser.newPage()
+  const first = Promise.withResolvers()
+  guest.on('websocket', (socket) => socket.on('framereceived', ({ payload }) => {
+    const message = JSON.parse(payload.toString())
+    if (message.type === 'resumed') first.resolve(message.queue.items)
+  }))
+  await guest.goto(await invite())
+  assert.deepEqual(await first.promise, [])
+  assert.deepEqual(payloads, [{}])
+  await host.goto(origin)
+  await host.route('https://media.example/**', (route) => route.abort())
+  await host.locator('#resume-room').click()
+  await host.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  assert.ok(payloads[1].resume)
+  assert.equal(payloads[1].queue, undefined)
+  await host.goto(origin)
+  await host.locator('#restore-queue').check()
+  await create()
+  assert.equal(payloads[2].queue[0].url, url)
+  await host.locator('#choose-video').click()
+  await host.locator('#queue-count').waitFor({ state: 'visible' })
+  assert.equal(await host.locator('#queue-count').textContent(), '1')
+})
+
+test('Новая вкладка забирает команды ведущего, включая запросы в процессе выполнения', { timeout: 45_000 }, async (t) => {
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const { host, context, create, origin, request } = await setup(t, {
+    youtubeApiKey: 'test-only', youtubeRequest: async () => {
+      started.resolve()
+      await finish.promise
+      return Response.json({ items: [{ id: 'M7lc1UVf-VE', status: { embeddable: true, madeForKids: false },
+        contentDetails: { duration: 'PT1M' }, snippet: { title: 'Test', liveBroadcastContent: 'none' } }] })
+    },
+  })
+  await create()
+  const previous = roomHeaders(host, origin)
+  const pending = request('source', { url: 'https://youtu.be/M7lc1UVf-VE' })
+  await started.promise
+  const next = await context.newPage()
+  watchConnection(next)
+  try {
+    await host.locator('#room-menu-toggle').click()
+    await host.locator('#close-room').click()
+    await host.locator('#close-room-dialog').waitFor()
+    await next.goto(host.url())
+    await next.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+    await host.locator('#connection[data-state="replaced"]').waitFor({ state: 'attached' })
+  } finally { finish.resolve() }
+  assert.equal((await pending).status(), 409)
+  assert.ok(await host.locator('#close-room-dialog').isHidden())
+  assert.ok(await host.locator('#close-room').isDisabled())
+  assert.ok(await host.locator('#choose-video').isDisabled())
+  for (const action of ['source', 'invite', 'release', 'queue', 'suggestion', 'uploads', 'close']) {
+    assert.equal((await request(action, {}, previous)).status(), 409, action)
+  }
+  assert.equal((await request('close', {}, { Origin: origin })).status(), 409)
+  assert.equal((await request('invite', {}, roomHeaders(next, origin))).status(), 200)
+  await host.getByRole('button', { name: 'Смотреть здесь' }).click()
+  await host.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  assert.notEqual(roomHeaders(host, origin)['X-Nrave-Connection'], previous['X-Nrave-Connection'])
+  assert.equal((await request('close')).status(), 200)
+})
+
+test('Освобождение места отменяет старую ссылку и сохраняет авторство', { timeout: 45_000 }, async (t) => {
+  const { host, browser, create, invite, request, origin } = await setup(t)
+  await create()
+  const guest = await browser.newPage()
+  const link = await invite()
+  await guest.goto(origin)
+  await guest.evaluate(() => localStorage.setItem('nrave-nickname', 'Первый автор'))
+  await guest.goto(link)
+  await guest.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  await guest.locator('#chat-input').fill('Старое сообщение')
+  await guest.locator('#chat-input').press('Enter')
+  await host.getByText('Старое сообщение', { exact: true }).waitFor()
+  assert.equal((await request('release', { role: 'guest' })).status(), 409)
+  await guest.goto(origin)
+  await host.locator('#chat-participants').click()
+  const dialog = host.locator('#participants')
+  await dialog.getByRole('button', { name: 'Освободить место' }).click()
+  await dialog.getByRole('button', { name: 'Подтвердить' }).click()
+  await dialog.getByText('Место освобождено.', { exact: false }).waitFor()
+  await host.keyboard.press('Escape')
+  await guest.goto(link)
+  await guest.locator('#room-error').waitFor()
+  const next = await browser.newPage()
+  await next.goto(await invite())
+  await next.getByText('Старое сообщение', { exact: true }).waitFor()
+  assert.equal(await next.locator('.message-author').first().textContent(), 'Первый автор')
+  assert.equal(await next.locator('#member-count').textContent(), '2 / 2')
+})
+
+test('Попытки входа и создание комнат ограничены отдельно для каждой сессии', () => {
+  const allow = createRoomLimiter()
+  for (let i = 0; i < 12; i++) assert.ok(allow('one', 'create', 0))
+  assert.equal(allow('one', 'create', 999), false)
+  assert.ok(allow('two', 'create', 1000))
+  for (let i = 0; i < 60; i++) assert.ok(allow('one', 'join', 1000))
+  assert.equal(allow('one', 'join', 1000), false)
+  assert.ok(allow('one', 'create', 60000))
+})
+
+test('Заполненная комната принимает нового гостя после освобождения места', () => {
+  const room = newRoom('test', 'host', 0)
+  room.invite = { hash: 'first', expiresAt: 100 }
+  for (let i = 1; i <= 7; i++) joinRoom(room, 'user-' + i, 'first', 0)
+  room.control = { role: 'guest-4', version: 1 }
+  assert.ok(releaseSeat(room, 'guest-4'))
+  assert.equal(room.control.role, 'host')
+  assert.equal(joinRoom(room, 'user-4', 'first', 1).status, 403)
+  room.invite = { hash: 'new', expiresAt: 100 }
+  assert.equal(joinRoom(room, 'other', 'new', 2).role, 'guest-8')
+  assert.equal(joinRoom(room, 'extra', 'new', 3).status, 409)
+})
+
+test('Управляющий отменяет ожидание после ошибки, не включая видео без команды', () => {
+  const room = newRoom('test', 'host', 0)
+  room.peers = { host: { ready: true }, guest: { ready: false, issue: 'loading', issueSince: 100 } }
+  stagePlayback(room, 'play', 0, 0, 0, 200)
+  assert.ok(waitForPeer(room, 'host', 3500, 200))
+  updatePlayerReadiness(room.peers.guest, { ready: false, issue: 'error' }, 3700)
+  assert.equal(canStartPlayback(room), false)
+  const command = { controlVersion: 0, observedRevision: room.pending.at(-1).revision, waitingFor: 'guest' }
+  assert.equal(skipWait(room, 'guest', command), false)
+  assert.equal(skipWait(room, 'host', { ...command, observedRevision: 0 }), false)
+  assert.ok(skipWait(room, 'host', command))
+  assert.ok(canStartPlayback(room))
+  assert.equal(room.pending.at(-1).playing, false)
+})
+
+test('Прежний Worker удаляет просроченные данные по расписанию без создания комнат', async () => {
+  const deleted = []
+  let cutoff
+  const env = {
+    DB: { prepare(sql) {
+      assert.match(sql, /DELETE FROM rooms WHERE expires_at <= \? RETURNING state/)
+      return { bind(time) {
+        cutoff = time
+        return { all: async () => ({ results: [{ state: '{}' }] }) }
+      } }
+    } },
+    BUCKET: {
+      list: async ({ cursor }) => cursor
+        ? { objects: [{ key: 'room-video/20/b' }, { key: 'room-video/invalid/x' }] }
+        : { objects: [{ key: 'room-video/10/a' }, { key: 'room-video/' + (cutoff + 100) + '/c' }], truncated: true, cursor: 'next' },
+      delete: async (keys) => deleted.push(...keys),
+    },
+  }
+  await siteWorker.scheduled({}, env)
+  assert.deepEqual(deleted, ['room-video/10/a', 'room-video/20/b'])
+})
+
+test('После перезапуска возвращаются очередь, чат и загруженный файл на паузе', { timeout: 50_000 }, async (t) => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), 'nrave-restart-'))
+  const options = { port: 0, dataDirectory }
+  let app = await startServer(options)
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(async () => {
+    await browser.close()
+    await app.close()
+    await rm(dataDirectory, { recursive: true, force: true })
+  })
+  const host = await browser.newPage()
+  const guest = await browser.newPage()
+  const pages = [host, guest]
+  for (const page of pages) page.setDefaultTimeout(12_000)
+  const waitForFile = (page, position) => page.waitForFunction((target) => {
+    const video = document.querySelector('#room-video')
+    return document.querySelector('#media-title')?.textContent === 'demo.webm'
+      && video?.paused && !video.seeking && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+      && Math.abs(video.currentTime - target) < 0.2
+  }, position)
+  watchConnection(host)
+  await host.goto(app.origin)
+  await host.locator('#create-room').click()
+  const connected = (page) => page.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  await connected(host)
+  const path = new URL(host.url()).pathname
+  const endpoint = '/api/rooms/' + path.split('/')[2]
+  const post = async (action, data = {}) => {
+    const result = await host.request.post(app.origin + endpoint + '/' + action, { data, headers: roomHeaders(host, app.origin) })
+    assert.ok(result.ok(), String(result.status()))
+    return result.json()
+  }
+  const { token } = await post('invite')
+  await guest.goto(host.url() + '#invite=' + token)
+  await connected(guest)
+  await host.locator('#media-file').setInputFiles('public/demo.webm')
+  await Promise.all(pages.map((page) => waitForFile(page, 0)))
+  await post('queue', { action: 'add', url: 'https://media.example/later.webm' })
+  await guest.locator('#chat-input').fill('До перезапуска')
+  await guest.locator('#chat-send').click()
+  await host.getByText('До перезапуска').waitFor()
+  await host.locator('#room-video').evaluate((video) => { video.currentTime = 15 })
+  // currentTime changes before the browser finishes fetching the new byte range.
+  await Promise.all(pages.map((page) => waitForFile(page, 15)))
+  await app.close()
+  app = await startServer(options)
+  for (const page of pages) {
+    await page.goto(app.origin + path)
+    await connected(page)
+    await page.getByText('До перезапуска').waitFor()
+    await waitForFile(page, 15)
+    assert.equal(await page.locator('#queue-count').textContent(), '1')
+  }
+  await post('close')
+  assert.deepEqual(await readdir(join(dataDirectory, 'nrave-rooms-v1')), [])
+})
