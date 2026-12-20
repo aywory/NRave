@@ -15,15 +15,20 @@ function uploadError(status: number, body: unknown) {
   return new UploadError(message || 'Передача файла прервалась. Попробуйте ещё раз.', status)
 }
 
-async function retryTransfer<T>(send: () => Promise<T>, signal: AbortSignal) {
+async function retryTransfer<T>(send: (headers: Record<string, string>) => Promise<T>, signal: AbortSignal) {
   for (let attempt = 0; ; attempt += 1) {
     signal.throwIfAborted()
+    // A reconnect can replace the socket while a part is in flight.
+    const headers = roomHeaders()
+    const connection = headers['X-Nrave-Connection']
     try {
-      return await send()
+      if (!connection) throw new UploadError('Соединение прервалось. Повторите загрузку после подключения.', 409)
+      return await send(headers)
     } catch (error) {
       signal.throwIfAborted()
       const status = error instanceof UploadError ? error.status : 0
-      const busy = status === 429
+      const reconnecting = status === 409 && (!connection || connection !== roomHeaders()['X-Nrave-Connection'])
+      const busy = status === 429 || reconnecting
       if (attempt >= (busy ? 4 : 2) || (!busy && status && (status < 500 || status === 507))) throw error
       const delay = (busy ? 2000 : 500) * (attempt + 1)
       await new Promise<void>((resolve, reject) => {
@@ -81,22 +86,22 @@ export async function uploadVideo(endpoint: string, file: File, signal: AbortSig
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
   const uploads = endpoint + '/uploads'
   const path = uploads + '/' + id
-  const headers = roomHeaders()
   try {
-    await retryTransfer(() => uploadPost(uploads, { id, name: file.name, size: file.size, position }, signal, headers), signal)
+    await retryTransfer((headers) => uploadPost(uploads, { id, name: file.name, size: file.size, position }, signal, headers), signal)
     const parts: UploadedPart[] = []
     for (let offset = 0; offset < file.size; offset += UPLOAD_PART_BYTES) {
       const bytes = file.slice(offset, offset + UPLOAD_PART_BYTES)
       const number = parts.length + 1
-      const part = await retryTransfer(() => sendPart(path + '/' + number, bytes, signal, headers, (loaded) => {
+      const part = await retryTransfer((headers) => sendPart(path + '/' + number, bytes, signal, headers, (loaded) => {
         progress(Math.min(1, (offset + loaded) / file.size))
       }), signal)
       parts.push(part)
       progress((offset + bytes.size) / file.size)
     }
-    await retryTransfer(() => uploadPost(path, { parts }, signal, headers), signal)
+    await retryTransfer((headers) => uploadPost(path, { parts }, signal, headers), signal)
   } catch (error) {
-    void fetch(path, { method: 'DELETE', headers, keepalive: true }).catch(() => {})
+    const headers = roomHeaders()
+    if (headers['X-Nrave-Connection']) void fetch(path, { method: 'DELETE', headers, keepalive: true }).catch(() => {})
     throw error
   }
 }

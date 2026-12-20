@@ -226,7 +226,11 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     const role = roleOf(room, session)
 
     if (operation === 'join') {
-      if (role) return sendJson(response, 200, { role })
+      if (role) {
+        const previous = request.headers['x-nrave-connection']
+        if (previous && room.peers[role] && !activeConnection(room, role, previous)) return sendJson(response, 409, INACTIVE_TAB)
+        return sendJson(response, 200, { role })
+      }
       if (!allowRequest(session, 'join')) return sendJson(response, 429, REQUEST_LIMITED)
       const { invite } = (await readJson(request)) ?? {}
       if (getRoom(room.id) !== room) {
@@ -353,6 +357,8 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     if (room.measure) (room.connectedRoles ??= new Set()).add(role)
     room.peers[role] = peer
     if (role === 'host') delete room.creationId
+    // Some proxies drop the custom WebSocket close code.
+    send(previous, { type: 'replaced' })
     previous?.socket.close(4001, 'replaced')
     if (role === room.control.role) clearTimeout(room.controllerGraceTimer)
 

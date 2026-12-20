@@ -27,6 +27,7 @@ export class RoomConnection {
   private pendingResume: number | null = null
   private lastResumeAt = -Infinity
   private checkingMembership = false
+  private previousConnection?: string
   private chatCursor: ChatCursor | null = null
   private profile = normalizeRoomProfile()
   private retries = 0
@@ -62,7 +63,10 @@ export class RoomConnection {
   }
 
   reconnect() {
-    if (this.status === 'replaced') this.status = 'reconnecting'
+    if (this.status === 'replaced') {
+      this.previousConnection = undefined
+      this.status = 'reconnecting'
+    }
     this.requestSync()
   }
 
@@ -115,12 +119,16 @@ export class RoomConnection {
       const message = JSON.parse(event.data) as ServerMessage
       this.lastMessage = performance.now()
       switch (message.type) {
+        case 'replaced':
+          this.disconnect(4001)
+          break
         case 'resumed': {
           if (message.id !== this.pendingResume) break
           window.clearTimeout(this.resumeTimer)
           this.pendingResume = null
           this.updateClock(message.clientTime, message.serverTime)
           const restoring = this.status !== 'connected'
+          this.previousConnection = message.connectionId
           setRoomConnection(message.connectionId)
           this.status = 'connected'
           if (restoring) {
@@ -217,10 +225,14 @@ export class RoomConnection {
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 4000)
     try {
+      // An automatic retry must not take over a newer tab if the close frame was lost.
+      const headers = new Headers({ 'Content-Type': 'application/json' })
+      if (this.previousConnection) headers.set('X-Nrave-Connection', this.previousConnection)
       const response = await fetch(`/api/rooms/${this.roomId}/join`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: controller.signal,
+        method: 'POST', headers, body: '{}', signal: controller.signal,
       })
       if (response.status === 404) this.disconnect(4004)
+      else if (response.status === 409) this.disconnect(4001)
       else if (response.status === 401 || response.status === 403) this.disconnect(this.role === 'host' ? 4004 : 4003)
       else if (response.ok) {
         const { role } = await response.json() as { role: Role }

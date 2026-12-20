@@ -97,7 +97,7 @@ test('Новая вкладка забирает команды ведущего
   assert.ok(await host.locator('#close-room-dialog').isHidden())
   assert.ok(await host.locator('#close-room').isDisabled())
   assert.ok(await host.locator('#choose-video').isDisabled())
-  for (const action of ['source', 'invite', 'release', 'queue', 'suggestion', 'uploads', 'close']) {
+  for (const action of ['join', 'source', 'invite', 'release', 'queue', 'suggestion', 'uploads', 'close']) {
     assert.equal((await request(action, {}, previous)).status(), 409, action)
   }
   assert.equal((await request('close', {}, { Origin: origin })).status(), 409)
@@ -106,6 +106,26 @@ test('Новая вкладка забирает команды ведущего
   await host.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
   assert.notEqual(roomHeaders(host, origin)['X-Nrave-Connection'], previous['X-Nrave-Connection'])
   assert.equal((await request('close')).status(), 200)
+})
+
+test('Если связь оборвалась до смены вкладки, автоматический вход не забирает управление', { timeout: 35_000 }, async (t) => {
+  const { host, context, create, origin, request } = await setup(t)
+  await create()
+  await host.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+    window.dispatchEvent(new Event('offline'))
+  })
+  await host.locator('#connection[data-state="reconnecting"]').waitFor({ state: 'attached' })
+  const next = await context.newPage()
+  watchConnection(next)
+  await next.goto(host.url())
+  await next.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  await host.evaluate(() => {
+    delete navigator.onLine
+    window.dispatchEvent(new Event('online'))
+  })
+  await host.locator('#connection[data-state="replaced"]').waitFor({ state: 'attached' })
+  assert.equal((await request('invite', {}, roomHeaders(next, origin))).status(), 200)
 })
 
 test('Освобождение места отменяет старую ссылку и сохраняет авторство', { timeout: 45_000 }, async (t) => {
@@ -196,6 +216,38 @@ test('Запуск файла ждёт общего старта, а ответ 
     const v = document.querySelector('#room-video')
     return v?.paused && !v.seeking && Math.abs(v.currentTime - 25) < 0.1
   })
+})
+
+test('Загрузка повторяет отклонённую часть после переподключения той же вкладки', { timeout: 35_000 }, async (t) => {
+  const { host, create, origin } = await setup(t)
+  await create()
+  const first = roomHeaders(host, origin)['X-Nrave-Connection']
+  const attempts = []
+  const responses = []
+  const part = /\/uploads\/[a-f0-9]+\/1$/
+  host.on('response', (response) => {
+    if (part.test(response.url())) responses.push(response.status())
+  })
+  await host.route(part, async (route) => {
+    attempts.push(await route.request().headerValue('x-nrave-connection'))
+    if (attempts.length === 1) {
+      const reconnected = host.waitForEvent('websocket')
+      await host.evaluate(() => window.dispatchEvent(new Event('offline')))
+      await reconnected
+      await host.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+      // Obtain the stale request's rejection without streaming a discarded 8 MiB body.
+      const response = await route.fetch({ postData: Buffer.alloc(0), headers: { ...route.request().headers(), 'content-length': '0' } })
+      return route.fulfill({ response })
+    }
+    await route.continue()
+  })
+  await host.locator('#media-file').setInputFiles('public/demo.webm')
+  await host.waitForFunction(() => document.querySelector('#media-title')?.textContent === 'demo.webm'
+    && document.querySelector('#room-video')?.readyState >= 3)
+  const current = roomHeaders(host, origin)['X-Nrave-Connection']
+  assert.notEqual(current, first)
+  assert.deepEqual(attempts, [first, current])
+  assert.deepEqual(responses, [409, 200])
 })
 
 test('Попытки входа и создание комнат ограничены отдельно для каждой сессии', () => {

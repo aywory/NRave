@@ -177,6 +177,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     const peers = presence?.members.filter((member) => member.role !== role) ?? []
     const online = peers.filter((member) => member.online)
     const terminal = view.connection === 'closed' || view.connection === 'removed' || view.connection === 'replaced'
+    if (terminal) media.cancelUpload()
     let status = { state: terminal ? 'error' : 'waiting', label: connectionLabels[view.connection] }
     if (connected) {
       status = peers.length > 1

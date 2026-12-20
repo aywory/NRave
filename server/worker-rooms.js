@@ -192,7 +192,11 @@ async function roomAction(request, env, id, operation, session, context) {
   const current = await findRoom(db, id, Date.now())
   if (!current) return json(404, ROOM_ENDED)
   const role = roleOf(current.room, session)
-  if (operation === 'join' && role) return json(200, { role })
+  if (operation === 'join' && role) {
+    const previous = request.headers.get('X-Nrave-Connection')
+    if (previous && current.room.peers[role] && !activeConnection(current.room, role, previous)) return json(409, INACTIVE_TAB)
+    return json(200, { role })
+  }
   if (operation === 'join' && !allowRequest(session, 'join')) return json(429, REQUEST_LIMITED)
   if (role !== 'host' && operation !== 'join' && !(operation === 'suggestion' && role)) return json(403, HOST_ONLY)
   const active = (room) => activeConnection(room, role, request.headers.get('X-Nrave-Connection'))
@@ -307,6 +311,7 @@ async function openSocket(db, bucket, id, session) {
   }
 
   function close(code, reason) {
+    if (code === 4001) send({ type: 'replaced' })
     if (socket.readyState === WebSocket.OPEN) socket.close(code, reason)
   }
 

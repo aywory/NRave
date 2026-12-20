@@ -54,6 +54,7 @@ export function bindRoomMedia(
   let suggestion: Suggestion | null = null
   let pending = false
   let closed = false
+  let upload: AbortController | null = null
   let feedbackTimer = 0
   let removal: { trigger: HTMLButtonElement; panel: HTMLElement } | null = null
 
@@ -229,7 +230,6 @@ export function bindRoomMedia(
     const file = element<HTMLInputElement>('media-file')
     const progress = element<HTMLProgressElement>('upload-progress')
     const cancel = element<HTMLButtonElement>('cancel-upload')
-    let upload: AbortController | null = null
     choose.addEventListener('click', () => file.click())
     cancel.addEventListener('click', () => upload?.abort())
     window.addEventListener('pagehide', () => upload?.abort())
@@ -278,6 +278,7 @@ export function bindRoomMedia(
   }
 
   return {
+    cancelUpload: () => upload?.abort(),
     hasDraft() {
       return pending || Boolean(url.value) || platformPicker.active
     },
