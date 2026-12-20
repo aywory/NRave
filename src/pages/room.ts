@@ -23,6 +23,7 @@ function showRoomError(app: HTMLElement, detail: string) {
 
 function memberStatus(member: Member | undefined, offlineLabel: string) {
   if (!member?.online) return { state: 'waiting', label: offlineLabel }
+  if (member.hidden) return { state: 'waiting', label: 'Вкладка собеседника в фоне' }
   if (member.issue === 'error') return { state: 'error', label: 'Ошибка воспроизведения у собеседника' }
   if (member.ready) return { state: 'ready', label: 'Готов к просмотру' }
   if (member.issue === 'ad') return { state: 'waiting', label: 'Смотрит рекламу' }

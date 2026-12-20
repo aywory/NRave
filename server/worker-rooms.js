@@ -8,7 +8,7 @@ import {
   CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, INVITE_REQUIRED, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, START_ERROR,
   addChatMessage, changeSource, chatUpdatesSince, clearStart, hasGuestSpace, joinRoom, newRoom,
   playbackSnapshot, prepareStart, presence, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
-  observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, updateRoomProfile, waitForPeer,
+  observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
 } from './room-state.js'
 
 const POLL_INTERVAL = 240
@@ -338,6 +338,11 @@ async function openSocket(db, bucket, id, session) {
         if (Number.isFinite(message.rtt)) peer.rtt = Math.min(1500, Math.max(0, message.rtt))
       }
       if (resume || pull) return { changed: touch }
+      if (message.type === 'visibility') {
+        const change = updatePeerVisibility(room, role, message.hidden, time)
+        if (change) finishStart(room, time)
+        return { changed: Boolean(change) || touch }
+      }
       if (message.type === 'nickname') return { changed: updateNickname(room, role, message.nickname) || touch }
       if (message.type === 'profile') return { changed: updateRoomProfile(room, role, message) || touch }
       if (message.type === 'chat-typing') {

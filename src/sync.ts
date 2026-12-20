@@ -150,6 +150,7 @@ export class RoomPlayer {
 
   private resume(message: ResumedMessage, restoring: boolean) {
     if (restoring) {
+      this.lastReadySent = null
       this.nativeRequest = null
       this.appliedRevision = -1
       this.driftStartedAt = null
@@ -204,7 +205,7 @@ export class RoomPlayer {
     this.timeline = timeline
     this.confirmedDuration = timeline.media.duration
     if (timeline.mediaVersion !== this.mediaVersion) {
-      const autoplay = this.mediaVersion >= 0 && timeline.media.provider === 'rutube' && newest.playing && newest.advancing === false
+      const autoplay = !document.hidden && this.mediaVersion >= 0 && timeline.media.provider === 'rutube' && newest.playing && newest.advancing === false
       this.media = timeline.media
       this.mediaVersion = timeline.mediaVersion
       this.reportedDuration = false
@@ -261,7 +262,7 @@ export class RoomPlayer {
     this.lastPlayAttempt = -Infinity
     this.ignorePlayerEventsUntil = performance.now() + 900
     this.stage.dataset.provider = this.media.provider
-    const preparingRutube = this.media.provider === 'rutube' && Boolean(this.timeline?.start)
+    const preparingRutube = !document.hidden && this.media.provider === 'rutube' && Boolean(this.timeline?.start)
     const now = this.connection.serverTime()
     const current = this.timeline?.pending.filter((state) => state.effectiveAt <= now).at(-1) ?? this.timeline?.active
     const startPosition = this.media.provider === 'rutube' && current ? positionAt(current, now, this.confirmedDuration) : undefined
@@ -698,7 +699,7 @@ export class RoomPlayer {
     const reading = this.player?.read()
     const duration = this.confirmedDuration ?? reading?.duration ?? this.media.duration
     const peers = this.members?.mediaVersion === this.mediaVersion
-      ? this.members.members.filter((peer) => peer.role !== this.role && peer.online) : []
+      ? this.members.members.filter((peer) => peer.role !== this.role && peer.online && !peer.hidden) : []
     const initialRutube = Boolean(this.timeline?.rutubeFirstPlay && !this.timeline.start)
     const waitingForRutube = initialRutube && this.role === this.controller
       && peers.length > 0 && peers.every((peer) => !peer.rutubePrimed)
@@ -741,7 +742,7 @@ export class RoomPlayer {
       || this.lastRutubeSample.controlVersion !== playback.controlVersion || this.lastRutubeSample.moving !== playback.moving)
     const sampleDue = playback && now - this.lastPositionSentAt >= PEER_POSITION_INTERVAL_MS
       && (playback.moving || latest?.advancing === undefined || Math.abs(playback.position - latest.position) > 0.25)
-    if (this.connection.state === 'connected' && (this.lastReadySent !== readiness || newPosition || sampleChanged || sampleDue)
+    if (this.connection.state === 'connected' && !document.hidden && (this.lastReadySent !== readiness || newPosition || sampleChanged || sampleDue)
       && this.connection.send({ type: 'ready', ready: available, issue, position, playback, rutubePrimed,
         mediaVersion: this.mediaVersion, rtt: this.connection.roundTripTime() })) {
       this.lastReadySent = readiness

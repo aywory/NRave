@@ -36,11 +36,13 @@ export class RoomConnection {
   get state() { return this.status }
 
   start() {
-    document.addEventListener('visibilitychange', () => {
+    const visibilityChanged = () => {
+      this.send({ type: 'visibility', hidden: document.hidden })
       if (document.hidden) this.callbacks.onSuspend()
       else this.requestSync(true)
-    })
-    window.addEventListener('pageshow', (event) => { if (event.persisted) this.requestSync(true) })
+    }
+    document.addEventListener('visibilitychange', visibilityChanged)
+    window.addEventListener('pageshow', (event) => { if (event.persisted) visibilityChanged() })
     window.addEventListener('focus', () => {
       if (!document.hidden && performance.now() - this.lastResumeAt > 700) this.requestSync()
     })
@@ -103,6 +105,7 @@ export class RoomConnection {
       if (this.socket !== socket) return
       window.clearTimeout(this.handshakeTimer)
       this.lastMessage = performance.now()
+      if (document.hidden) this.send({ type: 'visibility', hidden: true })
       this.send({ type: 'profile', ...this.profile })
       this.requestSync()
     })

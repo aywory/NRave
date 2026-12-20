@@ -14,7 +14,7 @@ import {
   CONTROLLER_GRACE, COOKIE_NAME, INVITE_LIFETIME, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, START_ERROR,
   addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, hasGuestSpace, joinRoom, newRoom,
   playbackSnapshot as snapshotAt, prepareStart, presence, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback, startWaitingFor,
-  observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePlayerReadiness, updateRoomProfile, waitForPeer,
+  observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
 } from './room-state.js'
 
 function playbackTime() {
@@ -350,6 +350,13 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
         })
         send(peer, roomProfiles(room))
         send(peer, { type: 'chat-snapshot', chat: chatSnapshot(room) })
+      } else if (message.type === 'visibility') {
+        const change = updatePeerVisibility(room, role, message.hidden, playbackTime())
+        if (change) {
+          broadcast(room, presence(room))
+          if (change.timelineChanged) broadcast(room, playbackSnapshot(room))
+          finishStart(room)
+        }
       } else if (message.type === 'chat-sync') {
         for (const update of chatUpdatesSince(room, message.chat)) send(peer, update)
       } else if (message.type === 'nickname') {

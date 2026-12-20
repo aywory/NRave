@@ -6,7 +6,10 @@ import { chromium, firefox, devices, webkit } from 'playwright'
 import { startServer } from '../server/index.js'
 import { parseMediaLink, publicVideoTitle, selectMedia, youtubeMetadataLookup } from '../server/media.js'
 import { checkControlCommand, checkPlaybackMessage, parseRoomCommand, roomMessageTooLarge } from '../server/room-commands.js'
-import { addChatMessage, changeSource, chatUpdatesSince, emptyChat, joinRoom, newRoom, observeRutubePlayback, presence, roomProfiles, stagePlayback, updateChatReaction, updateChatTyping, updateRoomProfile } from '../server/room-state.js'
+import {
+  addChatMessage, changeSource, chatUpdatesSince, emptyChat, joinRoom, newRoom, observeRutubePlayback, presence,
+  roomProfiles, stagePlayback, updateChatReaction, updateChatTyping, updatePeerVisibility, updateRoomProfile,
+} from '../server/room-state.js'
 import { advanceVideoQueue } from '../server/video-queue.js'
 import siteWorker from '../server/worker.js'
 import { positionAt } from '../shared/playback.js'
@@ -44,6 +47,7 @@ test('Проверка команд учитывает формат, права,
   assert.deepEqual(parseRoomCommand(JSON.stringify(seek)), seek)
   assert.equal(parseRoomCommand('{'), null)
   assert.equal(parseRoomCommand('{"type":"resume","id":"1","clientTime":0}'), null)
+  assert.equal(parseRoomCommand('{"type":"visibility","hidden":"false"}'), null)
   assert.equal(parseRoomCommand('{"type":"unknown"}'), null)
   assert.equal(roomMessageTooLarge('я'.repeat(4096)), false)
   assert.equal(roomMessageTooLarge('я'.repeat(4097)), true)
@@ -63,6 +67,39 @@ test('Проверка команд учитывает формат, права,
   assert.equal(checkControlCommand(room, 'host', seek, state, 999), null)
   assert.equal(checkControlCommand(room, 'host', { ...seek, id: 13 }, state, 999).limited, true)
   assert.equal(checkControlCommand(room, 'host', { ...seek, id: 13 }, state, 1000).state.count, 1)
+})
+
+test('Очередь ждёт видимые плееры, включая загружающиеся, и пропускает свёрнутые вкладки', () => {
+  const room = newRoom('test-room', 'host', 0)
+  room.peers = { host: { ready: true }, guest: { ready: true }, 'guest-2': { ready: false }, 'guest-3': null }
+  room.videoQueue = [{ id: 'next', ...parseMediaLink('https://media.example/next.mp4') }]
+  updatePeerVisibility(room, 'guest', true, 0)
+  assert.equal(room.peers.guest.ready, false)
+  assert.equal(checkPlaybackMessage(room, 'guest', { type: 'ready', mediaVersion: 0, ready: true }), 'ignored')
+  stagePlayback(room, 'play', 59, room.active.revision, 0, 100)
+  advanceVideoQueue(room, room.pending[0].revision, 1200)
+  assert.deepEqual(room.start.waiting, ['host', 'guest-2'])
+  updatePeerVisibility(room, 'guest', false, 1300)
+  assert.deepEqual(room.start.waiting, ['host', 'guest-2'])
+  updatePeerVisibility(room, 'guest-2', true, 1400)
+  assert.deepEqual(room.start.waiting, ['host'])
+})
+
+test('Часы RUTUBE идут без подтверждения из свёрнутой вкладки управляющего', () => {
+  const room = newRoom('test-room', 'host', 0)
+  const source = parseMediaLink(`https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`)
+  room.peers = { host: { ready: true }, guest: { ready: true } }
+  room.control = { role: 'guest', version: 1 }
+  changeSource(room, source, 0)
+  stagePlayback(room, 'play', undefined, undefined, 0, 200)
+  assert.equal(positionAt(room.pending[0], 1000, null), 0)
+  updatePeerVisibility(room, 'guest', true, 1000)
+  assert.equal(positionAt(room.pending[0], 3000, null), 2)
+  changeSource(room, source, 3000)
+  stagePlayback(room, 'play', undefined, undefined, 3000, 200)
+  assert.equal(positionAt(room.pending[0], 5200, null), 2)
+  updatePeerVisibility(room, 'guest', false, 5200)
+  assert.equal(positionAt(room.pending[0], 6200, null), 3)
 })
 
 test('Часы RUTUBE учитывают фактическую позицию ведущего и сохраняют новые команды', () => {
@@ -1618,6 +1655,53 @@ async function waitForUploadedVideo(pages, fileName) {
   })))
 }
 
+test('Свёрнутая вкладка не задерживает запуск у остальных и догоняет видео при возврате', { timeout: 65_000 }, async (t) => {
+  const app = await startServer({ port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(() => Promise.all([browser.close(), app.close()]))
+  const host = await browser.newPage()
+  const guest = await browser.newPage()
+  const third = await browser.newPage()
+  const wire = await delayRoomMessages(third, 0)
+  const invite = await openRoom(host, guest, app.origin)
+  await third.goto(invite)
+  const pages = [host, guest, third]
+  await Promise.all(pages.map((page) => page.waitForFunction(() => document.querySelector('#member-count')?.textContent === '3 / 3'
+    && document.querySelector('#connection')?.dataset.state === 'connected')))
+  const name = 'Общий просмотр.webm'
+  await chooseFile(host, { name, mimeType: 'video/webm', buffer: await readFile(new URL('../public/demo.webm', import.meta.url)) })
+  await waitForUploadedVideo(pages, name)
+
+  await setHidden(third, true)
+  await host.waitForFunction(() => document.querySelector('#peer-status')?.dataset.state === 'waiting')
+  await playVideo(host)
+  await Promise.all([host, guest].map((page) => waitForPosition(page, 0.5, false)))
+  assert.equal((await positions([third]))[0].paused, true)
+  await seekTo(host, 16)
+  await waitForPosition(guest, 16, false)
+  await setHidden(third, false)
+  await waitForPosition(third, 16, false)
+  const gap = await sampleGap([host, third], { paused: false, samples: 5 })
+  t.diagnostic(`После возврата расхождение до ${Math.round(gap * 1000)} мс.`)
+
+  await pauseVideo(host)
+  await Promise.all(pages.map((page) => waitForPosition(page, 16, true)))
+  await waitForUploadedVideo(pages, name)
+  // Keep the visible guest in the start barrier until the tab goes into the background.
+  wire.dropNextOutgoing('prepared')
+  await playVideo(host)
+  await third.getByText('Готовим синхронный запуск…', { exact: true }).waitFor({ timeout: 4000 })
+  await setHidden(third, true)
+  await Promise.all([host, guest].map((page) => waitForPosition(page, 17, false)))
+  await pauseVideo(host)
+  await waitForPosition(guest, 17, true)
+  await seekTo(host, 25)
+  await waitForPosition(guest, 25, true)
+  await setHidden(third, false)
+  await waitForPosition(third, 25, true)
+  await sampleGap([host, third], { paused: true })
+})
+
 test('Локальный файл доступен только двум участникам и воспроизводится синхронно', { timeout: 150_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
@@ -2215,6 +2299,10 @@ test('RUTUBE запускается с таймкода, сохраняет си
 
   await adNotice.waitFor({ state: 'visible', timeout: 2000 })
   await host.locator('#player-stage[inert]').waitFor({ state: 'attached' })
+  await setHidden(guest, true)
+  await host.locator('#player-stage[inert]').waitFor({ state: 'detached', timeout: 4000 })
+  await setHidden(guest, false)
+  await host.locator('#player-stage[inert]').waitFor({ state: 'attached', timeout: 4000 })
   assert.equal(await guestFrame.evaluate(() => window.rutube.playBeforeReady), false)
   assert.equal(requests.length, 0, 'Первый рекламный блок гостя начинается до нажатия Play ведущим')
   assert.equal(await hostFrame.evaluate(() => window.rutube.playing), false)

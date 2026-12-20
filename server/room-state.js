@@ -72,7 +72,7 @@ export function presence(room, now = Date.now()) {
       role, online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
       issue: peer?.issue ?? null, issueFor: peer?.issue ? Math.max(0, now - peer.issueSince) : 0,
       position: peer?.position ?? null, nickname: room.nicknames?.[role] ?? '',
-      rutubePrimed: peer?.rutubePrimed || undefined,
+      hidden: peer?.hidden || undefined, rutubePrimed: peer?.rutubePrimed || undefined,
     }
   }
   const members = ['host', ...Object.keys(guestSessions(room))].map(member)
@@ -225,8 +225,8 @@ export function stagePlayback(room, action, requestedPosition, observedRevision,
   const state = { revision: previous.revision + 1, playing, position, effectiveAt, action }
   if (action === 'play' && room.media.provider === 'rutube' && room.rutubeStartedVersion !== room.mediaVersion) {
     room.rutubeStartedVersion = room.mediaVersion
-    // Start the clock when the controller confirms that RUTUBE is playing the content.
-    state.advancing = false
+    // A hidden controller cannot confirm the first frame. Keep time on the server until it returns.
+    state.advancing = Boolean(room.peers[room.control?.role ?? 'host']?.hidden)
   }
   room.pending.push(state)
 }
@@ -244,7 +244,7 @@ export function prepareStart(room, position, observedRevision, now) {
   room.start = {
     id: ++room.startSequence,
     position: duration !== null && wanted >= duration ? 0 : wanted,
-    waiting: Object.keys(room.peers).filter((role) => room.peers[role]),
+    waiting: Object.keys(room.peers).filter((role) => room.peers[role] && !room.peers[role].hidden),
     expiresAt: now + (room.media.provider === 'rutube' ? RUTUBE_START_TIMEOUT : START_TIMEOUT),
   }
   return room.start
@@ -255,6 +255,26 @@ export function startWaitingFor(room, role, waiting) {
   const roles = room.start.waiting.filter((member) => member !== role)
   if (waiting) roles.push(role)
   room.start.waiting = roles
+}
+
+export function updatePeerVisibility(room, role, hidden, now) {
+  const peer = room.peers[role]
+  if (!peer || Boolean(peer.hidden) === hidden) return null
+  peer.hidden = hidden
+  // A returning player catches up with the timeline without delaying an ongoing start.
+  if (!hidden) return { timelineChanged: false }
+
+  updatePlayerReadiness(peer, { ready: false }, now)
+  startWaitingFor(room, role, false)
+  let timelineChanged = room.waitingFor === role
+  if (timelineChanged) room.waitingFor = null
+  const latest = room.pending.at(-1) ?? room.active
+  if (role === (room.control?.role ?? 'host') && latest.playing && latest.advancing === false) {
+    latest.advancing = true
+    latest.effectiveAt = Math.max(latest.effectiveAt, now)
+    timelineChanged = true
+  }
+  return { timelineChanged }
 }
 
 export const START_ERROR = 'Один из плееров ещё загружается. Дождитесь готовности и нажмите воспроизведение снова.'

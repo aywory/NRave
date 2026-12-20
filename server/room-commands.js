@@ -7,7 +7,7 @@ const CONTROL_LIMIT = 12
 const encoder = new TextEncoder()
 const commandTypes = new Set([
   'ping', 'resume', 'pull', 'chat-sync', 'nickname', 'profile', 'chat-typing', 'chat-react', 'chat-send',
-  'transfer-control', 'ready', 'wait-for-peer', 'prepared', 'ended', 'duration', 'control',
+  'transfer-control', 'visibility', 'ready', 'wait-for-peer', 'prepared', 'ended', 'duration', 'control',
 ])
 
 export function roomMessageTooLarge(text) {
@@ -20,6 +20,7 @@ export function parseRoomCommand(text) {
   if (!commandTypes.has(message?.type)) return null
   if ((message.type === 'ping' || message.type === 'resume') && !Number.isFinite(message.clientTime)) return null
   if (message.type === 'resume' && !Number.isSafeInteger(message.id)) return null
+  if (message.type === 'visibility' && typeof message.hidden !== 'boolean') return null
   return message
 }
 
@@ -28,6 +29,7 @@ export function checkPlaybackMessage(room, role, message) {
   if (message.type === 'pull') return 'ignored'
   if (message.mediaVersion !== room.mediaVersion) return 'stale'
 
+  if (message.type === 'ready' && room.peers[role]?.hidden) return 'ignored'
   if (message.type === 'ready' || message.type === 'wait-for-peer') return 'accepted'
   if (message.type === 'prepared') return room.start && room.start.id === message.startId ? 'accepted' : 'ignored'
 
