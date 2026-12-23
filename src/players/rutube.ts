@@ -15,6 +15,7 @@ export function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: bool
   }
   let frame = reuse?.iframe ?? iframeFor(media, url)
   let switchingVideo = Boolean(reuse)
+  let switchedAt = -Infinity
   let switchTimeout = 0
   const listeners = new AbortController()
   let ready = false
@@ -316,16 +317,23 @@ export function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: bool
     }
     if (!message || typeof message !== 'object') return
     const { type, data } = message as { type?: string; data?: Record<string, unknown> }
+    if (reuse?.previousId && data?.videoId === reuse.previousId) return
     const identifiesContent = type === 'player:init' || type === 'player:ready' || type === 'player:playOptionsLoaded'
       || ((type === 'player:currentTime' || type === 'player:canPlay') && !advert)
     if (switchingVideo) {
       if (!identifiesContent || data?.videoId !== media.id) return
       switchingVideo = false
+      switchedAt = performance.now()
       window.clearTimeout(switchTimeout)
       markReady()
     }
+    // RUTUBE may deliver an untagged completion from the old clip after changeVideo.
+    // Keep genuine completions for short clips and seeks near the end.
+    const completion = type === 'player:playComplete' || (type === 'player:changeState'
+      && (data?.state === 'completed' || data?.state === 'ended' || data?.state === 'stopped'))
+    if (completion && !data?.videoId && performance.now() - switchedAt < 3000
+      && (duration === null || duration - currentPosition() > PLAYBACK_END_WINDOW_SECONDS)) return
     if (identifiesContent && typeof data?.videoId === 'string' && data.videoId !== media.id) {
-      if (reuse && !contentStarted && data.videoId === reuse.previousId) return
       fail('В плеере RUTUBE открыт другой ролик. Вернитесь к видео комнаты.')
       return
     }

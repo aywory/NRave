@@ -557,7 +557,8 @@ export class RoomPlayer {
       return
     }
     this.finishPreparation()
-    if (reading?.duration && (this.role === 'host' || this.role === this.controller) && this.confirmedDuration === null
+    const controllerHidden = this.members?.members.some((member) => member.role === this.controller && member.hidden)
+    if (reading?.duration && (this.role === 'host' || this.role === this.controller || controllerHidden) && this.confirmedDuration === null
       && !this.reportedDuration && reading.duration <= MAX_DURATION) {
       this.reportedDuration = true
       this.connection.send({ type: 'duration', mediaVersion: this.mediaVersion, duration: reading.duration, controlVersion: this.controlVersion })
@@ -582,9 +583,11 @@ export class RoomPlayer {
       const reachedEnd = !rutube && state.playing && state.effectiveAt <= now && sameRevision && remaining <= PLAYBACK_END_WINDOW_SECONDS
       if (waitAtRutubeEnd || reachedEnd) {
         const canReport = waitAtRutubeEnd ? (sameRevision || pausedAtEnd) : remaining <= 0.7
-        if (canReport && this.role === this.controller && latest.revision !== this.endedRevision
+        // A visible participant can confirm a natural end while the controller's local player is suspended.
+        const witness = controllerHidden && latest.playing && sameRevision && remaining <= 0.7
+        if (canReport && (this.role === this.controller || witness) && latest.revision !== this.endedRevision
           && this.connection.send({ type: 'ended', mediaVersion: this.mediaVersion, observedRevision: latest.revision,
-            controlVersion: this.controlVersion, position: rutube ? reading.reportedPosition ?? reading.position : undefined })) {
+            controlVersion: this.controlVersion, position: rutube && this.role === this.controller ? reading.reportedPosition ?? reading.position : undefined })) {
           this.endedRevision = latest.revision
         }
         // Let the room reach the end without restarting an already ended local player.

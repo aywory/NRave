@@ -1,8 +1,7 @@
 import { PLAYBACK_END_WINDOW_SECONDS, positionAt } from '../shared/playback.js'
 import { needsYoutubeMetadata, VIDEO_QUEUE_LIMIT } from '../shared/video-queue.js'
 import { MediaError, selectMedia, selectResumeMedia, videoTitle, videoTitleKey } from './media.js'
-import { detachRoomFiles } from './room-files.js'
-import { changeSource, playbackSnapshot, prepareStart, stagePlayback } from './room-state.js'
+import { changeSource, detachRoomFiles, playbackSnapshot, prepareStart, stagePlayback } from './room-state.js'
 
 export function videoQueueSnapshot(room) {
   return { revision: room.queueRevision ?? 0, items: room.videoQueue ?? [] }
@@ -134,21 +133,26 @@ export function applyVideoQueueAction(room, command, now, lead) {
   return playQueuedVideo(room, index, now, lead)
 }
 
-export function advanceVideoQueue(room, observedRevision, now, observedPosition) {
-  if (room.start || room.upload) return
+export function advanceVideoQueue(room, observedRevision, now, observedPosition, role = room.control?.role ?? 'host') {
+  if (room.start) return
   playbackSnapshot(room, now)
   const { duration, provider } = room.media
   if (duration === null) return
   const state = room.pending.at(-1) ?? room.active
   if (room.endedRevision === state.revision) return
   const atEnd = duration - positionAt(state, now, duration) <= PLAYBACK_END_WINDOW_SECONDS
-  const reportedEnd = provider === 'rutube' && Number.isFinite(observedPosition)
+  // Only the controller can report a RUTUBE ending ahead of the room clock.
+  const reportedEnd = role === (room.control?.role ?? 'host') && provider === 'rutube' && Number.isFinite(observedPosition)
     && Math.abs(duration - observedPosition) <= PLAYBACK_END_WINDOW_SECONDS
   // RUTUBE can send a final pause before notifying the controller that the clip ended.
   const finalPause = reportedEnd && atEnd && !state.playing && state.action === 'pause'
     && (observedRevision === state.revision || observedRevision === state.revision - 1)
   const playingAtEnd = !room.pending.length && state.revision === observedRevision && state.playing && (atEnd || reportedEnd)
   if (!finalPause && !playingAtEnd) return
+  if (room.upload) {
+    room.deferredEnd = { revision: state.revision, observedRevision, observedPosition, role }
+    return { changed: true, deferred: true }
+  }
   const next = room.videoQueue?.findIndex(({ media }) => !needsYoutubeMetadata(media)) ?? -1
   if (next >= 0) return playQueuedVideo(room, next, now)
   if (provider === 'rutube') {
@@ -159,4 +163,15 @@ export function advanceVideoQueue(room, observedRevision, now, observedPosition)
   }
   room.endedRevision = state.revision
   return { changed: true }
+}
+
+// The player emits its completion once. Consume it only if no later command changed the timeline.
+export function cancelRoomUpload(room, now) {
+  const upload = room.upload
+  room.upload = null
+  const end = room.deferredEnd
+  delete room.deferredEnd
+  const queueChange = end && end.revision === (room.pending.at(-1) ?? room.active).revision
+    ? advanceVideoQueue(room, end.observedRevision, now, end.observedPosition, end.role) : undefined
+  return { changed: true, queueChange, previous: { upload, file: queueChange?.files?.file } }
 }

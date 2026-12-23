@@ -41,6 +41,19 @@ export function activeConnection(room, role, id) {
   return room.peers[role]?.id === id || (role === 'host' && room.creationId === id)
 }
 
+// A delayed automatic retry must not displace a tab opened after the HTTP join.
+// The WebSocket subprotocol carries a public marker, never the HTTP connection credential.
+export function canOpenSocket(room, role, protocol) {
+  if (!protocol) return true
+  if (!/^nrave\.resume\.[a-f0-9-]{36}$/.test(protocol)) return false
+  const current = room.peers[role]
+  return !current || protocol === 'nrave.resume.' + current.tabId
+}
+
+export function suggestionFor(room, role) {
+  return role === 'host' ? room.suggestion : null
+}
+
 export function releaseSeat(room, role) {
   const guests = guestSessions(room)
   if (typeof role !== 'string' || !Object.hasOwn(guests, role) || room.peers[role]) return false
@@ -269,6 +282,7 @@ export function clearStart(room, error = null) {
 
 export function stagePlayback(room, action, requestedPosition, observedRevision, now, lead) {
   playbackSnapshot(room, now)
+  delete room.deferredEnd
   const previous = room.pending.at(-1) ?? room.active
   const effectiveAt = Math.max(now + lead, previous.effectiveAt + 1)
   const duration = room.media.duration
@@ -343,6 +357,7 @@ export const START_ERROR = 'Один из плееров ещё загружае
 
 export function changeSource(room, { media, position }, now) {
   clearStart(room)
+  delete room.deferredEnd
   room.waitingFor = null
   const revision = (room.pending.at(-1) ?? room.active).revision + 1
   room.mediaVersion += 1
@@ -352,6 +367,14 @@ export function changeSource(room, { media, position }, now) {
   for (const peer of Object.values(room.peers)) {
     if (peer) updatePlayerReadiness(peer, { ready: false }, now)
   }
+}
+
+export function detachRoomFiles(room) {
+  if (!room.upload && !room.file) return null
+  const files = { upload: room.upload, file: room.file }
+  room.upload = null
+  room.file = null
+  return files
 }
 
 export function emptyChat(epoch) {

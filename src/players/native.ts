@@ -24,6 +24,7 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
   let requestedPlay = false
   let requestedPause = false
   let requestedSeek: number | null = null
+  let seekUnavailable = false
   const isUserSeek = () => requestedSeek === null || Math.abs(video.currentTime - requestedSeek) > 0.1
   let failed = false
   video.addEventListener('loadedmetadata', () => {
@@ -81,7 +82,9 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
       }
       if (video.readyState === HTMLMediaElement.HAVE_ENOUGH_DATA) bufferedAhead = Math.max(bufferedAhead, 0.8)
       const error = video.error || failed
-        ? 'Файл недоступен или его кодек не поддерживается этим браузером.' : null
+        ? 'Файл недоступен или его кодек не поддерживается этим браузером.'
+        : seekUnavailable && (!video.seekable.length || video.seekable.end(video.seekable.length - 1) === 0)
+          ? 'Источник не поддерживает перемотку. Для синхронизации выберите другую ссылку или загрузите файл.' : null
       const mode = video.ended ? 'ended' : video.seeking || (!video.paused && !ready) ? 'buffering'
         : !ready ? 'loading' : video.paused ? 'paused' : 'playing'
       return { ready, seekable, position, duration, mode, error, needsActivation: activation, muted: video.muted,
@@ -107,8 +110,10 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
     },
     seek(position) {
       if (video.currentTime === position) return
-      requestedSeek = position
       video.currentTime = position
+      // A non-seekable source can clamp the target to zero. This is not a user rewind.
+      requestedSeek = video.currentTime
+      seekUnavailable = position > 0.1 && requestedSeek === 0
     },
     setMuted: (value) => { video.muted = value },
     setRate: (rate) => {

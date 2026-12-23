@@ -34,8 +34,13 @@ export function checkPlaybackMessage(room, role, message) {
   if (message.type === 'prepared') return room.start && room.start.id === message.startId ? 'accepted' : 'ignored'
 
   const ownsPlayback = controlsPlayback(room, role, message.controlVersion)
-  if (message.type === 'control' || message.type === 'ended' || message.type === 'skip-wait') return ownsPlayback ? 'accepted' : 'ignored'
-  if (message.type === 'duration' && (role === 'host' || ownsPlayback) && room.media.duration === null
+  const controller = room.control?.role ?? 'host'
+  const peer = room.peers[role]
+  const visibleWitness = room.peers[controller]?.hidden && peer && !peer.hidden && peer.issue !== 'ad' && peer.issue !== 'error'
+    && message.controlVersion === (room.control?.version ?? 0)
+  if (message.type === 'ended') return ownsPlayback || visibleWitness ? 'accepted' : 'ignored'
+  if (message.type === 'control' || message.type === 'skip-wait') return ownsPlayback ? 'accepted' : 'ignored'
+  if (message.type === 'duration' && (role === 'host' || ownsPlayback || visibleWitness) && room.media.duration === null
     && Number.isFinite(message.duration) && message.duration > 0 && message.duration <= MAX_DURATION) return 'accepted'
   return 'ignored'
 }

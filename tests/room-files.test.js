@@ -6,6 +6,43 @@ import { newRoom } from '../server/room-state.js'
 
 const mp4Header = new Uint8Array([0, 0, 0, 12, 0x66, 0x74, 0x79, 0x70, 0, 0, 0, 0])
 
+test('Переподключение во время сборки сохраняет файл для повторного подтверждения', async (t) => {
+  const { handle } = createRoomFileHandler()
+  const bucket = createLocalFileBucket()
+  t.after(() => bucket.close())
+  const room = newRoom('a'.repeat(16), 'host', Date.now())
+  delete room.creationId
+  room.peers.host = { id: 'first' }
+  const id = 'b'.repeat(32)
+  const send = (method, suffix, body, tab = 'first') => {
+    const path = '/api/rooms/' + room.id + '/uploads' + suffix
+    const request = new Request('https://nrave.test' + path, {
+      method, body: body instanceof Uint8Array ? body : JSON.stringify(body), headers: { 'X-Nrave-Connection': tab },
+    })
+    return handle(request, path.match(ROOM_FILE_ROUTE), {
+      bucket, room, session: 'host', createUpload: bucket.createMultipartUpload,
+      apply: (transform) => {
+        // The socket changes between the disk write and committing the room's new source.
+        if (room.upload && bucket.head(room.upload.key)) room.peers.host = { id: 'second' }
+        return transform(room, Date.now())
+      },
+    })
+  }
+  assert.equal((await send('POST', '', { id, name: 'movie.mp4', size: mp4Header.length })).status, 201)
+  const part = await send('PUT', '/' + id + '/1', mp4Header)
+  const body = { parts: [await part.json()] }
+  assert.equal((await send('POST', '/' + id, body)).status, 409)
+  assert.equal(room.media.provider, 'demo')
+  assert.ok(bucket.head(room.upload.key))
+  assert.equal((await send('POST', '/' + id, body)).status, 409)
+  assert.equal((await send('POST', '/' + id, body, 'second')).status, 200)
+  assert.equal((await send('POST', '/' + id, body, 'second')).status, 200)
+  assert.equal(room.mediaVersion, 1)
+  assert.equal(room.upload, null)
+  assert.equal(room.file.id, id)
+  assert.equal(bucket.head(room.file.key).size, mp4Header.length)
+})
+
 test('Загрузка занимает один слот на комнату и до четырёх на сервер', async () => {
   const { handle } = createRoomFileHandler()
   const rooms = Array.from({ length: 5 }, (_, index) => {

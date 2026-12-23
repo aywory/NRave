@@ -2,6 +2,7 @@ import { MAX_DURATION } from '../shared/playback.js'
 import { MAX_UPLOAD_BYTES, UPLOAD_LIMIT_MIB, UPLOAD_PART_BYTES, uploadedVideoTitle, videoFileType } from '../shared/uploads.js'
 import { byteRange } from './byte-range.js'
 import { INACTIVE_TAB, activeConnection, changeSource, roleOf } from './room-state.js'
+import { cancelRoomUpload } from './video-queue.js'
 
 const UPLOAD_ID = /^[a-f0-9]{32}$/
 const FILE_PREFIX = 'room-video/'
@@ -20,14 +21,6 @@ function json(status, body) {
 
 function newStorageKey(room) {
   return FILE_PREFIX + room.expiresAt + '/' + room.id + '/' + crypto.randomUUID()
-}
-
-export function detachRoomFiles(room) {
-  if (!room.upload && !room.file) return null
-  const files = { upload: room.upload, file: room.file }
-  room.upload = null
-  room.file = null
-  return files
 }
 
 async function discard(bucket, action) {
@@ -216,6 +209,9 @@ async function completeUpload(request, bucket, upload, apply) {
   }
 
   const { key } = upload
+  const current = await apply((room) => ({ active: room.upload?.key === key }))
+  if (current?.inactive) return json(409, INACTIVE_TAB)
+  if (!current?.active) return json(409, UPLOAD_MISSING)
   let object
   try {
     object = await bucket.resumeMultipartUpload(key, upload.storageId).complete(parts.map(({ partNumber, etag }) => ({ partNumber, etag })))
@@ -243,6 +239,9 @@ async function completeUpload(request, bucket, upload, apply) {
     }, now)
     return { changed: true, stored: true, sourceChanged: true, previous }
   })
+  // Assembly consumes the parts. Keep the object for a retry by the current tab, but never
+  // publish it for the old connection or retain a cancelled/replaced upload.
+  if (result?.inactive && result.retained) return json(409, INACTIVE_TAB)
   if (!result?.stored) {
     await discard(bucket, (store) => store.delete(key))
     return json(409, UPLOAD_MISSING)
@@ -251,7 +250,7 @@ async function completeUpload(request, bucket, upload, apply) {
   return json(200, { ok: true })
 }
 
-export function createRoomFileHandler({ idleTimeout = 0 } = {}) {
+export function createRoomFileHandler({ idleTimeout = 0, onQueueChange } = {}) {
   const activeUploads = new Set()
   const expiredUploads = new Set()
   let cleanup
@@ -262,15 +261,16 @@ export function createRoomFileHandler({ idleTimeout = 0 } = {}) {
       if (cleanup) return cleanup
       for (const room of rooms) {
         if (room.upload?.idleUntil <= now && !activeUploads.has(room.id)) {
-          expiredUploads.add(room.upload)
-          room.upload = null
+          const { previous, queueChange } = cancelRoomUpload(room, now)
+          expiredUploads.add(previous)
+          if (queueChange) onQueueChange?.(room, queueChange)
         }
       }
       if (!expiredUploads.size) return
 
       // Keep failed deletions for the next sweep, even after a room starts another upload.
-      cleanup = Promise.all([...expiredUploads].map(async (upload) => {
-        if (await discardRoomFiles(bucket, { upload })) expiredUploads.delete(upload)
+      cleanup = Promise.all([...expiredUploads].map(async (files) => {
+        if (await discardRoomFiles(bucket, files)) expiredUploads.delete(files)
       })).finally(() => { cleanup = undefined })
       return cleanup
     },
@@ -293,8 +293,12 @@ async function handleRoomFiles(request, route, {
   const active = (current) => activeConnection(current, role, request.headers.get('X-Nrave-Connection'))
   if (!active(room)) return json(409, INACTIVE_TAB)
   // Receiving or assembling a file can outlive the tab that started it.
-  const apply = (transform, reserve) => store((current, now) =>
-    active(current) ? transform(current, now) : { inactive: true }, reserve)
+  const initialKey = room.upload?.key
+  const apply = (transform, reserve) => store((current, now) => {
+    if (active(current)) return transform(current, now)
+    const retained = initialKey && (current.upload?.key === initialKey || current.file?.key === initialKey)
+    return { inactive: true, retained }
+  }, reserve)
   if (!bucket) return json(503, { error: 'Хранилище видео временно недоступно.' })
 
   let processing = false
@@ -302,11 +306,9 @@ async function handleRoomFiles(request, route, {
     if (!uploadId && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } })
     if (part && request.method !== 'PUT') return new Response(null, { status: 405, headers: { Allow: 'PUT' } })
     if (uploadId && !part && request.method === 'DELETE') {
-      const result = await apply((current) => {
+      const result = await apply((current, now) => {
         if (current.upload?.id !== uploadId) return
-        const previous = { upload: current.upload }
-        current.upload = null
-        return { changed: true, previous }
+        return cancelRoomUpload(current, now)
       })
       if (result?.inactive) return json(409, INACTIVE_TAB)
       await discardRoomFiles(bucket, result?.previous)

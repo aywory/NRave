@@ -128,6 +128,61 @@ test('Если связь оборвалась до смены вкладки, �
   assert.equal((await request('invite', {}, roomHeaders(next, origin))).status(), 200)
 })
 
+test('Запоздалое разрешение на вход не вытесняет новую вкладку при открытии сокета', { timeout: 30_000 }, async (t) => {
+  const { host, context, create } = await setup(t)
+  await create()
+  const approved = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  await host.route('**/join', async (route) => {
+    const response = await route.fetch()
+    approved.resolve(response.status())
+    await release.promise
+    await route.fulfill({ response })
+  }, { times: 1 })
+  await host.evaluate(() => window.dispatchEvent(new Event('offline')))
+  assert.equal(await approved.promise, 200)
+  const next = await context.newPage()
+  await next.goto(host.url())
+  await next.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  release.resolve()
+  await host.locator('#connection[data-state="replaced"]').waitFor({ state: 'attached', timeout: 6000 })
+  assert.equal(await next.locator('#connection').getAttribute('data-state'), 'connected')
+  await host.getByRole('button', { name: 'Смотреть здесь' }).click()
+  await host.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  await next.locator('#connection[data-state="replaced"]').waitFor({ state: 'attached' })
+})
+
+test('Предложенная ссылка до одобрения доступна только ведущему, включая повторный вход', { timeout: 35_000 }, async (t) => {
+  const { host, browser, create, origin, request, invite } = await setup(t)
+  await create()
+  const link = await invite()
+  const sender = await browser.newPage()
+  watchConnection(sender)
+  const observer = await browser.newPage()
+  const received = []
+  observer.on('websocket', (socket) => socket.on('framereceived', ({ payload }) => received.push(JSON.parse(payload.toString()))))
+  for (const page of [sender, observer]) {
+    await page.goto(link)
+    await page.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  }
+  const url = 'https://media.example/first.webm?access=proposal-only'
+  const endpoint = origin + '/api/rooms/' + new URL(host.url()).pathname.split('/')[2]
+  const submit = () => sender.request.post(endpoint + '/suggestion', { data: { url }, headers: roomHeaders(sender, origin) })
+  assert.equal((await submit()).status(), 200)
+  await host.waitForFunction(() => !document.getElementById('source-suggestion').hidden)
+  await observer.reload()
+  await observer.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  assert.equal((await request('suggestion', { url })).status(), 200)
+  await host.waitForFunction(() => document.getElementById('source-suggestion').hidden)
+  assert.ok(received.filter(({ type }) => type === 'resumed').length >= 2)
+  assert.ok(!JSON.stringify(received).includes('proposal-only'))
+  assert.equal((await submit()).status(), 200)
+  assert.equal((await request('queue', { action: 'add', url })).status(), 200)
+  await observer.waitForFunction(() => document.querySelector('#queue-items')?.children.length === 1)
+  assert.ok(received.some((message) => message.type === 'video-queue' && message.queue.items[0]?.media.url === url))
+  assert.ok(!received.some((message) => message.suggestion?.url))
+})
+
 test('Освобождение места отменяет старую ссылку и сохраняет авторство', { timeout: 45_000 }, async (t) => {
   const { host, browser, create, invite, request, origin } = await setup(t)
   const released = Promise.withResolvers()
@@ -216,6 +271,53 @@ test('Запуск файла ждёт общего старта, а ответ 
     const v = document.querySelector('#room-video')
     return v?.paused && !v.seeking && Math.abs(v.currentTime - 25) < 0.1
   })
+})
+
+test('Очередь переключается один раз у двух гостей в отсутствие ведущего и синхронизируется при возврате', { timeout: 45_000 }, async (t) => {
+  const { host, browser, create, request, invite, origin } = await setup(t)
+  const guests = [await browser.newPage(), await browser.newPage()]
+  const pages = [host, ...guests]
+  const controls = []
+  host.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
+    const message = JSON.parse(payload.toString())
+    if (message.type === 'control') controls.push(message.action)
+  }))
+  for (const page of pages) {
+    await page.route('https://media.example/**', async (route) => {
+      const response = await route.fetch({ url: origin + '/demo.webm' })
+      await route.fulfill({ response })
+    })
+  }
+  await create()
+  const link = await invite()
+  await Promise.all(guests.map((page) => page.goto(link)))
+  await Promise.all(pages.map((page) => page.waitForFunction(() =>
+    document.querySelector('#member-count')?.textContent === '3 / 3' && document.querySelector('#room-video')?.readyState >= 3)))
+  for (const name of ['next', 'last']) {
+    assert.equal((await request('queue', { action: 'add', url: 'https://media.example/' + name + '.webm' })).status(), 200)
+  }
+  const hidden = (value) => host.evaluate((hidden) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: hidden ? 'hidden' : 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, value)
+  await host.locator('#room-video').evaluate((video) => { video.currentTime = video.duration - 3 })
+  await Promise.all(guests.map((page) => page.waitForFunction(() => document.querySelector('#room-video')?.currentTime > 56)))
+  await host.locator('#room-video').evaluate((video) => video.play().catch(() => {}))
+  await Promise.all(guests.map((page) => page.waitForFunction(() => !document.querySelector('#room-video').paused)))
+  await hidden(true)
+  const started = (page) => page.waitForFunction(() => {
+    const video = document.querySelector('#room-video')
+    return video?.currentSrc.endsWith('/next.webm') && !video.paused && video.currentTime > 1.5
+      && document.querySelector('#queue-items')?.children.length === 1
+  })
+  await Promise.all(guests.map(started))
+  assert.equal(await host.locator('#room-video').evaluate((video) => video.paused), true)
+  await hidden(false)
+  await started(host)
+  const positions = await Promise.all(pages.map((page) => page.locator('#room-video').evaluate((video) => video.currentTime)))
+  assert.ok(Math.max(...positions) - Math.min(...positions) < 1, 'Возврат на позицию группы')
+  assert.deepEqual(controls, ['seek', 'play'])
 })
 
 test('Загрузка повторяет отклонённую часть после переподключения той же вкладки', { timeout: 35_000 }, async (t) => {

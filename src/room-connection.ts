@@ -28,6 +28,7 @@ export class RoomConnection {
   private lastResumeAt = -Infinity
   private checkingMembership = false
   private previousConnection?: string
+  private previousTab?: string
   private chatCursor: ChatCursor | null = null
   private profile = normalizeRoomProfile()
   private retries = 0
@@ -65,6 +66,7 @@ export class RoomConnection {
   reconnect() {
     if (this.status === 'replaced') {
       this.previousConnection = undefined
+      this.previousTab = undefined
       this.status = 'reconnecting'
     }
     this.requestSync()
@@ -98,7 +100,8 @@ export class RoomConnection {
     if (this.socket || this.status === 'closed' || this.status === 'removed' || this.status === 'replaced') return
     window.clearTimeout(this.reconnectTimer)
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const socket = new WebSocket(`${protocol}//${location.host}/api/rooms/${this.roomId}/socket`)
+    const url = `${protocol}//${location.host}/api/rooms/${this.roomId}/socket`
+    const socket = this.previousTab ? new WebSocket(url, 'nrave.resume.' + this.previousTab) : new WebSocket(url)
     this.socket = socket
     this.chatCursor = null
     this.callbacks.onConnecting()
@@ -129,6 +132,7 @@ export class RoomConnection {
           this.updateClock(message.clientTime, message.serverTime)
           const restoring = this.status !== 'connected'
           this.previousConnection = message.connectionId
+          this.previousTab = message.tabId
           setRoomConnection(message.connectionId)
           this.status = 'connected'
           if (restoring) {

@@ -169,6 +169,7 @@ test('Выбор на площадке открывает первый роли�
         let position = 0, lastPlayed = 0
         let started = false
         let playCount = 0
+        let previousCompletionPending = false
         document.body.dataset.videoId = videoId
         function clock() { return position + (lastPlayed ? (performance.now() - lastPlayed) / 1000 : 0) }
         function time() {
@@ -197,6 +198,8 @@ test('Выбор на площадке открывает первый роли�
           const { type, data } = JSON.parse(event.data)
           if (type === 'player:play' && started && !lastPlayed) play()
           else if (type === 'player:changeVideo') {
+            // An untagged completion for the previous video can arrive after the new decoder is ready.
+            previousCompletionPending = true
             videoId = data.id
             position = 0
             lastPlayed = 0
@@ -211,6 +214,10 @@ test('Выбор на площадке открывает первый роли�
             lastPlayed = 0
             document.body.dataset.playing = 'false'
             send('player:changeState', { state: 'pause' })
+            if (previousCompletionPending) {
+              previousCompletionPending = false
+              setTimeout(() => send('player:changeState', { state: 'completed' }), 60)
+            }
           } else if (type === 'player:setCurrentTime') {
             position = data.time
             if (lastPlayed) lastPlayed = performance.now()
@@ -286,6 +293,8 @@ test('Выбор на площадке открывает первый роли�
   await Promise.all(frames.map((frame) => waitForSharedPlayback(frame, rutubeId)))
   t.diagnostic('После окончания тестового видео RUTUBE автоматически запустился у ведущего и гостя.')
   await Promise.all(frames.map((frame) => waitForSharedPlayback(frame, nextRutubeId)))
+  await Promise.all(frames.map((frame) => frame.waitForFunction((id) =>
+    document.body.dataset.videoId === id && Number(document.body.dataset.position) >= 1, nextRutubeId, { timeout: 5000 })))
   assert.equal(await hostStage.getAttribute('data-blocked-during-start'), null)
   t.diagnostic('Следующий ролик RUTUBE запустился у обоих внутри прежнего плеера.')
 })

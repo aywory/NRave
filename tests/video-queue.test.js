@@ -1,13 +1,55 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { MediaError, youtubeMetadataLookup } from '../server/media.js'
-import { newRoom, stagePlayback } from '../server/room-state.js'
-import { advanceVideoQueue, applyVideoQueueAction, readVideoQueueAction, restoreVideoQueue } from '../server/video-queue.js'
+import { changeSource, newRoom, stagePlayback } from '../server/room-state.js'
+import { checkPlaybackMessage } from '../server/room-commands.js'
+import { advanceVideoQueue, applyVideoQueueAction, cancelRoomUpload, readVideoQueueAction, restoreVideoQueue } from '../server/video-queue.js'
 import { saveableQueue } from '../shared/video-queue.js'
 
 const youtubeId = 'M7lc1UVf-VE'
 const youtube = { url: 'https://www.youtube.com/watch?v=' + youtubeId, title: 'Сохранённое название', position: 24 }
 const file = { url: 'https://media.example/next.mp4', title: 'MP4 · media.example', position: 12 }
+
+test('Видимый участник подтверждает только естественное окончание при скрытом управляющем', () => {
+  const room = newRoom('room', 'host', 0)
+  room.control = { role: 'guest', version: 2 }
+  room.peers = { host: {}, guest: { hidden: true }, 'guest-2': {} }
+  const end = { type: 'ended', mediaVersion: 0, controlVersion: 2, observedRevision: 1 }
+  assert.equal(checkPlaybackMessage(room, 'guest-2', end), 'accepted')
+  assert.equal(checkPlaybackMessage(room, 'guest-2', { ...end, controlVersion: 1 }), 'ignored')
+  assert.equal(checkPlaybackMessage(room, 'guest-2', { ...end, type: 'control', action: 'play' }), 'ignored')
+  room.peers.guest.hidden = false
+  assert.equal(checkPlaybackMessage(room, 'guest-2', end), 'ignored')
+  room.peers.guest.hidden = true
+  room.peers['guest-2'].issue = 'ad'
+  assert.equal(checkPlaybackMessage(room, 'guest-2', end), 'ignored')
+  room.peers['guest-2'].issue = null
+  room.media = { provider: 'rutube', duration: 60 }
+  room.videoQueue = [{ id: 'next', media: { provider: 'file', duration: null }, position: 0 }]
+  stagePlayback(room, 'play', 0, 0, 0, 0)
+  assert.equal(advanceVideoQueue(room, 1, 100, 60, 'guest-2'), undefined)
+  stagePlayback(room, 'pause', 59.9, 1, 200, 0)
+  assert.equal(advanceVideoQueue(room, 2, 300, 60, 'guest-2'), undefined)
+  assert.equal(room.videoQueue.length, 1)
+})
+
+test('Отложенное окончание переживает отмену загрузки, но не перемотку или смену видео', async () => {
+  for (const action of ['cancel', 'seek', 'replace']) {
+    const room = newRoom('room', 'host', 0)
+    room.upload = { id: 'upload' }
+    room.videoQueue = await restoreVideoQueue([file, file])
+    stagePlayback(room, 'play', 59, 0, 0, 0)
+    assert.ok(advanceVideoQueue(room, 1, 1500)?.deferred)
+    assert.equal(room.videoQueue.length, 2)
+    if (action === 'seek') stagePlayback(room, 'seek', 10, 1, 1550, 0)
+    if (action === 'replace') changeSource(room, { media: { provider: 'file', duration: null }, position: 0 }, 1550)
+    const result = cancelRoomUpload(room, 1600)
+    assert.equal(result.previous.upload.id, 'upload')
+    assert.equal(room.videoQueue.length, action === 'cancel' ? 1 : 2)
+    assert.equal(Boolean(result.queueChange?.sourceChanged), action === 'cancel')
+    assert.equal(advanceVideoQueue(room, 1, 1700), undefined)
+  }
+})
 
 test('Очередь сохраняет ролик и таймкод при временном сбое YouTube', async () => {
   let youtubeAvailable = false

@@ -3,11 +3,11 @@ import { createRoomLimiter, REQUEST_LIMITED } from './room-limits.js'
 import { saveableQueue } from '../shared/video-queue.js'
 import { createVideoTitleLookup, MediaError, parseMediaLink, resolveVideoTitles, selectMedia, selectResumeMedia, youtubeMetadataLookup } from './media.js'
 import { ROOM_MESSAGE_LIMIT, checkControlCommand, checkPlaybackMessage, parseRoomCommand, roomMessageTooLarge } from './room-commands.js'
-import { ROOM_FILE_ROUTE, createRoomFileHandler, detachRoomFiles, discardRoomFiles, sweepExpiredFiles } from './room-files.js'
+import { ROOM_FILE_ROUTE, createRoomFileHandler, discardRoomFiles, sweepExpiredFiles } from './room-files.js'
 import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INACTIVE_TAB, INVITE_REQUIRED, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, SEAT_UNAVAILABLE, START_ERROR,
-  activeConnection, manageInvite, releaseSeat, skipWait,
+  activeConnection, canOpenSocket, detachRoomFiles, manageInvite, releaseSeat, skipWait, suggestionFor,
   addChatMessage, changeSource, chatUpdatesSince, clearStart, joinRoom, newRoom,
   playbackSnapshot, prepareStart, presence, removeFromStart, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
@@ -278,17 +278,20 @@ async function roomAction(request, env, id, operation, session, context) {
   return result ? result.response ?? json(200, { ok: true }) : json(404, ROOM_ENDED)
 }
 
-async function openSocket(db, bucket, id, session) {
+async function openSocket(db, bucket, id, session, protocol) {
   const connectionId = token(12)
+  const tabId = crypto.randomUUID()
   const connected = await updateRoom(db, id, (room, now) => {
     const role = roleOf(room, session)
     if (!role) return
+    if (!canOpenSocket(room, role, protocol)) return { replaced: true }
     const expiresAt = now + PEER_LEASE
-    room.peers[role] = { id: connectionId, ready: false, rtt: 0, expiresAt }
+    room.peers[role] = { id: connectionId, tabId, ready: false, rtt: 0, expiresAt }
     if (role === (room.control?.role ?? 'host')) room.pauseAt = null
     if (role === 'host') delete room.creationId
     return { changed: true, role, expiresAt }
   })
+  if (connected?.replaced) return json(409, INACTIVE_TAB)
   if (!connected?.role) return json(403, INVITE_REQUIRED)
 
   const { role } = connected
@@ -319,14 +322,14 @@ async function openSocket(db, bucket, id, session) {
     const now = Date.now()
     const timeline = playbackSnapshot(room, now)
     const members = presence(room, now)
-    const suggestion = { type: 'suggestion', suggestion: room.suggestion }
+    const suggestion = { type: 'suggestion', suggestion: suggestionFor(room, role) }
     const videos = videoQueueSnapshot(room)
     const timelineText = JSON.stringify(timeline)
     const presenceText = JSON.stringify(members)
     const suggestionText = JSON.stringify(suggestion)
     if (resume) {
-      send({ type: 'resumed', id: resume.id, connectionId, clientTime: resume.clientTime, serverTime: now,
-        timeline, presence: members, suggestion: room.suggestion, queue: videos, pollInterval: POLL_INTERVAL })
+      send({ type: 'resumed', id: resume.id, connectionId, tabId, clientTime: resume.clientTime, serverTime: now,
+        timeline, presence: members, suggestion: suggestion.suggestion, queue: videos, pollInterval: POLL_INTERVAL })
     } else {
       if (timelineText !== lastTimeline) send(timeline)
       if (presenceText !== lastPresence) send(members)
@@ -394,7 +397,7 @@ async function openSocket(db, bucket, id, session) {
         }
         return { changed: touch, response: playbackSnapshot(room, time) }
       }
-      if (message.type === 'ended') return advanceVideoQueue(room, message.observedRevision, time, message.position) ?? { changed: touch }
+      if (message.type === 'ended') return advanceVideoQueue(room, message.observedRevision, time, message.position, role) ?? { changed: touch }
       if (message.type === 'ready') {
         const changed = updatePlayerReadiness(peer, message, time)
         if (changed && Number.isFinite(message.rtt)) peer.rtt = Math.min(1500, Math.max(0, message.rtt))
@@ -465,7 +468,7 @@ async function openSocket(db, bucket, id, session) {
     }).catch(() => {})
     queue = queue.then(release)
   })
-  return new Response(null, { status: 101, webSocket: client })
+  return new Response(null, { status: 101, webSocket: client, headers: protocol ? { 'Sec-WebSocket-Protocol': protocol } : {} })
 }
 
 export async function handleRoomRequest(request, env, url, context) {
@@ -507,7 +510,7 @@ export async function handleRoomRequest(request, env, url, context) {
       })
     }
     if (!route) return json(404, { error: 'Этот адрес недоступен.' })
-    if (upgrade) return await openSocket(env.DB, env.BUCKET, route[1], session)
+    if (upgrade) return await openSocket(env.DB, env.BUCKET, route[1], session, request.headers.get('Sec-WebSocket-Protocol'))
     return await roomAction(request, env, route[1], route[2], session, context)
   } catch (error) {
     if (error instanceof MediaError) return json(error.status, { error: error.message })

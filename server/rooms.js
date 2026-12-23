@@ -9,11 +9,11 @@ import { createRoomLimiter, REQUEST_LIMITED } from './room-limits.js'
 import { createLocalFileBucket } from './local-files.js'
 import { MediaError, parseMediaLink, resolveVideoTitles, selectMedia, selectResumeMedia } from './media.js'
 import { ROOM_MESSAGE_LIMIT, checkControlCommand, checkPlaybackMessage, parseRoomCommand } from './room-commands.js'
-import { ROOM_FILE_ROUTE, createRoomFileHandler, detachRoomFiles, discardRoomFiles } from './room-files.js'
+import { ROOM_FILE_ROUTE, createRoomFileHandler, discardRoomFiles } from './room-files.js'
 import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INACTIVE_TAB, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, SEAT_UNAVAILABLE, START_ERROR,
-  activeConnection, manageInvite, releaseSeat, skipWait,
+  activeConnection, canOpenSocket, detachRoomFiles, manageInvite, releaseSeat, skipWait, suggestionFor,
   addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, joinRoom, newRoom,
   playbackSnapshot as snapshotAt, prepareStart, presence, removeFromStart, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
@@ -79,8 +79,8 @@ function startTogether(room, position, observedRevision) {
   broadcast(room, playbackSnapshot(room, now))
 }
 
-function suggestionMessage(room) {
-  return { type: 'suggestion', suggestion: room.suggestion }
+function publishSuggestion(room) {
+  send(room.peers.host, { type: 'suggestion', suggestion: room.suggestion })
 }
 
 function publishQueueChange(room, result) {
@@ -91,7 +91,7 @@ function publishQueueChange(room, result) {
   if (result.sourceChanged || result.playbackChanged) broadcast(room, playbackSnapshot(room))
   if (result.sourceChanged) broadcast(room, presence(room))
   broadcast(room, { type: 'video-queue', queue: videoQueueSnapshot(room) })
-  if (result.suggestionChanged) broadcast(room, suggestionMessage(room))
+  if (result.suggestionChanged) publishSuggestion(room)
 }
 
 export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTitle, storage, reportMetrics) {
@@ -117,7 +117,9 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
   const checkpoint = storage && setInterval(() => storage.flush().catch(reportStorageError), 5000).unref()
   const sockets = new WebSocketServer({ noServer: true, maxPayload: ROOM_MESSAGE_LIMIT })
   const bucket = createLocalFileBucket(undefined, storage)
-  const { handle: handleRoomFiles, expireIdleUploads } = createRoomFileHandler({ idleTimeout: 5 * 60_000 })
+  const { handle: handleRoomFiles, expireIdleUploads } = createRoomFileHandler({
+    idleTimeout: 5 * 60_000, onQueueChange: publishQueueChange,
+  })
 
   function closeRoom(room) {
     rooms.delete(room.id)
@@ -163,6 +165,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
           const room = getRoom(id)
           if (!room) return null
           const result = transform(room, playbackTime()) ?? {}
+          if (result.queueChange) publishQueueChange(room, result.queueChange)
           if (result.sourceChanged) {
             broadcast(room, playbackSnapshot(room))
             broadcast(room, presence(room))
@@ -265,7 +268,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
           return sendJson(response, error.status, { error: error.message })
         }
       }
-      broadcast(room, suggestionMessage(room))
+      publishSuggestion(room)
       return sendJson(response, 200, { ok: true })
     }
 
@@ -306,7 +309,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
       refreshVideoTitles(room, [room.media])
       if (typeof input?.url === 'string' && input.url.trim() === room.suggestion?.url) {
         room.suggestion = null
-        broadcast(room, suggestionMessage(room))
+        publishSuggestion(room)
       }
       await discardRoomFiles(bucket, files)
       return sendJson(response, 200, { ok: true })
@@ -349,7 +352,8 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
 
   function connect(socket, room, role) {
     const peer = {
-      socket, id: randomBytes(18).toString('base64url'), ready: false, pongAt: performance.now(), pingAt: 0, rtt: 0,
+      socket, id: randomBytes(18).toString('base64url'), tabId: crypto.randomUUID(),
+      ready: false, pongAt: performance.now(), pingAt: 0, rtt: 0,
     }
     let controlState
     const previous = room.peers[role]
@@ -404,8 +408,8 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
       } else if (message.type === 'resume') {
         const now = playbackTime()
         send(peer, {
-          type: 'resumed', id: message.id, connectionId: peer.id, clientTime: message.clientTime, serverTime: now,
-          timeline: playbackSnapshot(room, now), presence: presence(room), suggestion: room.suggestion, queue: videoQueueSnapshot(room),
+          type: 'resumed', id: message.id, connectionId: peer.id, tabId: peer.tabId, clientTime: message.clientTime, serverTime: now,
+          timeline: playbackSnapshot(room, now), presence: presence(room), suggestion: suggestionFor(room, role), queue: videoQueueSnapshot(room),
         })
         send(peer, roomProfiles(room))
         send(peer, { type: 'chat-snapshot', chat: chatSnapshot(room) })
@@ -447,8 +451,8 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
             broadcast(room, playbackSnapshot(room))
           } else send(peer, playbackSnapshot(room))
         } else if (message.type === 'ended') {
-          const result = advanceVideoQueue(room, message.observedRevision, playbackTime(), message.position)
-          if (result) {
+          const result = advanceVideoQueue(room, message.observedRevision, playbackTime(), message.position, role)
+          if (result && !result.deferred) {
             publishQueueChange(room, result)
             if (result.sourceChanged) refreshVideoTitles(room, [room.media])
             void discardRoomFiles(bucket, result.files)
@@ -500,6 +504,10 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     const role = room && cookie && roleOf(room, digest(cookie))
     if (!role || !isAllowedOrigin(request.headers.origin)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+      return
+    }
+    if (!canOpenSocket(room, role, request.headers['sec-websocket-protocol'])) {
+      socket.end('HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
       return
     }
     sockets.handleUpgrade(request, socket, head, (webSocket) => connect(webSocket, room, role))
