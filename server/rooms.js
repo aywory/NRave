@@ -19,6 +19,8 @@ import {
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
 } from './room-state.js'
 
+const ROOM_LIMIT = 100
+
 function playbackTime() {
   return performance.timeOrigin + performance.now()
 }
@@ -96,8 +98,11 @@ function publishQueueChange(room, result) {
 
 export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTitle, storage, reportMetrics) {
   const rooms = storage?.rooms ?? new Map()
+  // Revisions are comparable only within a run. A recovered snapshot can predate the last broadcast.
+  const serverRun = crypto.randomUUID()
   const allowRequest = createRoomLimiter()
   let measurements = {}
+  let capacityRejections = 0
   function measureRoom(room) {
     if (!reportMetrics) return
     room.measure = (event, delay = 0) => {
@@ -109,8 +114,13 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
   }
   for (const room of rooms.values()) measureRoom(room)
   const metricsTimer = reportMetrics && setInterval(() => {
-    if (Object.keys(measurements).length) reportMetrics(measurements)
+    let active = 0
+    for (const room of rooms.values()) {
+      if (Object.values(room.peers).some((peer) => peer?.socket.readyState === WebSocket.OPEN)) active++
+    }
+    reportMetrics({ ...measurements, rooms: { active, empty: rooms.size - active, limit: ROOM_LIMIT, rejected: capacityRejections } })
     measurements = {}
+    capacityRejections = 0
   }, 60_000).unref()
   let closing = false
   const reportStorageError = (error) => console.error('NRAVE room storage failed', error.code ?? error.name)
@@ -208,7 +218,14 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
         if (!(error instanceof MediaError)) throw error
         return sendJson(response, error.status, { error: error.message })
       }
-      if (rooms.size >= 100) return sendJson(response, 503, { error: 'Достигнут предел открытых комнат.' })
+      if (rooms.size >= ROOM_LIMIT) {
+        // Expired rooms can still be waiting for the next heartbeat.
+        for (const id of rooms.keys()) getRoom(id)
+        if (rooms.size >= ROOM_LIMIT) {
+          capacityRejections++
+          return sendJson(response, 503, { error: 'Достигнут предел открытых комнат.' })
+        }
+      }
       const id = randomBytes(12).toString('base64url')
       const now = playbackTime()
       const room = newRoom(id, session, now, Date.now())
@@ -408,7 +425,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
       } else if (message.type === 'resume') {
         const now = playbackTime()
         send(peer, {
-          type: 'resumed', id: message.id, connectionId: peer.id, tabId: peer.tabId, clientTime: message.clientTime, serverTime: now,
+          type: 'resumed', id: message.id, connectionId: peer.id, tabId: peer.tabId, serverRun, clientTime: message.clientTime, serverTime: now,
           timeline: playbackSnapshot(room, now), presence: presence(room), suggestion: suggestionFor(room, role), queue: videoQueueSnapshot(room),
         })
         send(peer, roomProfiles(room))

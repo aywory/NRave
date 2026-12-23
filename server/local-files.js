@@ -30,7 +30,7 @@ export function createLocalFileBucket(limit = ROOM_FILES_LIMIT, storage) {
   const objects = storage?.files ?? new Map()
 
   function reservedBytes() {
-    let bytes = 0
+    let bytes = storage?.isolatedBytes ?? 0
     for (const upload of uploads.values()) bytes += 2 * upload.size
     for (const object of objects.values()) bytes += object.parts.length ? object.peakSize : object.size
     return bytes

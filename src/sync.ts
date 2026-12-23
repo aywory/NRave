@@ -45,6 +45,7 @@ const PEER_POSITION_INTERVAL_MS = 800
 
 export class RoomPlayer {
   readonly connection: RoomConnection
+  private serverRun?: string
   private timeline: PlaybackTimeline | null = null
   private members: Presence | null = null
   private media: MediaSource = DEMO_MEDIA
@@ -87,7 +88,7 @@ export class RoomPlayer {
     private onView: (view: PlayerView) => void,
     private onPresence: (presence: Presence) => void,
     private onSuggestion: (suggestion: Suggestion | null) => void,
-    private onQueue: (queue: VideoQueue) => void,
+    private onQueue: (queue: VideoQueue, reset?: boolean) => void,
     private onChat: (update: ChatUpdate) => void,
   ) {
     try { this.youtubeConsent = localStorage.getItem('nrave-youtube-consent') === '1' } catch { /* Playable for this visit. */ }
@@ -164,7 +165,20 @@ export class RoomPlayer {
   }
 
   private resume(message: ResumedMessage, restoring: boolean) {
-    if (restoring) {
+    const restarted = this.serverRun !== undefined && message.serverRun !== undefined && this.serverRun !== message.serverRun
+    this.serverRun = message.serverRun
+    if (restarted) {
+      // A different source can have the same version after a rollback. Recreate the player as well.
+      this.timeline = null
+      this.mediaVersion = -1
+      this.rutubeSeekRetryRevision = -1
+      this.rutubeRestartRevision = -1
+      this.rutubeWarmupRetryVersion = -1
+      this.skippedWarmupVersion = -1
+      this.lastRutubeSample = null
+      this.resumeBufferWaitSince = null
+    }
+    if (restoring || restarted) {
       this.lastReadySent = null
       this.nativeRequest = null
       this.appliedRevision = -1
@@ -176,7 +190,7 @@ export class RoomPlayer {
     this.members = message.presence
     this.onPresence(message.presence)
     this.onSuggestion(message.suggestion)
-    if (message.queue) this.onQueue(message.queue)
+    if (message.queue) this.onQueue(message.queue, restarted)
     this.applyTimeline(message.timeline)
   }
 

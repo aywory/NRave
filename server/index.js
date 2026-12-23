@@ -119,12 +119,18 @@ export async function startServer({
     response.writeHead(404).end()
   }
 
+  const preconnections = new Set()
   const server = createServer((request, response) => {
+    preconnections.delete(request.socket)
     respond(request, response).catch((error) => {
       console.error('Ошибка запроса NRAVE.', error.message)
       if (!response.headersSent) response.writeHead(500)
       response.end()
     })
+  })
+  server.on('connection', (socket) => {
+    preconnections.add(socket)
+    socket.once('close', () => preconnections.delete(socket))
   })
 
   if (dev) {
@@ -132,6 +138,7 @@ export async function startServer({
     vite = await createViteServer({ root, appType: 'custom', server: { middlewareMode: true, hmr: { server } } })
   }
   server.on('upgrade', (request, socket, head) => {
+    preconnections.delete(socket)
     if (request.url?.startsWith('/api/')) rooms.upgrade(request, socket, head)
     else if (!vite) socket.destroy()
   })
@@ -140,7 +147,11 @@ export async function startServer({
     downloads.close()
     const closeHttp = async () => {
       await vite?.close()
-      if (server.listening) await new Promise((done) => server.close(done))
+      if (server.listening) await new Promise((done) => {
+        server.close(done)
+        // Browser preconnects have no HTTP request and can otherwise hold up a restart.
+        for (const socket of preconnections) socket.destroy()
+      })
     }
     await Promise.all([rooms.close(), closeHttp()])
   }

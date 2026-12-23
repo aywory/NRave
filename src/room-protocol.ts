@@ -18,7 +18,7 @@ export type RoomUpdate = (PlaybackTimeline & { type: 'timeline' }) | Presence | 
   | { type: 'suggestion'; suggestion: Suggestion | null }
   | { type: 'video-queue'; queue: VideoQueue }
 
-export type ResumedMessage = { type: 'resumed'; id: number; connectionId: string; tabId?: string; clientTime: number; serverTime: number; timeline: PlaybackTimeline; presence: Presence; suggestion: Suggestion | null; queue?: VideoQueue; pollInterval?: number }
+export type ResumedMessage = { type: 'resumed'; id: number; connectionId: string; tabId?: string; serverRun?: string; clientTime: number; serverTime: number; timeline: PlaybackTimeline; presence: Presence; suggestion: Suggestion | null; queue?: VideoQueue; pollInterval?: number }
 
 export type ServerMessage = RoomUpdate | ResumedMessage
   | { type: 'replaced' }

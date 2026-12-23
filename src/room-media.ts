@@ -303,12 +303,13 @@ export function bindRoomMedia(
       pickerToggle.title = value ? 'Видео · гость предложил видео' : pickerTitle
       pickerToggle.classList.toggle('has-suggestion', Boolean(value))
     },
-    setQueue(value: VideoQueue) {
-      if (value.revision <= queue.revision) return
-      const sameItems = value.items.length === queue.items.length
+    setQueue(value: VideoQueue, reset = false) {
+      if (!reset && value.revision <= queue.revision) return
+      const replaceSaved = reset && (queue.revision > 0 || queue.items.length > 0)
+      const sameItems = !reset && value.items.length === queue.items.length
         && value.items.every(({ id }, index) => id === queue.items[index].id)
       queue = value
-      if (host) saveQueue(roomId, saveableQueue(value.items), value.revision > 0 || value.items.length > 0)
+      if (host) saveQueue(roomId, saveableQueue(value.items), replaceSaved || value.revision > 0 || value.items.length > 0)
       count.textContent = String(value.items.length)
       count.hidden = !value.items.length
       empty.hidden = Boolean(value.items.length)

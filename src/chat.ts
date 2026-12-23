@@ -742,6 +742,10 @@ export function bindChat(
         const sequence = update.chat.messages.at(-1)?.sequence ?? 0
         const hasNewMessages = sequence > lastSequence
         const sameMessages = !reset && sequence === lastSequence && update.chat.messages.length === messages.size
+          && update.chat.messages.every((entry) => {
+            const old = messages.get(entry.sequence)?.entry
+            return old?.id === entry.id && old.role === entry.role && old.text === entry.text
+          })
         lastSequence = sequence
         if (sameMessages) {
           for (const entry of update.chat.messages) applyReactions(entry.sequence, entry.reactions)
@@ -760,9 +764,14 @@ export function bindChat(
           input.value = ''
           setReply(null)
           showFeedback('')
-        } else if (pending) {
-          const delivered = update.chat.messages.find((entry) => entry.id === pending?.id && entry.role === role)
+        } else {
+          const delivered = pending && update.chat.messages.find((entry) => entry.id === pending?.id && entry.role === role)
           if (delivered) confirmDelivery(delivered)
+          if (replying && messages.get(replying.sequence)?.entry.id !== replying.id) {
+            clearPending()
+            setReply(null)
+            showFeedback('Исходное сообщение больше недоступно. Текст ответа сохранён.')
+          }
         }
         if (atBottom) {
           if (!sameMessages || !scrollFrame) scrollToBottom()
