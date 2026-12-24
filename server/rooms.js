@@ -13,7 +13,7 @@ import { ROOM_FILE_ROUTE, createRoomFileHandler, discardRoomFiles } from './room
 import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INACTIVE_TAB, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, SEAT_UNAVAILABLE, START_ERROR,
-  activeConnection, canOpenSocket, detachRoomFiles, manageInvite, releaseSeat, skipWait, suggestionFor,
+  activeConnection, canOpenSocket, detachRoomFiles, disconnectPlaybackPeer, manageInvite, releaseSeat, skipWait, suggestionFor,
   addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, joinRoom, newRoom,
   playbackSnapshot as snapshotAt, prepareStart, presence, removeFromStart, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
@@ -390,24 +390,12 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     })
     socket.on('close', () => {
       if (closing || room.peers[role] !== peer) return
-      room.peers[role] = null
       if (rooms.get(room.id) !== room) return
+      const { pause, timelineChanged } = disconnectPlaybackPeer(room, role)
       broadcast(room, presence(room))
-      const controls = role === room.control.role
-      let timelineChanged = Boolean(room.waitingFor && (controls || room.waitingFor === role))
-      if (timelineChanged) room.waitingFor = null
-      if (room.start) {
-        if (controls) {
-          clearStart(room)
-          timelineChanged = true
-        } else {
-          removeFromStart(room, role)
-          finishStart(room)
-          timelineChanged ||= Boolean(room.start)
-        }
-      }
-      if (timelineChanged) broadcast(room, playbackSnapshot(room))
-      if (controls) {
+      if (room.start?.waiting.length === 0) finishStart(room)
+      else if (timelineChanged) broadcast(room, playbackSnapshot(room))
+      if (pause) {
         room.controllerGraceTimer = setTimeout(() => {
           if (room.peers[room.control.role] || !getRoom(room.id)) return
           playbackSnapshot(room)
@@ -463,7 +451,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
         if (validation !== 'accepted') return
 
         if (message.type === 'transfer-control') {
-          if (setPlaybackController(room, message.role, message.controlVersion, message.guestEpoch)) {
+          if (setPlaybackController(room, message.role, message.controlVersion, message.guestEpoch, playbackTime())) {
             clearTimeout(room.controllerGraceTimer)
             broadcast(room, playbackSnapshot(room))
           } else send(peer, playbackSnapshot(room))

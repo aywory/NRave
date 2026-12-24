@@ -7,7 +7,7 @@ import { ROOM_FILE_ROUTE, createRoomFileHandler, discardRoomFiles, sweepExpiredF
 import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INACTIVE_TAB, INVITE_REQUIRED, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, SEAT_UNAVAILABLE, START_ERROR,
-  activeConnection, canOpenSocket, detachRoomFiles, manageInvite, releaseSeat, skipWait, suggestionFor,
+  activeConnection, canOpenSocket, detachRoomFiles, disconnectPlaybackPeer, manageInvite, releaseSeat, skipWait, suggestionFor,
   addChatMessage, changeSource, chatUpdatesSince, clearStart, joinRoom, newRoom,
   playbackSnapshot, prepareStart, presence, removeFromStart, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
@@ -79,16 +79,8 @@ function finishStart(room, now) {
 }
 
 function disconnectPeer(room, role, now) {
-  room.peers[role] = null
-  const controls = role === (room.control?.role ?? 'host')
-  if (controls || room.waitingFor === role) room.waitingFor = null
-  if (controls) {
-    room.pauseAt = now + CONTROLLER_GRACE
-    clearStart(room)
-  } else {
-    removeFromStart(room, role)
-    finishStart(room, now)
-  }
+  if (disconnectPlaybackPeer(room, role).pause) room.pauseAt = now + CONTROLLER_GRACE
+  else finishStart(room, now)
 }
 
 function nextRoomUpdate(room) {
@@ -391,7 +383,7 @@ async function openSocket(db, bucket, id, session, protocol) {
       if (validation !== 'accepted') return { changed: touch }
 
       if (message.type === 'transfer-control') {
-        if (setPlaybackController(room, message.role, message.controlVersion, message.guestEpoch)) {
+        if (setPlaybackController(room, message.role, message.controlVersion, message.guestEpoch, time)) {
           room.pauseAt = null
           return { changed: true }
         }

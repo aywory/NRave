@@ -7,7 +7,9 @@ import { chromium } from 'playwright'
 import { startServer } from '../server/index.js'
 import siteWorker from '../server/worker.js'
 import { createRoomLimiter } from '../server/room-limits.js'
-import { canStartPlayback, joinRoom, newRoom, releaseSeat, skipWait, stagePlayback, updatePlayerReadiness, waitForPeer } from '../server/room-state.js'
+import { CONTROLLER_GRACE, canStartPlayback, disconnectPlaybackPeer, joinRoom, newRoom, presence, releaseSeat,
+  setPlaybackController, skipWait, stagePlayback, updatePlayerReadiness, waitForPeer } from '../server/room-state.js'
+import { checkPlaybackMessage } from '../server/room-commands.js'
 import { roomHeaders, watchConnection } from './room-client.js'
 
 async function setup(t, options = {}) {
@@ -271,6 +273,78 @@ test('Запуск файла ждёт общего старта, а ответ 
     const v = document.querySelector('#room-video')
     return v?.paused && !v.seeking && Math.abs(v.currentTime - 25) < 0.1
   })
+})
+
+test('Сворачивание ведущего и обрыв связи в фоне не останавливают гостя', { timeout: 40_000 }, async (t) => {
+  const { host, browser, create, invite } = await setup(t)
+  await create()
+  const guest = await browser.newPage()
+  const offline = Promise.withResolvers()
+  guest.on('websocket', (socket) => socket.on('framereceived', ({ payload }) => {
+    const message = JSON.parse(payload.toString())
+    if (message.type === 'presence' && !message.host.online) offline.resolve()
+  }))
+  await guest.goto(await invite())
+  await guest.waitForFunction(() => document.querySelector('#room-video')?.readyState >= 3)
+  const hostVideo = host.locator('#room-video')
+  const guestVideo = guest.locator('#room-video')
+  await hostVideo.evaluate((video) => video.play().catch(() => {}))
+  await guest.waitForFunction(() => document.querySelector('#room-video').currentTime > 1)
+  // Deliver the browser's local pause just before the tab becomes hidden.
+  await hostVideo.evaluate((video) => new Promise((resolve) => {
+    video.addEventListener('pause', () => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      resolve()
+    }, { once: true })
+    video.pause()
+  }))
+  await guest.waitForFunction(() => document.querySelector('#peer-status').title === 'Вкладка собеседника в фоне')
+  await guest.waitForFunction(() => document.querySelector('#room-video').currentTime > 2, null, { timeout: 4000 })
+  await host.evaluate(() => window.dispatchEvent(new Event('offline')))
+  await offline.promise
+  const start = await guestVideo.evaluate((video) => video.currentTime)
+  await guest.waitForFunction((end) => document.querySelector('#room-video').currentTime > end,
+    start + CONTROLLER_GRACE / 1000 + 1, { timeout: CONTROLLER_GRACE + 5000 })
+  await host.evaluate(() => {
+    delete document.hidden
+    delete document.visibilityState
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await host.waitForFunction((at) => {
+    const video = document.querySelector('#room-video')
+    return !video.paused && video.currentTime > at
+  }, start + CONTROLLER_GRACE / 1000, { timeout: 6000 })
+  const times = await Promise.all([hostVideo, guestVideo].map((v) => v.evaluate((video) => video.currentTime)))
+  assert.ok(Math.abs(times[0] - times[1]) < 1)
+  await hostVideo.evaluate((video) => {
+    video.pause()
+    video.currentTime = 25
+  })
+  await guest.waitForFunction(() => {
+    const video = document.querySelector('#room-video')
+    return video.paused && !video.seeking && Math.abs(video.currentTime - 25) < 0.1
+  }, null, { timeout: 4000 })
+})
+
+test('Свёрнутый управляющий не замораживает RUTUBE и не передаёт паузу в комнату', () => {
+  const room = newRoom('room', 'host', 0)
+  room.media = { provider: 'rutube', duration: 60 }
+  room.peers = { host: { ready: true }, guest: { hidden: true } }
+  stagePlayback(room, 'play', 0, 0, 0, 100)
+  assert.equal(room.pending[0].advancing, false)
+  assert.ok(setPlaybackController(room, 'guest', 0, room.chat.epoch, 500))
+  assert.equal(room.pending[0].advancing, true)
+  assert.equal(room.pending[0].effectiveAt, 500)
+  const message = { type: 'control', action: 'pause', mediaVersion: 0, controlVersion: 1 }
+  assert.equal(checkPlaybackMessage(room, 'guest', message), 'ignored')
+  assert.equal(disconnectPlaybackPeer(room, 'guest').pause, false)
+  assert.equal(presence(room).guest.hidden, true)
+  assert.equal(checkPlaybackMessage(room, 'host', { ...message, type: 'ended' }), 'accepted')
+  assert.equal(disconnectPlaybackPeer(room, 'host').pause, true)
+  room.peers = { host: { ready: true }, guest: { ready: true } }
+  assert.equal(disconnectPlaybackPeer(room, 'guest').pause, true)
 })
 
 test('Очередь переключается один раз у двух гостей в отсутствие ведущего и синхронизируется при возврате', { timeout: 45_000 }, async (t) => {

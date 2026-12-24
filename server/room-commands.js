@@ -1,5 +1,5 @@
 import { MAX_DURATION } from '../shared/playback.js'
-import { canStartPlayback, controlsPlayback } from './room-state.js'
+import { canStartPlayback, controlsPlayback, peerHidden } from './room-state.js'
 
 export const ROOM_MESSAGE_LIMIT = 8192
 const CONTROL_WINDOW_MS = 1000
@@ -29,14 +29,14 @@ export function checkPlaybackMessage(room, role, message) {
   if (message.type === 'pull') return 'ignored'
   if (message.mediaVersion !== room.mediaVersion) return 'stale'
 
-  if (message.type === 'ready' && room.peers[role]?.hidden) return 'ignored'
+  if (peerHidden(room, role) && (message.type === 'ready' || message.type === 'control' || message.type === 'wait-for-peer')) return 'ignored'
   if (message.type === 'ready' || message.type === 'wait-for-peer') return 'accepted'
   if (message.type === 'prepared') return room.start && room.start.id === message.startId ? 'accepted' : 'ignored'
 
   const ownsPlayback = controlsPlayback(room, role, message.controlVersion)
   const controller = room.control?.role ?? 'host'
   const peer = room.peers[role]
-  const visibleWitness = room.peers[controller]?.hidden && peer && !peer.hidden && peer.issue !== 'ad' && peer.issue !== 'error'
+  const visibleWitness = peerHidden(room, controller) && peer && !peer.hidden && peer.issue !== 'ad' && peer.issue !== 'error'
     && message.controlVersion === (room.control?.version ?? 0)
   if (message.type === 'ended') return ownsPlayback || visibleWitness ? 'accepted' : 'ignored'
   if (message.type === 'control' || message.type === 'skip-wait') return ownsPlayback ? 'accepted' : 'ignored'

@@ -122,6 +122,35 @@ function typingTimeLeft(peer, epoch, now) {
   return peer?.typing?.epoch === epoch ? Math.max(0, peer.typing.until - now) : 0
 }
 
+// The browser can drop a hidden tab's socket. Keep its last visibility for the current controller only.
+export function peerHidden(room, role) {
+  const peer = room.peers[role]
+  if (peer) return Boolean(peer.hidden)
+  const control = room.control ?? DEFAULT_CONTROL
+  return role === control.role && room.suspendedControlVersion === control.version
+}
+
+export function disconnectPlaybackPeer(room, role) {
+  const control = room.control ?? DEFAULT_CONTROL
+  const controls = role === control.role
+  const hidden = room.peers[role]?.hidden
+  room.peers[role] = null
+  const watching = Object.values(room.peers).some((peer) => peer && !peer.hidden)
+  const pause = controls
+    ? !(hidden && watching)
+    : !watching && !room.peers[control.role] && room.suspendedControlVersion === control.version
+  if (pause) delete room.suspendedControlVersion
+  else if (controls) room.suspendedControlVersion = control.version
+
+  let timelineChanged = Boolean(room.waitingFor && (controls || room.waitingFor === role))
+  if (timelineChanged) room.waitingFor = null
+  if (room.start && pause) {
+    clearStart(room)
+    timelineChanged = true
+  } else if (removeFromStart(room, role)) timelineChanged = true
+  return { pause, timelineChanged }
+}
+
 export function presence(room, now = Date.now()) {
   const epoch = room.chat.epoch
   const member = (role) => {
@@ -130,7 +159,7 @@ export function presence(room, now = Date.now()) {
       role, online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
       issue: peer?.issue ?? null, issueFor: peer?.issue ? Math.max(0, now - peer.issueSince) : 0,
       position: peer?.position ?? null, nickname: room.nicknames?.[role] ?? '',
-      hidden: peer?.hidden || undefined, rutubePrimed: peer?.rutubePrimed || undefined,
+      hidden: peerHidden(room, role) || undefined, rutubePrimed: peer?.rutubePrimed || undefined,
     }
   }
   const members = ['host', ...Object.keys(guestSessions(room))].map(member)
@@ -193,12 +222,13 @@ export function controlsPlayback(room, role, version = 0) {
   return role === control.role && version === control.version
 }
 
-export function setPlaybackController(room, role, version, guestEpoch) {
+export function setPlaybackController(room, role, version, guestEpoch, now) {
   const current = room.control ?? DEFAULT_CONTROL
   if (version !== current.version || role === current.role) return false
   if (role !== 'host' && (typeof role !== 'string' || !Object.hasOwn(room.peers, role)
     || !room.peers[role] || guestEpoch !== room.chat.epoch)) return false
   room.control = { role, version: current.version + 1 }
+  if (peerHidden(room, role)) advanceHiddenPlayback(room, now)
   return true
 }
 
@@ -300,7 +330,7 @@ export function stagePlayback(room, action, requestedPosition, observedRevision,
   if (action === 'play' && room.media.provider === 'rutube' && room.rutubeStartedVersion !== room.mediaVersion) {
     room.rutubeStartedVersion = room.mediaVersion
     // A hidden controller cannot confirm the first frame. Keep time on the server until it returns.
-    state.advancing = Boolean(room.peers[room.control?.role ?? 'host']?.hidden)
+    state.advancing = peerHidden(room, room.control?.role ?? 'host')
   }
   room.pending.push(state)
 }
@@ -331,6 +361,14 @@ export function removeFromStart(room, role) {
   return true
 }
 
+function advanceHiddenPlayback(room, now) {
+  const latest = room.pending.at(-1) ?? room.active
+  if (!latest.playing || latest.advancing !== false) return false
+  latest.advancing = true
+  latest.effectiveAt = Math.max(latest.effectiveAt, now)
+  return true
+}
+
 export function updatePeerVisibility(room, role, hidden, now) {
   const peer = room.peers[role]
   if (!peer || Boolean(peer.hidden) === hidden) return null
@@ -344,12 +382,7 @@ export function updatePeerVisibility(room, role, hidden, now) {
     room.waitingFor = null
     timelineChanged = true
   }
-  const latest = room.pending.at(-1) ?? room.active
-  if (role === (room.control?.role ?? 'host') && latest.playing && latest.advancing === false) {
-    latest.advancing = true
-    latest.effectiveAt = Math.max(latest.effectiveAt, now)
-    timelineChanged = true
-  }
+  if (role === (room.control?.role ?? 'host') && advanceHiddenPlayback(room, now)) timelineChanged = true
   return { timelineChanged }
 }
 

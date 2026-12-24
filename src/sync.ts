@@ -42,6 +42,7 @@ const RUTUBE_LOADING_DELAY_MS = 500
 const RUTUBE_WARMUP_LOAD_MS = 9000
 const RESUME_BUFFER_WAIT_MS = 2400
 const PEER_POSITION_INTERVAL_MS = 800
+const PAUSE_VISIBILITY_GRACE_MS = 120
 
 export class RoomPlayer {
   readonly connection: RoomConnection
@@ -56,7 +57,7 @@ export class RoomPlayer {
   private reportedDuration = false
   private youtubeConsent = false
   private muted = true
-  private nativeRequest: { revision: number; until: number } | null = null
+  private nativeRequest: { revision: number; until: number; pausePending?: boolean } | null = null
   private preparation: Preparation | null = null
   private resumeSeekRevision: number | null = null
   private resumeBufferWaitSince: number | null = null
@@ -264,6 +265,7 @@ export class RoomPlayer {
 
   private holdLocalPlayback() {
     window.clearTimeout(this.scheduleTimer)
+    this.nativeRequest = null
     this.driftStartedAt = null
     this.resumeSeekRevision = null
     this.expectPlayerEvents()
@@ -315,6 +317,24 @@ export class RoomPlayer {
     this.player = mountPlayer(this.stage, this.media, muted, report, startPosition, autoplay || preparingRutube)
   }
 
+  private deferPause(position: number | undefined, revision: number) {
+    // Some players emit pause just before visibilitychange. Do not relay a local suspension to the room.
+    const request = { revision, until: performance.now() + 1200, pausePending: true }
+    this.nativeRequest = request
+    window.setTimeout(() => {
+      if (this.nativeRequest !== request) return
+      request.pausePending = false
+      const latest = this.timeline?.pending.at(-1) ?? this.timeline?.active
+      // A seek immediately before the pause can be acknowledged while we wait for visibilitychange.
+      if (latest?.action === 'seek') request.revision = latest.revision
+      if (document.hidden || this.timeline?.start || !latest?.playing || latest.revision !== request.revision
+        || this.player?.read().mode === 'playing' || !this.control('pause', position, request.revision)) {
+        this.nativeRequest = null
+        this.reconcile()
+      }
+    }, PAUSE_VISIBILITY_GRACE_MS)
+  }
+
   private handlePlayerEvent(event?: PlayerEvent, nativeControl = false) {
     if (event === 'resync') {
       this.reconcile(true)
@@ -340,7 +360,10 @@ export class RoomPlayer {
       if (reading.mode !== 'ad' && !reading.error && (actualPause || actualPlay || actualSeek)) {
         const action = actualSeek ? 'seek' : actualPlay ? 'play' : 'pause'
         const observedPosition = actualPause && (reading.seekPending || reading.seekUnconfirmed) ? undefined : reading.position
-        if (this.control(action, observedPosition, state.revision)) {
+        // A seek during the grace period changes the pause position without resuming the room.
+        if (this.role === this.controller && (actualPause || (actualSeek && this.nativeRequest?.pausePending))) {
+          this.deferPause(observedPosition, state.revision)
+        } else if (this.control(action, observedPosition, state.revision)) {
           this.nativeRequest = { revision: state.revision, until: now + 1200 }
           // Keep the first frame in place while the server prepares a shared file start.
           if (actualPlay && nativeControl && this.media.fileSize
