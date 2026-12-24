@@ -3028,6 +3028,7 @@ test('Обои чата видны только выбравшему их уча
   assert.ok(await host.getByRole('radiogroup', { name: 'Тема оформления' }).isVisible())
   const wallpaperToggle = host.getByRole('button', { name: 'Обои чата', exact: true })
   assert.ok(await wallpaperToggle.evaluate((button) => button === document.activeElement))
+  assert.equal(await wallpaperToggle.locator('#chat-wallpaper-current').textContent(), 'Орбита')
   await wallpaperToggle.click()
   assert.ok(await hostPicker.getByRole('radio', { name: 'Орбита' }).isChecked())
   await host.keyboard.press('Escape')
@@ -3240,6 +3241,22 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     const themePicker = host.getByRole('radiogroup', { name: 'Тема оформления' })
     const pickerBox = await themePicker.boundingBox()
     assert.ok(pickerBox && pickerBox.x >= 0 && pickerBox.x + pickerBox.width <= host.viewportSize().width)
+    const nickname = settings.getByRole('textbox', { name: 'Никнейм' })
+    const phoneHeight = host.viewportSize().height
+    await nickname.tap()
+    await setKeyboardViewport(host, 290, 16, phoneHeight)
+    await host.waitForFunction(() => {
+      const field = document.querySelector('#room-nickname')
+      const { left, top, width, bottom } = field.getBoundingClientRect()
+      const content = field.closest('.room-settings-content').getBoundingClientRect()
+      return document.querySelector('#room-screen').dataset.keyboard === 'form'
+        && top >= Math.max(content.top, visualViewport.offsetTop) - 1
+        && bottom <= Math.min(content.bottom, visualViewport.offsetTop + visualViewport.height) + 1
+        && document.elementFromPoint(left + width / 2, (top + bottom) / 2) === field
+    }, undefined, { timeout: 5000 })
+    await nickname.blur()
+    await setKeyboardViewport(host, phoneHeight)
+    await host.waitForFunction(() => !document.querySelector('#room-screen').dataset.keyboard)
     await themePicker.getByText('Ночной эфир', { exact: true }).tap()
     assert.equal(await host.locator('html').getAttribute('data-theme'), 'night')
     await host.getByRole('button', { name: 'Обои чата', exact: true }).tap()

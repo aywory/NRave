@@ -1,6 +1,7 @@
 import './chat-wallpapers.css'
 
 const wallpaperStorageKey = 'nrave-chat-wallpaper'
+const defaultWallpaperName = 'Без обоев'
 const wallpapers = [
   { id: 'orbit', name: 'Орбита' },
   { id: 'cinema', name: 'Киноклуб' },
@@ -25,7 +26,7 @@ export function chatWallpaperPickerMarkup() {
         </label>`).join('')}
         <label class="chat-wallpaper-reset">
           <input class="sr-only" type="radio" name="nrave-chat-wallpaper" value="" checked />
-          <span>Без обоев</span>
+          <span>${defaultWallpaperName}</span>
         </label>
       </div>
     </div>
@@ -35,12 +36,14 @@ export function chatWallpaperPickerMarkup() {
 export function bindChatWallpaper(panel: HTMLElement) {
   const history = panel.querySelector<HTMLElement>('.chat-history')!
   const picker = panel.querySelector<HTMLElement>('#chat-wallpaper-picker')!
+  const current = panel.querySelector<HTMLElement>('#chat-wallpaper-current')!
   const options = [...picker.querySelectorAll<HTMLInputElement>('input[type="radio"]')]
   const defaultOption = picker.querySelector<HTMLInputElement>('input[value=""]')!
 
   function apply(preference: string | null) {
     const option = options.find(({ value }) => value === preference) ?? defaultOption
     option.checked = true
+    current.textContent = wallpapers.find(({ id }) => id === option.value)?.name ?? defaultWallpaperName
     if (option.value) history.dataset.wallpaper = option.value
     else delete history.dataset.wallpaper
   }

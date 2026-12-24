@@ -463,7 +463,7 @@ function fitMobileRoom(screen: HTMLElement) {
         keyboard = nextKeyboard
         if (keyboard) screen.dataset.keyboard = keyboard
         else delete screen.dataset.keyboard
-        if (keyboard === 'form') active?.closest('form')?.scrollIntoView({ block: 'nearest' })
+        if (keyboard === 'form') active?.closest('#room-nickname, form')?.scrollIntoView({ block: 'nearest' })
       }
       if (keyboard === 'chat') {
         const hiddenHeight = chatForm.getBoundingClientRect().bottom - layout.getBoundingClientRect().bottom
