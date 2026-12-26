@@ -1,7 +1,7 @@
 [data-profile-color='lavender'] { --profile-color: #cbb9f2; }
 [data-profile-color='mint'] { --profile-color: #91dbc6; }
 [data-profile-color='blue'] { --profile-color: #9bc8f7; }
-[data-profile-color='amber'] { --profile-color: #ebc38d; }
+[data-profile-color='amber'] { --profile-color: #ffca64; }
 [data-profile-color='silver'] { --profile-color: #dddbe5; }
 
 .room-settings-gear { font: 1.25rem/1 'Segoe UI Symbol', system-ui, sans-serif; }
@@ -137,38 +137,6 @@
 .room-settings-colors label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--control-radius); }
 .room-avatar-error { margin-block: 3px; }
 
-.room-settings-theme {
-  display: grid;
-  gap: 5px;
-  padding-block: 7px;
-  border-top: 1px solid var(--border);
-}
-.room-settings-themes {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: var(--control-radius);
-  background: var(--chat-surface);
-}
-.room-settings-themes label {
-  position: relative;
-  display: grid;
-  place-items: center;
-  min-height: 28px;
-  padding: 3px;
-  border-radius: max(2px, calc(var(--control-radius) - 2px));
-  color: var(--muted);
-  text-align: center;
-  font-size: .75rem;
-  line-height: 1.25;
-  cursor: pointer;
-}
-.room-settings-themes label:hover { color: var(--text); }
-.room-settings-themes label:has(input:checked) { background: var(--surface-hover); color: var(--text); font-weight: 600; }
-.room-settings-themes label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -1px; }
-
 .room-settings-wallpapers { border-top: 1px solid var(--border); }
 .room-settings-link {
   display: flex;
@@ -204,6 +172,13 @@
 .room-settings-link:hover .room-settings-current, .room-settings-link:hover::after { color: var(--text); }
 .room-settings-link:focus-visible { outline-offset: -2px; }
 
+.room-settings-content .privacy-link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: inherit;
+}
+
 .room-settings-footer {
   display: flex;
   flex: none;
@@ -216,7 +191,6 @@
 .room-screen[data-mobile-layout] .room-settings-header button { width: 44px; height: 44px; }
 .room-screen[data-mobile-layout] :is(.room-settings-nickname input, .room-settings-link, .room-settings-save) { min-height: 44px; }
 .room-screen[data-mobile-layout] .room-settings-nickname input { font-size: 1rem; }
-.room-screen[data-mobile-layout] .room-settings-themes label { min-height: 34px; }
 .room-screen[data-mobile-layout] .room-profile-photo-actions button { min-height: 28px; }
 
 .chat-log .message-peer {

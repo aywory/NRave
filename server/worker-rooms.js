@@ -7,7 +7,7 @@ import { ROOM_FILE_ROUTE, createRoomFileHandler, discardRoomFiles, sweepExpiredF
 import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INACTIVE_TAB, INVITE_REQUIRED, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, SEAT_UNAVAILABLE, START_ERROR,
-  activeConnection, canOpenSocket, detachRoomFiles, disconnectPlaybackPeer, manageInvite, releaseSeat, skipWait, suggestionFor,
+  activeConnection, canEditVideo, setVideoAccess, canOpenSocket, detachRoomFiles, disconnectPlaybackPeer, manageInvite, releaseSeat, skipWait, suggestionFor,
   addChatMessage, changeSource, chatUpdatesSince, clearStart, joinRoom, newRoom,
   playbackSnapshot, prepareStart, presence, removeFromStart, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
@@ -137,8 +137,10 @@ async function updateRoom(db, id, transform, initial, reserveUpload = 0) {
       values = [nextRoomUpdate(room), JSON.stringify(room), id, revision]
       if (reserveUpload) {
         statement += ' AND ? + (SELECT COALESCE(SUM(COALESCE(json_extract(state, \'$.file.size\'), 0) '
+          + "+ COALESCE((SELECT SUM(json_extract(value, '$.file.size')) FROM json_each(rooms.state, '$.videoQueue')), 0) "
           + '+ COALESCE(json_extract(state, \'$.upload.size\'), 0)), 0) FROM rooms WHERE id != ? AND expires_at > ?) <= ?'
-        values.push(reserveUpload + (room.file?.size ?? 0), id, now, ROOM_FILES_LIMIT)
+        const queuedBytes = room.videoQueue.reduce((sum, item) => sum + (item.file?.size ?? 0), 0)
+        values.push(reserveUpload + (room.file?.size ?? 0) + queuedBytes, id, now, ROOM_FILES_LIMIT)
       }
     }
     const write = await db.prepare(statement).bind(...values).run()
@@ -190,22 +192,24 @@ async function roomAction(request, env, id, operation, session, context) {
     return json(200, { role })
   }
   if (operation === 'join' && !allowRequest(session, 'join')) return json(429, REQUEST_LIMITED)
-  if (role !== 'host' && operation !== 'join' && !(operation === 'suggestion' && role)) return json(403, HOST_ONLY)
+  if (!canEditVideo(current.room, role, operation) && operation !== 'join' && !(operation === 'suggestion' && role)) return json(403, HOST_ONLY)
   const active = (room) => activeConnection(room, role, request.headers.get('X-Nrave-Connection'))
   if (operation !== 'join' && !active(current.room)) return json(409, INACTIVE_TAB)
   const modify = (transform, initial) => updateRoom(db, id, (room, now) => {
     if (operation !== 'join' && !active(room)) return { response: json(409, INACTIVE_TAB) }
+    if (operation !== 'join' && operation !== 'suggestion' && !canEditVideo(room, role, operation)) return { response: json(403, HOST_ONLY) }
     return transform(room, now)
   }, initial)
 
   const input = await readJson(request)
   if (operation === 'queue') {
+    if (role !== 'host' && input?.action !== 'add') return json(403, HOST_ONLY)
     const command = await readVideoQueueAction(input, youtubeMetadataLookup(env.NRAVE_YOUTUBE_API_KEY), current.room)
     const result = await modify((room, now) => applyVideoQueueAction(room, command, now, leadTime(room)))
     if (result?.response) return result.response
     if (result) refreshVideoTitles(db, context, id, [result.sourceChanged ? result.room.media : command.item?.media])
     await discardRoomFiles(env.BUCKET, result?.files)
-    return result ? json(200, { ok: true, placement: result.placement }) : json(404, ROOM_ENDED)
+    return result ? json(200, { ok: true }) : json(404, ROOM_ENDED)
   }
   if (operation === 'source') {
     const ticket = await modify((room) => {
@@ -255,8 +259,11 @@ async function roomAction(request, env, id, operation, session, context) {
       return { changed: true }
     }
     if (operation === 'close') return {
-      changed: true, remove: true, files: detachRoomFiles(room),
+      changed: true, remove: true, files: room,
       response: json(200, { ok: true, queue: saveableQueue(videoQueueSnapshot(room).items) }),
+    }
+    if (operation === 'video-access') {
+      return setVideoAccess(room, input) ? { changed: true } : { response: json(409, { error: 'Не удалось изменить права участника.' }) }
     }
     if (operation === 'release') {
       return releaseSeat(room, input?.role) ? { changed: true } : { response: json(409, SEAT_UNAVAILABLE) }

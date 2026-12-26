@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1837 342.4" preserveAspectRatio="none">
+  <!-- Leave clearance for the skyline throughout the horizontal drift. -->
+  <filter id="soft"><feGaussianBlur stdDeviation="8"/></filter>
+  <path fill="white" filter="url(#soft)" d="M210 -50H1740V210L1640 208 1530 150 1430 78 1250 77 1120 132 1020 203 880 250 735 266 607 249 394 290 320 115 240 92Z"/>
+</svg>

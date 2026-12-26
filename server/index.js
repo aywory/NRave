@@ -21,7 +21,6 @@ const mimeTypes = {
   '.webm': 'video/webm',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.webp': 'image/webp',
-  '.zip': 'application/zip',
 }
 
 function sendMedia(request, response, bytes, contentType) {
@@ -101,7 +100,7 @@ export async function startServer({
       return sendFile(request, response, '/index.html', html)
     }
     const installAsset = installAssets.has(path)
-    if (installAsset || path === '/nrave-extension.zip' || (!vite && assetPath.test(path))) {
+    if (installAsset || (!vite && assetPath.test(path))) {
       try {
         const directory = installAsset ? assetRoot : join(root, 'dist')
         const asset = await readFile(join(directory, path.slice(1)))

@@ -14,7 +14,7 @@ import { ROOM_FILE_ROUTE, createRoomFileHandler, discardRoomFiles } from './room
 import { advanceVideoQueue, applyVideoQueueAction, applyVideoTitles, readVideoQueueAction, restoreVideoQueue, videoQueueSnapshot } from './video-queue.js'
 import {
   CONTROLLER_GRACE, COOKIE_NAME, INACTIVE_TAB, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, SEAT_UNAVAILABLE, START_ERROR,
-  activeConnection, canOpenSocket, detachRoomFiles, disconnectPlaybackPeer, manageInvite, releaseSeat, skipWait, suggestionFor,
+  activeConnection, canEditVideo, setVideoAccess, canOpenSocket, detachRoomFiles, disconnectPlaybackPeer, manageInvite, releaseSeat, skipWait, suggestionFor,
   addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, joinRoom, newRoom,
   playbackSnapshot as snapshotAt, prepareStart, presence, removeFromStart, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
@@ -139,7 +139,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     clearTimeout(room.controllerGraceTimer)
     clearStart(room)
     for (const peer of Object.values(room.peers)) peer?.socket.close(4004, 'room-closed')
-    return Promise.all([chatMedia.cleanup(room), storage?.remove(room.id), discardRoomFiles(bucket, detachRoomFiles(room))])
+    return Promise.all([chatMedia.cleanup(room), storage?.remove(room.id), discardRoomFiles(bucket, room)])
   }
 
   function getRoom(id) {
@@ -279,7 +279,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     }
 
     const active = () => activeConnection(room, role, request.headers['x-nrave-connection'])
-    if (!role || (operation !== 'suggestion' && role !== 'host')) {
+    if (!role || (operation !== 'suggestion' && !canEditVideo(room, role, operation))) {
       return sendJson(response, 403, { error: 'Этим действием управляет ведущий.' })
     }
     if (!active()) return sendJson(response, 409, INACTIVE_TAB)
@@ -305,9 +305,12 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     if (operation === 'queue') {
       let result
       try {
-        const command = await readVideoQueueAction(await readJson(request), lookupYoutube, room)
+        const input = await readJson(request)
+        if (role !== 'host' && input?.action !== 'add') return sendJson(response, 403, { error: 'Только ведущий управляет очередью.' })
+        const command = await readVideoQueueAction(input, lookupYoutube, room)
         if (getRoom(room.id) !== room) return sendJson(response, 404, { error: 'Комната закрыта.' })
         if (!active()) return sendJson(response, 409, INACTIVE_TAB)
+        if (!canEditVideo(room, role, operation)) return sendJson(response, 403, { error: 'Доступ отозван.' })
         result = applyVideoQueueAction(room, command, playbackTime(), playbackLead(room))
         refreshVideoTitles(room, [result.sourceChanged ? room.media : command.item?.media])
       } catch (error) {
@@ -316,7 +319,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
       }
       publishQueueChange(room, result)
       await discardRoomFiles(bucket, result.files)
-      return sendJson(response, 200, { ok: true, placement: result.placement })
+      return sendJson(response, 200, { ok: true })
     }
 
     if (operation === 'source') {
@@ -331,6 +334,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
       }
       if (getRoom(room.id) !== room) return sendJson(response, 404, { error: 'Комната закрыта.' })
       if (!active()) return sendJson(response, 409, INACTIVE_TAB)
+      if (!canEditVideo(room, role, operation)) return sendJson(response, 403, { error: 'Доступ отозван.' })
       if (room.sourceRequest !== attempt) return sendJson(response, 409, { error: 'Вы уже выбрали другую ссылку.' })
       const files = detachRoomFiles(room)
       changeSource(room, selection, playbackTime())
@@ -345,9 +349,15 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
       return sendJson(response, 200, { ok: true })
     }
 
-    if (operation === 'invite' || operation === 'release') {
+    if (operation === 'invite' || operation === 'release' || operation === 'video-access') {
       const input = await readJson(request)
       if (getRoom(room.id) !== room || !active()) return sendJson(response, 409, INACTIVE_TAB)
+      if (operation === 'video-access') {
+        if (!setVideoAccess(room, input)) return sendJson(response, 409, { error: 'Не удалось изменить права участника.' })
+        broadcast(room, presence(room))
+        await storage?.save(room)
+        return sendJson(response, 200, { ok: true })
+      }
       if (operation === 'release') {
         if (!releaseSeat(room, input?.role)) return sendJson(response, 409, SEAT_UNAVAILABLE)
         if (room.control.role === 'host' && room.peers.host) clearTimeout(room.controllerGraceTimer)

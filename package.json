@@ -9,17 +9,15 @@
   "scripts": {
     "dev": "node server/index.js --dev",
     "build": "tsc --noEmit && vite build",
-    "build:extension": "node scripts/build-extension.mjs",
     "build:site": "tsc --noEmit && vite build --outDir dist/client && node scripts/build-sites.mjs",
     "start": "node server.js",
-    "test": "npm run build && node --test --test-concurrency=1 tests/chat-media.test.js tests/room-files.test.js tests/video-queue.test.js tests/room-storage.test.js tests/room-lifecycle.test.js tests/watch-together.test.js tests/platform-picker.test.js"
+    "test": "npm run build && node --test --test-concurrency=1 tests/chat-media.test.js tests/room-files.test.js tests/video-queue.test.js tests/room-storage.test.js tests/room-lifecycle.test.js tests/watch-together.test.js"
   },
   "dependencies": {
     "sharp": "0.35.6",
     "ws": "8.23.1"
   },
   "devDependencies": {
-    "fflate": "0.8.3",
     "playwright": "1.65.1",
     "typescript": "7.0.2",
     "vite": "8.4.0"

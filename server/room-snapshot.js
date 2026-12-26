@@ -9,7 +9,7 @@ import { VIDEO_QUEUE_LIMIT } from '../shared/video-queue.js'
 function persisted(room, active) {
   return {
     id: room.id, host: room.host, guests: room.guests, guestSequence: room.guestSequence, expiresAt: room.expiresAt,
-    invite: room.invite, control: room.control, nicknames: room.nicknames, profileStyles: room.profileStyles,
+    videoEditors: room.videoEditors, invite: room.invite, control: room.control, nicknames: room.nicknames, profileStyles: room.profileStyles,
     profileRevision: room.profileRevision, chat: { ...room.chat, recent: {} },
     media: room.media, mediaVersion: room.mediaVersion, file: room.file, active, suggestion: room.suggestion,
     videoQueue: room.videoQueue, queueRevision: room.queueRevision, startSequence: room.startSequence,
@@ -72,6 +72,8 @@ function validMembers(room) {
   if (room.invite && (!text(room.invite.hash) || !counter(room.invite.expiresAt))) return false
   if (room.nicknames && (!record(room.nicknames) || !Object.values(room.nicknames).every(text))) return false
   if (room.profileStyles && (!record(room.profileStyles) || !Object.values(room.profileStyles).every(record))) return false
+  if (room.videoEditors !== undefined && (!Array.isArray(room.videoEditors)
+    || !room.videoEditors.every((key) => typeof key === 'string' && Object.hasOwn(room.guests, key)))) return false
   return Object.entries(room.guests).every(([name, session]) => role(name) && name !== 'host' && text(session))
 }
 
@@ -84,7 +86,8 @@ export function restoreSnapshot(data, id) {
       || !validMedia(data.media, data.file, id)
       || (data.suggestion && (!link(data.suggestion.url) || !text(data.suggestion.title)))
       || !Array.isArray(data.videoQueue) || data.videoQueue.length > VIDEO_QUEUE_LIMIT
-      || !data.videoQueue.every((item) => text(item?.id) && position(item.position) && validMedia(item.media))) return null
+      || !data.videoQueue.every((item) => text(item?.id) && position(item.position)
+        && (item.file == null || validFile(item.file, data)) && validMedia(item.media, item.file, id))) return null
   return {
     ...persisted(data, data.active),
     peers: { host: null }, pending: [], start: null, startError: null, waitingFor: null, sourceRequest: 0, upload: null,

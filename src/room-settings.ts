@@ -2,19 +2,11 @@ import { NICKNAME_LIMIT, normalizeNickname } from '../shared/chat.js'
 import { DEFAULT_PROFILE_COLOR, normalizeRoomProfile, PROFILE_COLORS, type RoomProfile } from '../shared/room-profile.js'
 import { createRoomAvatar, prepareRoomAvatar } from './room-avatar.js'
 import { nicknameStorageKey, readRoomProfile, roomProfileStorageKey, saveRoomProfile } from './room-preferences.js'
-import { element } from './site-shell.js'
-import { applyTheme, themes, themeStorageKey } from './theme.js'
+import { element, privacyLink } from './site-shell.js'
 import './room-settings.css'
 
-export function roomSettingsMarkup() {
-  return `<section class="room-settings" id="room-settings" aria-labelledby="room-settings-title" hidden>
-    <header class="room-settings-header">
-      <h2 id="room-settings-title">Настройки</h2>
-      <button type="button" id="room-settings-close" aria-label="Закрыть настройки">×</button>
-    </header>
-    <form class="room-settings-form" id="room-settings-form">
-      <div class="room-settings-content" id="room-settings-content">
-        <section class="room-settings-profile" aria-label="Профиль">
+export function profileMarkup() {
+  return `<section class="room-settings-profile" aria-label="Профиль">
           <div class="room-profile-preview" id="room-profile-preview">
             <div>
               <label class="room-settings-nickname">Никнейм
@@ -37,22 +29,25 @@ export function roomSettingsMarkup() {
               </label>`).join('')}
             </div>
           </div>
-        </section>
-        <div class="room-settings-theme">
-          <div>Тема</div>
-          <div class="room-settings-themes" role="radiogroup" aria-label="Тема оформления">
-            ${themes.map(({ id, name }) => `<label>
-              <input class="sr-only" type="radio" name="nrave-theme" value="${id}">
-              <span>${name}</span>
-            </label>`).join('')}
-          </div>
-        </div>
+        </section>`
+}
+
+export function roomSettingsMarkup() {
+  return `<section class="room-settings" id="room-settings" aria-labelledby="room-settings-title" hidden>
+    <header class="room-settings-header">
+      <h2 id="room-settings-title">Настройки</h2>
+      <button type="button" id="room-settings-close" aria-label="Закрыть настройки">×</button>
+    </header>
+    <form class="room-settings-form" id="room-settings-form">
+      <div class="room-settings-content" id="room-settings-content">
+        ${profileMarkup()}
         <div class="room-settings-wallpapers">
           <button id="chat-wallpaper-toggle" class="room-settings-link" type="button" aria-labelledby="chat-wallpaper-label" aria-describedby="chat-wallpaper-current" aria-expanded="false" aria-controls="chat-wallpaper-picker">
             <span id="chat-wallpaper-label">Обои чата</span>
             <span class="room-settings-current" id="chat-wallpaper-current"></span>
           </button>
         </div>
+        ${privacyLink}
       </div>
       <div class="room-settings-footer">
         <button class="button primary room-settings-save" id="room-settings-save" type="submit">Сохранить</button>
@@ -65,6 +60,100 @@ export function bindRoomSettings(menu: HTMLElement, fallbackName: () => string, 
   const toggle = element<HTMLButtonElement>('room-menu-toggle')
   const menuPanel = element('room-menu-panel')
   const settingsToggle = element<HTMLButtonElement>('room-settings-toggle')
+  const { settings, settingsClose, content, setView, currentView } = bindEditor(fallbackName, shareProfile, closeView)
+  const wallpaperToggle = element<HTMLButtonElement>('chat-wallpaper-toggle')
+  const wallpaperPicker = element('chat-wallpaper-picker')
+  const wallpaperBack = element<HTMLButtonElement>('chat-wallpaper-back')
+  let menuVersion = 0
+
+  function changeView(next: ReturnType<typeof currentView>) {
+    setView(next)
+    wallpaperPicker.hidden = next !== 'wallpapers'
+    settingsToggle.setAttribute('aria-expanded', String(next === 'settings'))
+    wallpaperToggle.setAttribute('aria-expanded', String(next === 'wallpapers'))
+  }
+  function setMenuOpen(open: boolean) {
+    if (open === (menu.dataset.open === 'true')) return
+    const version = ++menuVersion
+    if (open) menu.dataset.layoutOpen = ''
+    else if (menuPanel.contains(document.activeElement)) toggle.focus({ preventScroll: true })
+    menuPanel.inert = !open
+    menu.dataset.open = String(open)
+    toggle.setAttribute('aria-expanded', String(open))
+    if (!open) {
+      // Leave room for the closing animation in the narrow header.
+      void Promise.allSettled(menuPanel.getAnimations().map((animation) => animation.finished)).then(() => {
+        if (version === menuVersion) delete menu.dataset.layoutOpen
+      })
+    }
+  }
+
+  function closeView() {
+    changeView(null)
+    const target = menu.dataset.open === 'true' ? settingsToggle : toggle
+    target.focus({ preventScroll: true })
+  }
+
+  function dismissRoomMenu() {
+    const restoreFocus = settings.contains(document.activeElement) || wallpaperPicker.contains(document.activeElement)
+    changeView(null)
+    setMenuOpen(false)
+    if (restoreFocus) toggle.focus({ preventScroll: true })
+  }
+
+  toggle.addEventListener('click', () => {
+    if (menu.dataset.open === 'true') dismissRoomMenu()
+    else {
+      changeView(null)
+      setMenuOpen(true)
+    }
+  })
+  settingsToggle.addEventListener('click', () => {
+    if (menu.closest('.glass-room')) {
+      dismissRoomMenu()
+      window.open('/?settings', '_blank', 'noopener')
+      return
+    }
+    if (currentView() === 'settings') closeView()
+    else {
+      changeView('settings')
+      content.scrollTop = 0
+      settingsClose.focus({ preventScroll: true })
+    }
+  })
+  settingsClose.addEventListener('click', closeView)
+  wallpaperToggle.addEventListener('click', () => {
+    changeView('wallpapers')
+    setMenuOpen(false)
+    wallpaperPicker.scrollTop = 0
+    wallpaperBack.focus({ preventScroll: true })
+  })
+  wallpaperBack.addEventListener('click', () => {
+    setMenuOpen(true)
+    changeView('settings')
+    wallpaperToggle.focus()
+  })
+  element('chat-wallpaper-close').addEventListener('click', closeView)
+
+  document.addEventListener('click', ({ target }) => {
+    if (target instanceof Node && !menu.contains(target) && !settings.contains(target) && !wallpaperPicker.contains(target)) dismissRoomMenu()
+  })
+  for (const surface of [menu, settings, wallpaperPicker]) {
+    surface.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || (!currentView() && menu.dataset.open !== 'true')) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (currentView()) closeView()
+      else dismissRoomMenu()
+    })
+  }
+  menuPanel.addEventListener('click', (event) => {
+    if (event.target instanceof Element && event.target.closest('a')) dismissRoomMenu()
+  })
+  return dismissRoomMenu
+}
+
+export function bindEditor(fallbackName: () => string, shareProfile: (profile: RoomProfile) => void, onSave: (saved: boolean) => void) {
   const settings = element('room-settings')
   const settingsClose = element<HTMLButtonElement>('room-settings-close')
   const form = element<HTMLFormElement>('room-settings-form')
@@ -76,14 +165,10 @@ export function bindRoomSettings(menu: HTMLElement, fallbackName: () => string, 
   const file = element<HTMLInputElement>('room-avatar-file')
   const removeAvatar = element<HTMLButtonElement>('room-avatar-remove')
   const avatarError = element('room-avatar-error')
-  const wallpaperToggle = element<HTMLButtonElement>('chat-wallpaper-toggle')
-  const wallpaperPicker = element('chat-wallpaper-picker')
-  const wallpaperBack = element<HTMLButtonElement>('chat-wallpaper-back')
   let preferredProfile = readRoomProfile()
-  let preferredTheme = document.documentElement.dataset.theme ?? 'graphite'
   let draftAvatar = ''
   let avatarRequest = 0
-  let menuVersion = 0
+
   let view: 'settings' | 'wallpapers' | null = null
   preview.prepend(avatar.element)
   shareProfile(preferredProfile)
@@ -110,86 +195,22 @@ export function bindRoomSettings(menu: HTMLElement, fallbackName: () => string, 
     if (!view && next) {
       nickname.value = preferredProfile.nickname
       draftAvatar = preferredProfile.avatar
-      for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"]')) {
-        input.checked = input.value === (input.name === 'profile-color' ? preferredProfile.color : preferredTheme)
+      for (const input of form.querySelectorAll<HTMLInputElement>('input[name="profile-color"]')) {
+        input.checked = input.value === preferredProfile.color
       }
       updateAvatarError()
       previewProfile()
     } else if (!next) {
       ++avatarRequest
       save.disabled = false
-      applyTheme(preferredTheme)
     }
     view = next
     settings.hidden = view !== 'settings'
-    wallpaperPicker.hidden = view !== 'wallpapers'
-    settingsToggle.setAttribute('aria-expanded', String(view === 'settings'))
-    wallpaperToggle.setAttribute('aria-expanded', String(view === 'wallpapers'))
   }
-
-  function setMenuOpen(open: boolean) {
-    if (open === (menu.dataset.open === 'true')) return
-    const version = ++menuVersion
-    if (open) menu.dataset.layoutOpen = ''
-    else if (menuPanel.contains(document.activeElement)) toggle.focus({ preventScroll: true })
-    menuPanel.inert = !open
-    menu.dataset.open = String(open)
-    toggle.setAttribute('aria-expanded', String(open))
-    if (!open) {
-      // Leave room for the closing animation in the narrow header.
-      void Promise.allSettled(menuPanel.getAnimations().map((animation) => animation.finished)).then(() => {
-        if (version === menuVersion) delete menu.dataset.layoutOpen
-      })
-    }
-  }
-
-  function closeView() {
-    setView(null)
-    const target = menu.dataset.open === 'true' ? settingsToggle : toggle
-    target.focus({ preventScroll: true })
-  }
-
-  function dismissRoomMenu() {
-    const restoreFocus = settings.contains(document.activeElement) || wallpaperPicker.contains(document.activeElement)
-    setView(null)
-    setMenuOpen(false)
-    if (restoreFocus) toggle.focus({ preventScroll: true })
-  }
-
-  toggle.addEventListener('click', () => {
-    if (menu.dataset.open === 'true') dismissRoomMenu()
-    else {
-      setView(null)
-      setMenuOpen(true)
-    }
-  })
-  settingsToggle.addEventListener('click', () => {
-    if (view === 'settings') closeView()
-    else {
-      setView('settings')
-      content.scrollTop = 0
-      settingsClose.focus({ preventScroll: true })
-    }
-  })
-  settingsClose.addEventListener('click', closeView)
-  wallpaperToggle.addEventListener('click', () => {
-    setView('wallpapers')
-    setMenuOpen(false)
-    wallpaperPicker.scrollTop = 0
-    wallpaperBack.focus({ preventScroll: true })
-  })
-  wallpaperBack.addEventListener('click', () => {
-    setMenuOpen(true)
-    setView('settings')
-    wallpaperToggle.focus()
-  })
-  element('chat-wallpaper-close').addEventListener('click', closeView)
-
   nickname.addEventListener('input', previewProfile)
   form.addEventListener('change', ({ target }) => {
     if (!(target instanceof HTMLInputElement)) return
     if (target.name === 'profile-color') previewProfile()
-    if (target.name === 'nrave-theme') applyTheme(target.value)
   })
   element('room-avatar-choose').addEventListener('click', () => file.click())
   removeAvatar.addEventListener('click', () => {
@@ -222,31 +243,14 @@ export function bindRoomSettings(menu: HTMLElement, fallbackName: () => string, 
     event.preventDefault()
     if (save.disabled) return
     preferredProfile = normalizeRoomProfile({ nickname: nickname.value, color: selected('profile-color'), avatar: draftAvatar })
-    preferredTheme = applyTheme(selected('nrave-theme') ?? preferredTheme)
-    saveRoomProfile(preferredProfile)
-    try { localStorage.setItem(themeStorageKey, preferredTheme) } catch { /* Keep the theme for the current room. */ }
+    const saved = saveRoomProfile(preferredProfile)
     shareProfile(preferredProfile)
-    closeView()
+    onSave(saved)
   })
   window.addEventListener('storage', (event) => {
     if (event.key !== roomProfileStorageKey && event.key !== nicknameStorageKey && event.key !== null) return
     preferredProfile = readRoomProfile()
     shareProfile(preferredProfile)
   })
-  document.addEventListener('click', ({ target }) => {
-    if (target instanceof Node && !menu.contains(target) && !settings.contains(target) && !wallpaperPicker.contains(target)) dismissRoomMenu()
-  })
-  for (const surface of [menu, settings, wallpaperPicker]) {
-    surface.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape' || (!view && menu.dataset.open !== 'true')) return
-      event.preventDefault()
-      event.stopPropagation()
-      if (view) closeView()
-      else dismissRoomMenu()
-    })
-  }
-  menuPanel.addEventListener('click', (event) => {
-    if (event.target instanceof Element && event.target.closest('a')) dismissRoomMenu()
-  })
-  return dismissRoomMenu
+  return { settings, settingsClose, content, setView, currentView: () => view }
 }

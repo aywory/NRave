@@ -86,6 +86,7 @@ test('Открытые вкладки принимают снимок с рав�
   await guest.getByText('Новое сообщение').waitFor()
   assert.match(await guest.locator('#queue-items').textContent(), /next\.webm/)
   await host.locator('#room-menu-toggle').click()
+  await host.click('#show-participants')
   await host.locator('#transfer-control').click()
   await host.locator('#transfer-control[title="Вернуть управление"]').waitFor({ state: 'attached' })
   await host.locator('#chat-input').fill('Черновик')

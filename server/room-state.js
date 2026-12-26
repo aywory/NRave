@@ -13,7 +13,7 @@ export const INVITE_REQUIRED = { error: 'Попросите ведущего п�
 const START_TIMEOUT = 14_000
 const RUTUBE_START_TIMEOUT = 38_000
 export const COOKIE_NAME = 'nrave_session'
-export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|release|close|source|suggestion|queue|socket)$/
+export const ROOM_ROUTE = /^\/api\/rooms\/([A-Za-z0-9_-]{16})\/(join|invite|video-access|release|close|source|suggestion|queue|socket)$/
 export const INACTIVE_TAB = { error: 'Комната открыта в другой вкладке. Нажмите «Смотреть здесь», чтобы продолжить.' }
 export const SEAT_UNAVAILABLE = { error: 'Освободить можно только место отключившегося гостя.' }
 const DEFAULT_CONTROL = { role: 'host', version: 0 }
@@ -55,12 +55,26 @@ export function suggestionFor(room, role) {
   return role === 'host' ? room.suggestion : null
 }
 
+export function setVideoAccess(room, input) {
+  const role = input?.role
+  if (typeof role !== 'string' || !Object.hasOwn(guestSessions(room), role) || typeof input.allowed !== 'boolean') return false
+  room.videoEditors = (room.videoEditors ?? []).filter((editor) => editor !== role)
+  if (input.allowed) room.videoEditors.push(role)
+  return true
+}
+
+export function canEditVideo(room, role, operation) {
+  return role === 'host' || (operation === 'source' || operation === 'queue')
+    && Boolean(role && room.videoEditors?.includes(role) && Object.hasOwn(guestSessions(room), role))
+}
+
 export function releaseSeat(room, role) {
   const guests = guestSessions(room)
   if (typeof role !== 'string' || !Object.hasOwn(guests, role) || room.peers[role]) return false
   room.guestSequence ??= Object.keys(guests).length
   room.guests = guests
   delete room.guest
+  if (room.videoEditors) setVideoAccess(room, { role, allowed: false })
   delete guests[role]
   delete room.peers[role]
   room.invite = null
@@ -157,7 +171,7 @@ export function presence(room, now = Date.now()) {
   const member = (role) => {
     const peer = room.peers[role]
     return {
-      role, online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
+      role, videoAccess: room.videoEditors?.includes(role) || undefined, online: Boolean(peer), ready: peer?.ready ?? false, typingFor: typingTimeLeft(peer, epoch, now),
       issue: peer?.issue ?? null, issueFor: peer?.issue ? Math.max(0, now - peer.issueSince) : 0,
       position: peer?.position ?? null, nickname: room.nicknames?.[role] ?? '',
       hidden: peerHidden(room, role) || undefined, rutubePrimed: peer?.rutubePrimed || undefined,

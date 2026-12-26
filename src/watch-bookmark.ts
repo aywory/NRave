@@ -3,7 +3,7 @@ import type { PlayerView } from './sync.js'
 
 const storageKey = 'nrave-watch-bookmark'
 
-type SavedPosition = { title: string; position: number }
+type SavedPosition = { title: string; position: number; duration?: number }
 export type WatchBookmark = SavedPosition & ({ kind: 'link'; url: string } | { kind: 'file'; size?: number })
 
 export function readWatchBookmark(): WatchBookmark | null {
@@ -33,7 +33,7 @@ export function trackWatchBookmark() {
       || view.error || view.advertising || view.buffering || view.preparing || view.media.provider === 'demo') return
 
     const { media } = view
-    const progress = { title: media.title, position: Math.floor(view.position) }
+    const progress = { title: media.title, duration: media.duration ?? undefined, position: Math.floor(view.position) }
     const bookmark: WatchBookmark = media.provider === 'file' && media.url.startsWith('/')
       ? { kind: 'file', ...progress, size: media.fileSize }
       : { kind: 'link', ...progress, url: media.provider === 'vk' ? media.embedUrl ?? media.url : media.url }

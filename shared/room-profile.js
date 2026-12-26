@@ -1,10 +1,10 @@
 import { normalizeNickname } from './chat.js'
 
 export const PROFILE_COLORS = /** @type {const} */ ([
+  { id: 'amber', name: 'Янтарный' },
   { id: 'lavender', name: 'Лавандовый' },
   { id: 'mint', name: 'Мятный' },
   { id: 'blue', name: 'Голубой' },
-  { id: 'amber', name: 'Янтарный' },
   { id: 'silver', name: 'Серебристый' },
 ])
 export const DEFAULT_PROFILE_COLOR = PROFILE_COLORS[0].id

@@ -9,7 +9,7 @@ import { createRoomAvatar } from './room-avatar.js'
 import { roomMemberName } from './room-members.js'
 import type { ChatUpdate, Connection, Presence, Role } from './room-protocol.js'
 
-const messageClock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+
 const replySwipeDistance = 52
 const doubleTapInterval = 320
 const tapMovement = 10
@@ -73,6 +73,7 @@ export function bindChat(
   sendMessage: (text: string, replyTo?: number, retryId?: string, media?: ChatMediaDraft) => string | null,
   sendTyping: (typing: boolean) => boolean,
   sendReaction: (sequence: number, reaction: ChatReaction | null) => boolean,
+  onIncoming: (count: number) => void,
 ) {
   const heading = panel.querySelector<HTMLHeadingElement>('#chat-title')!
   const log = panel.querySelector<HTMLDivElement>('#chat-log')!
@@ -436,22 +437,9 @@ export function bindChat(
     text.textContent = entry.text
     if (entry.attachments) body.append(gallery.grid(entry.attachments))
     if (entry.text) body.append(text)
-    const footer = document.createElement('div')
-    footer.className = 'message-footer'
     const chips = document.createElement('div')
     chips.className = 'message-reactions'
-    footer.append(chips)
-    if (entry.sentAt !== undefined) {
-      const date = new Date(entry.sentAt)
-      if (Number.isFinite(date.getTime())) {
-        const stamp = document.createElement('time')
-        stamp.className = 'message-time'
-        stamp.dateTime = date.toISOString()
-        stamp.textContent = messageClock.format(date)
-        footer.append(stamp)
-      }
-    }
-    frame.append(body, footer)
+    frame.append(body, chips)
     const wrap = document.createElement('div')
     wrap.className = 'message-bubble-wrap'
     let author: HTMLSpanElement | undefined
@@ -459,7 +447,7 @@ export function bindChat(
     if (!own) {
       author = document.createElement('span')
       author.className = 'message-author'
-      wrap.append(author)
+      frame.prepend(author)
       avatar = createRoomAvatar()
       row.append(avatar.element)
     }
@@ -546,6 +534,11 @@ export function bindChat(
 
   function placeEmojiPicker() {
     if (emojiPicker.hidden) return
+    if (panel.hasAttribute('data-down')) {
+      emojiPicker.style.top = `${form.offsetHeight + 6}px`
+      emojiPicker.style.maxHeight = `${Math.min(370, Math.max(0, panel.clientHeight - form.offsetHeight - 12))}px`
+      return
+    }
     const composerTop = form.getBoundingClientRect().top - panel.getBoundingClientRect().top
     const mobileSearch = panel.closest('[data-mobile-layout]') && emojiPicker.querySelector('.gif-search:not([hidden])')
     const top = mobileSearch ? Math.min(0, (window.visualViewport?.offsetTop ?? 0) - panel.getBoundingClientRect().top) : 0
@@ -720,6 +713,7 @@ export function bindChat(
   return {
     setParticipants(presence: Presence) {
       members = presence
+      list.toggleAttribute('data-group', presence.members.filter((member) => member.online).length >= 3)
       refreshNames()
       const remaining = Math.max(0, ...presence.members.filter((member) => member.role !== role).map((member) => member.typingFor ?? 0))
       window.clearTimeout(peerTypingTimer)
@@ -789,6 +783,11 @@ export function bindChat(
             const old = messages.get(entry.sequence)?.entry
             return old?.id === entry.id && old.role === entry.role && old.text === entry.text
           })
+        if (reset || sequence < lastSequence) onIncoming(0)
+        else if (hasNewMessages) {
+          const incoming = update.chat.messages.filter(entry => entry.sequence > lastSequence && entry.role !== role)
+          if (incoming.length) onIncoming(incoming.length)
+        }
         lastSequence = sequence
         if (sameMessages) {
           for (const entry of update.chat.messages) applyReactions(entry.sequence, entry.reactions)
@@ -828,6 +827,7 @@ export function bindChat(
         confirmDelivery(entry)
         if (entry.sequence > lastSequence) {
           const atBottom = shouldFollowTail() || entry.role === role
+          if (entry.role !== role) onIncoming(1)
           lastSequence = entry.sequence
           const row = bubble(entry, entry.role === list.lastElementChild?.getAttribute('data-sender'))
           row.classList.add('message-arriving')

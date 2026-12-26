@@ -140,6 +140,8 @@ test('Буфер, перетаскивание, повторная отправ�
   await page.waitForFunction(()=>document.querySelector('#room-video')?.readyState>=3)
   await page.locator('#room-video').evaluate(v=>{v.muted=true;void v.play()})
   await page.waitForFunction(()=>document.querySelector('#room-video').currentTime>0.2)
+  await page.hover('.chat-launcher')
+  await page.hover('#chat-input')
   await page.evaluate(async ()=>{
     const blob = await (await fetch('/nrave-icon-192.png')).blob()
     const files = new DataTransfer()
@@ -223,6 +225,7 @@ test('Внешний поиск включается ключом и отпра�
   const invite = await host.request.post(endpoint+'/invite',{headers:roomHeaders(host,app.origin),data:{}})
   await guest.goto(host.url()+'#invite='+(await invite.json()).token)
   await guest.waitForSelector('#connection[data-state="connected"]',{state:'attached'})
+  await host.hover('.chat-launcher')
   await host.click('#chat-emoji-toggle')
   await host.getByRole('button',{name:'GIPHY',exact:true}).click()
   await host.fill('.gif-search input','кот')
@@ -263,7 +266,8 @@ test('ПКМ и двойной ЛКМ работают по всей строк�
   await second.dblclick({position:blank})
   await second.locator('[data-reaction="fire"]').waitFor()
   assert.ok(await menu.isHidden())
-  await second.locator('time').click({button:'right'})
+  assert.equal(await second.locator('time').count(),0)
+  await second.locator('.message-text').click({button:'right'})
   await menu.waitFor()
   await page.keyboard.press('Escape')
   await page.click('#chat-emoji-toggle')
@@ -287,6 +291,14 @@ test('ПКМ и двойной ЛКМ работают по всей строк�
   await page.setInputFiles('#chat-files',{name:'screen.png',mimeType:'image/png',buffer:source})
   await page.click('#chat-send')
   await page.waitForFunction(()=>document.querySelector('.chat-photo img')?.naturalWidth===3840)
+  assert.ok(await page.locator('.chat-photo img').evaluate(img => {
+    const frame = img.closest('.message-bubble')
+    const bounds = frame.getBoundingClientRect()
+    const photo = img.getBoundingClientRect()
+    return getComputedStyle(frame).backgroundColor === 'rgba(0, 0, 0, 0)'
+      && Math.abs(photo.width / 12 - photo.height) < 1
+      && photo.width === bounds.width && photo.height === bounds.height
+  }))
   const url = await page.locator('.chat-photo img').getAttribute('src')
   const result = await (await page.request.get(app.origin+url)).body()
   const pixels = bytes => sharp(bytes).ensureAlpha().raw().toBuffer()

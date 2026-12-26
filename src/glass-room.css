@@ -1,0 +1,183 @@
+.glass-label, .glass-hint, .glass-actions, .video-access { display: none; }
+
+.room-screen.glass-room { grid-template-rows: minmax(0, 1fr); }
+.glass-room .room-header {
+  position: absolute; inset: 12px 18px auto auto; width: min(415px, 90vw);
+  background: transparent; border: none; pointer-events: none;
+}
+.glass-room .room-header .header-inner { width: 100%; height: 44px; padding: 0; }
+.glass-room .room-header :is(.brand,.cinema-brand) { display: none; }
+.glass-room .room-header :is(.room-menu,.video-panel,.media-notice,.invite-panel,#invite-error) { pointer-events: auto; }
+.glass-room .room-header .room-tools .room-menu-toggle {
+  width: 44px; height: 44px; border-radius: 50%; background: #0a102042; backdrop-filter: blur(8px);
+  color: white; filter: drop-shadow(0 1px 3px #0006);
+}
+.glass-room .room-header .room-tools .room-menu-toggle:hover { background: #10151c99; }
+.glass-room .room-menu-panel { position: absolute; right: 0; top: 52px; width: 274px; transition: opacity .16s; }
+.glass-room .room-menu-list {
+  flex-direction: column; height: auto; width: 100%; margin: 0; padding: 7px; border-radius: 17px;
+  background: #14181dfa; border-color: #fff3; box-shadow: 0 12px 40px #0005;
+}
+.glass-room #room-menu-panel .room-menu-list > button {
+  display: flex; justify-content: flex-start; width: 100%; height: 44px; gap: 13px; padding: 0 12px;
+  border: none; color: white; background: transparent; font: 14px 'Segoe UI', sans-serif; border-radius: 10px;
+}
+.glass-room #room-menu-panel .room-menu-list > button:hover { background: #ffffff18; }
+.glass-room #room-menu-panel .room-menu-list > #room-settings-toggle { width: 100%; padding-inline: 12px; }
+.glass-room .room-menu-list :is(svg,.room-settings-gear) { width: 20px; color: #ffda91; }
+.glass-room #room-menu-panel #room-settings-toggle { position: relative; margin-top: 9px; }
+.glass-room #room-settings-toggle::before { content: ''; position: absolute; top: -6px; inset-inline: 10px; height: 1px; background: #ffffff26; }
+.glass-room .room-menu-list .video-toggle-label { font: inherit; }
+.glass-room .glass-label, .glass-room .glass-hint { display: inline; }
+.glass-room .room-layout {
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); padding: 0; width: 100%; max-width: none;
+}
+.glass-room .room-main, .glass-room .player-panel { display: flex; flex-direction: column; min-height: 0; }
+.glass-room .player-panel { flex: 1; border: 0; border-radius: 0; }
+.glass-room .player-stage { flex: 1; aspect-ratio: auto; min-height: 0; max-height: none; }
+.glass-room #chat-panel {
+  position: absolute; bottom: 80px; right: 22px; width: clamp(302px, 26vw, 344px);
+  height: min(62%, calc(100% - 150px), 540px); max-height: none;
+  background: transparent; border: none; border-radius: 0; z-index: 2;
+  --peer-bubble: #070e1794; --own-bubble: #3d2b12b3;
+}
+/* Leave the unused area above short conversations available to the player. */
+.glass-room #chat-panel { pointer-events: none; }
+.glass-room #chat-panel :is(.chat-log li,.chat-scrollbar,.chat-new,.chat-watch,.chat-typing,.chat-feedback,.chat-form,.chat-actions,.chat-emoji-picker) { pointer-events: auto; }
+.glass-room .chat-heading { min-height: 0; margin: 0; padding: 0; border: none; }
+.glass-room .chat-heading .chat-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.glass-room #chat-participants { display: none; }
+.glass-room .chat-heading .chat-watch { max-width: 100%; background: #10141ad9; border-radius: 9px; }
+.glass-room .chat-history { background: none; transition: opacity .55s ease; }
+.glass-room #chat-panel[data-idle]:not(:hover,:has(#chat-log:focus-visible,#chat-log :focus-visible,#chat-actions:not([hidden]),#chat-emoji-picker:not([hidden]))) .chat-history { opacity: 0; }
+.glass-room #chat-panel:hover .chat-history { transition-duration: .16s; }
+.glass-room:has(.room-menu[data-open=true],#video-panel[data-open],#invite-dialog:not([hidden])) #chat-panel { visibility: hidden; }
+.glass-room .chat-log { padding: 10px 5px 14px; }
+.glass-room .chat-log ul { gap: 9px; }
+.glass-room .chat-log .message-bubble { backdrop-filter: blur(12px); color: white; text-shadow: 0 1px 4px #0009; }
+.glass-room .chat-log .message-author { font-size: 12px; }
+
+.glass-room :is(.chat-feedback,.chat-typing) { background: #0a101dba; border-radius: 10px; color: white; }
+.glass-room #chat-form {
+  position: relative; isolation: isolate;
+  margin: 0; padding: 5px 8px; border: 1px solid transparent; border-radius: 24px;
+  grid-template-columns: 20px 28px minmax(0,1fr) 30px 30px;
+}
+/* Animate the glass independently of the grid so the chat anchor never moves. */
+.glass-room #chat-form::before {
+  content: ''; position: absolute; inset: -1px; z-index: -1; pointer-events: none;
+  background: #0d132072; backdrop-filter: blur(16px); border: 1px solid #ffffff24; border-radius: inherit;
+  transition: left .34s cubic-bezier(.2,.8,.2,1), background-color .22s, border-color .22s, box-shadow .22s;
+}
+.glass-room #chat-form:focus-within::before { background: #11182191; border-color: #ffffff38; }
+.chat-launcher { display: none; }
+.glass-room #chat-form > :is(.chat-grip,#chat-input,#chat-attach,#chat-emoji-toggle) {
+  transition: opacity .16s ease-out .09s, translate .26s ease-out .06s;
+}
+.glass-room #chat-form #chat-send { transition: transform .28s ease; }
+/* Keep gaps between messages and the composer inside the hover target. */
+.glass-room #chat-panel[data-instant]:not([data-compact]) { pointer-events: auto; }
+.glass-room #chat-panel[data-instant][data-compact] {
+  & :is(#chat-reply, #chat-previews, #chat-actions, #chat-emoji-picker, #chat-feedback) { display: none; }
+  & #chat-input { max-height: 36px; }
+  & .chat-history { transition-duration: .18s; }
+}
+.glass-room #chat-panel[data-instant][data-compact],
+.glass-room #chat-panel[data-compact]:not(:has(#chat-input:not(:placeholder-shown),#chat-reply:not([hidden]),#chat-previews:not([hidden]),#chat-actions:not([hidden]),#chat-emoji-picker:not([hidden]))) {
+  & .chat-history { opacity: 0; }
+  & .chat-history :is(.chat-log li,.chat-scrollbar,.chat-new,.chat-typing) { pointer-events: none; }
+  & #chat-form {
+    pointer-events: none;
+    &::before {
+      left: calc(100% - 47px); background: #0b132178; border-color: #ffffff24;
+      box-shadow: 0 3px 14px #0003; transition-timing-function: cubic-bezier(.65,0,.35,1);
+    }
+    & > :is(.chat-grip,#chat-input,#chat-attach,#chat-emoji-toggle) {
+      opacity: 0; translate: 8px 0; transition-delay: 0s;
+    }
+    & #chat-send { transform: scale(1.12); }
+    & .chat-launcher { display: block; pointer-events: auto; }
+  }
+}
+/* Keep the same click target as the glass opens under the pointer. */
+.glass-room #chat-form .chat-launcher {
+  position: absolute; right: -1px; bottom: -1px; width: 48px; height: 48px;
+  background: transparent; border: 0; border-radius: 50%; padding: 0; cursor: text;
+}
+.glass-room #chat-form:not(:has(#chat-input:focus)) .chat-launcher:is(:hover,:focus-visible) { display: block; pointer-events: auto; }
+.glass-room #chat-form button:focus-visible { outline-color: #ffffff80; outline-offset: -2px; }
+.glass-room .chat-unread {
+  position: absolute; top: 0; right: 0; display: grid; place-items: center;
+  min-width: 19px; height: 19px; padding-inline: 4px; border-radius: 12px;
+  color: white; background: #df263e; box-shadow: 0 0 0 2px #111620;
+  font: 700 12px/1 'Segoe UI', sans-serif; font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .glass-room .chat-unread:not([hidden]) { animation: unread-in .2s ease-out; }
+  @keyframes unread-in { from { opacity: 0; transform: scale(.7); } }
+}
+.glass-room #chat-panel:not([data-compact]) .chat-launcher::before { left: 0; }
+.glass-room .chat-launcher::before { content: ''; position: absolute; inset: -12px; border-radius: 50%; }
+@media (prefers-reduced-motion: reduce) {
+  .glass-room #chat-panel #chat-form::before, .glass-room #chat-panel #chat-form > * { transition: none; }
+}
+.glass-room #chat-form :is(#chat-input,#chat-attach,#chat-send,#chat-emoji-toggle) {
+  min-height: 36px; height: 36px; min-width: 0; width: 100%; padding: 0; box-shadow: none;
+}
+.glass-room #chat-form #chat-input { padding: 7px 2px; font: 14px/22px 'Segoe UI',sans-serif; }
+.glass-room #chat-form #chat-input::placeholder { color: #f4f6ffed; }
+.chat-grip, .frame-fit { display: none; }
+.glass-room .chat-grip, .glass-room:has(.player-stage > iframe) .room-header .frame-fit {
+  display: grid; place-items: center; border: 0; padding: 0; background: transparent;
+  color: #fff; pointer-events: auto;
+}
+.glass-room .chat-grip { cursor: grab; touch-action: none; height: 36px; opacity: .72; }
+.glass-room .chat-grip:hover, .glass-room .chat-grip:focus-visible { color: var(--accent); opacity: 1; }
+.glass-room.moving-chat, .glass-room.moving-chat .chat-grip { cursor: grabbing; user-select: none; }
+.glass-room.moving-chat iframe { pointer-events: none; }
+.glass-room #chat-panel[data-moved] {
+  left: var(--chat-x); right: auto; bottom: var(--chat-edge);
+  height: min(62%, calc(100% - var(--chat-edge) - 8px), 540px);
+}
+.glass-room #chat-panel[data-down] {
+  top: var(--chat-edge); bottom: auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+}
+.glass-room [data-down] #chat-form { grid-row: 1; }
+.glass-room [data-down] .chat-history { grid-row: 4; }
+.glass-room [data-down] .chat-log ul { justify-content: flex-start; }
+.glass-room[data-video-fit=cover] .player-stage > video { object-fit: cover; }
+.glass-room .player-stage:has(> iframe) { container-type: size; }
+/* Embedded players do their own letterboxing. Fill using their usual 16:9 viewport. */
+.glass-room[data-video-fit=cover] .player-stage > iframe:not(:fullscreen) {
+  width: max(100cqw, 100cqh * 16 / 9); height: max(100cqh, 100cqw * 9 / 16);
+  max-width: none; max-height: none; place-self: center;
+}
+.glass-room:has(.player-stage > iframe) .room-header .frame-fit {
+  width: 40px; height: 40px; border-radius: 50%; background: #0a102078; backdrop-filter: blur(8px);
+}
+.glass-room:has(.player-stage > iframe) .room-header .frame-fit:hover { background: #10151cc9; }
+.glass-room #participants {
+  inset: 65px 18px auto auto; margin: 0; max-height: calc(100dvh - 84px);
+  border-radius: 17px; background: #14181d; color: white; padding: 17px;
+}
+.glass-room #participants::backdrop { background: #0002; }
+.glass-room #participant-list li { grid-template-columns: 1fr auto; align-items: center; }
+.glass-room #participant-list li > :not(input) { grid-column: 1; }
+.glass-room .video-access {
+  grid-area: 1 / 2 / 3; appearance: none; display: block; width: 36px; height: 21px;
+  border: none; border-radius: 20px; background: #525963; padding: 3px; cursor: pointer;
+}
+.glass-room .video-access::before { content: ''; display: block; width: 15px; height: 15px; background: white; border-radius: 50%; }
+.glass-room .video-access:checked { background: var(--accent); }
+.glass-room .video-access:checked::before { transform: translateX(15px); background: #211705; }
+.glass-room .glass-actions { display: grid; gap: 8px; }
+.glass-room .glass-actions :is(button,a) {
+  padding: 9px; text-align: center; background: #ffffff0f; color: white; border: none; border-radius: 9px;
+}
+.glass-room .glass-actions .room-menu-icon { margin-right: 8px; }
+.glass-room .glass-actions #close-room { background: #ef63491a; color: #ffaba1; }
+@media (prefers-reduced-motion: reduce) {
+  .glass-room .chat-history, .glass-room #chat-panel:hover .chat-history { transition: none; }
+}

@@ -2,6 +2,21 @@ import { MAX_DURATION } from '../shared/playback.js'
 import { normalizeRoomProfile, type RoomProfile } from '../shared/room-profile.js'
 import { VIDEO_QUEUE_LIMIT, type SavedQueuedVideo } from '../shared/video-queue.js'
 
+export const chatDelayKey = 'nrave-chat-delay'
+export const chatDelays = ['instant', 5, 10, 15, 30, 60, 0] as const
+export type ChatDelay = typeof chatDelays[number]
+
+export function readChatDelay(): ChatDelay {
+  try {
+    const value = localStorage.getItem(chatDelayKey)
+    return chatDelays.find(delay => String(delay) === value) ?? 'instant'
+  } catch { return 'instant' }
+}
+
+export function saveChatDelay(delay: ChatDelay) {
+  try { localStorage.setItem(chatDelayKey, String(delay)); return true } catch { return false }
+}
+
 export const nicknameStorageKey = 'nrave-nickname'
 export const roomProfileStorageKey = 'nrave-room-profile'
 const legacyQueueStorageKey = 'nrave-saved-queue'
@@ -22,7 +37,7 @@ export function readRoomProfile() {
 }
 
 export function saveRoomProfile(profile: RoomProfile) {
-  try { localStorage.setItem(roomProfileStorageKey, JSON.stringify(profile)) } catch { /* The profile still applies to the open room. */ }
+  try { localStorage.setItem(roomProfileStorageKey, JSON.stringify(profile)); return true } catch { return false }
 }
 
 export function readSavedQueue(): SavedQueuedVideo[] {

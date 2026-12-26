@@ -1,3 +1,10 @@
+export const cinemaBrand = `<a class="brand cinema-brand" href="/" aria-label="NRAVE, главная">
+        <svg width="28" height="24" viewBox="0 0 28 24" fill="rgb(255 217 151 / 84%)" aria-hidden="true">
+          <path d="M0 0H7L17 16V0H22V24H15L5 8V24H0Z"/>
+          <path d="M24 7L28 12L24 17Z"/>
+        </svg>
+        NRAVE
+      </a>`
 export const brand = `<a class="brand" href="/" aria-label="NRAVE, главная"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">NRAVE</span></a>`
 export const privacyLink = '<a class="privacy-link" href="/privacy" target="_blank" rel="noopener">Конфиденциальность</a>'
 

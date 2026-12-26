@@ -1,0 +1,148 @@
+import { element } from './site-shell.js'
+import { chatDelayKey, readChatDelay } from './room-preferences.js'
+import { bindVideoFit } from './video-fit.js'
+import { bindChatPosition } from './chat-position.js'
+import './glass-room.css'
+
+export function bindGlassRoom(host: boolean, updateAccess: () => void) {
+  const desktop = matchMedia('(min-width: 761px) and (hover: hover) and (pointer: fine)')
+  if (/Android/i.test(navigator.userAgent)) return { enabled: false, bindMenu() {}, onIncoming() {} }
+  const enabled = () => desktop.matches
+  const screen = element('room-screen')
+  const chat = element('chat-panel')
+  const input = element<HTMLTextAreaElement>('chat-input')
+  const menu = element('room-menu')
+  bindVideoFit(screen, menu)
+  const positionChat = bindChatPosition(screen, chat)
+  const list = menu.querySelector<HTMLElement>('.room-menu-list')!
+  const video = element('choose-video')
+  const participants = element<HTMLDialogElement>('participants')
+  const people = element('show-participants')
+  const actions = document.createElement('div')
+  actions.className = 'glass-actions'
+  participants.append(actions)
+  const hint = document.createElement('p')
+  hint.className = 'glass-hint'
+  hint.textContent = 'Кому разрешено менять видео по ссылке и добавлять его в очередь'
+  if (host) element('participant-list').before(hint)
+
+  const moved = [video, ...(host ? [element('invite-room'), element('transfer-control'), element('close-room')] : [list.querySelector('a')!])]
+  const slots = moved.map(node => {
+    const slot = document.createComment('mobile')
+    node.before(slot)
+    return slot
+  })
+  const labels = [[people, 'Настройка комнаты'], [element('room-settings-toggle'), 'Настройки']] as const
+  for (const [button, caption] of labels) {
+    const text = document.createElement('span')
+    text.className = 'glass-label'
+    text.textContent = caption
+    button.append(text)
+  }
+  const launcher = document.createElement('button')
+  launcher.type = 'button'
+  launcher.className = 'chat-launcher'
+  launcher.setAttribute('aria-label', 'Открыть чат')
+  launcher.setAttribute('aria-controls', 'chat-input')
+  const badge = document.createElement('span')
+  badge.className = 'chat-unread'
+  badge.hidden = true
+  launcher.append(badge)
+  let unread = 0
+  function setUnread(count: number) {
+    if (unread === count) return
+    unread = count
+    badge.textContent = count > 99 ? '99+' : String(count)
+    badge.hidden = !count
+    launcher.setAttribute('aria-label', count ? `Открыть чат. Новых сообщений: ${count}` : 'Открыть чат')
+  }
+  element('chat-form').append(launcher)
+  launcher.addEventListener('click', () => input.focus({ preventScroll: true }))
+
+  let delay = readChatDelay()
+  let timer = 0
+  function fold() {
+    if (!enabled() || screen.classList.contains('moving-chat')) return
+    if (delay === 'instant' && document.activeElement instanceof HTMLElement && chat.contains(document.activeElement)) {
+      document.activeElement.blur()
+    }
+    chat.setAttribute('data-idle', '')
+    chat.setAttribute('data-compact', '')
+  }
+  function reveal() {
+    if (!enabled()) return
+    setUnread(0)
+    chat.removeAttribute('data-idle')
+    chat.removeAttribute('data-compact')
+    clearTimeout(timer)
+    if (typeof delay === 'number' && delay > 0) {
+      timer = window.setTimeout(() => { if (!chat.matches(':hover')) fold() }, delay * 1000)
+    }
+  }
+  function applyDelay() {
+    clearTimeout(timer)
+    chat.toggleAttribute('data-instant', delay === 'instant')
+    if (delay === 'instant' && !chat.matches(':hover')) fold()
+    else if (!delay || !chat.hasAttribute('data-compact')) reveal()
+  }
+  window.addEventListener('storage', event => {
+    if (event.key !== chatDelayKey && event.key !== null) return
+    delay = readChatDelay()
+    applyDelay()
+  })
+  chat.addEventListener('pointerleave', () => {
+    if (delay === 'instant') fold()
+    else reveal()
+  })
+  for (const event of ['pointerenter', 'pointerup', 'focusin', 'input', 'keydown', 'pointerdown']) {
+    chat.addEventListener(event, reveal)
+  }
+  // A folded chat announces arrivals only through the unread badge.
+  new MutationObserver(() => {
+    if (chat.hasAttribute('data-compact') && launcher.offsetWidth) return
+    reveal()
+  }).observe(element('chat-messages'), { childList: true })
+
+  function layout() {
+    const glass = enabled()
+    screen.classList.toggle('glass-room', glass)
+    positionChat()
+    people.setAttribute('aria-label', people.title = glass ? 'Настройка комнаты' : 'Участники')
+    element('participants-title').textContent = people.title
+    input.placeholder = glass ? 'Написать сообщение' : 'Сообщение'
+    if (host) element('invite-caption').textContent = glass ? 'Скопировать приглашение' : 'Позвать'
+    if (glass) {
+      list.prepend(video)
+      if (host) video.after(element('invite-room'))
+      actions.append(...moved.slice(host ? 2 : 1))
+      applyDelay()
+    } else {
+      clearTimeout(timer)
+      chat.removeAttribute('data-compact')
+      chat.removeAttribute('data-idle')
+      moved.forEach((node, i) => slots[i].after(node))
+    }
+  }
+
+  return {
+    get enabled() { return enabled() },
+    onIncoming(count: number) {
+      if (!count) setUnread(0)
+      else if (enabled() && chat.hasAttribute('data-compact') && launcher.offsetWidth) setUnread(unread + count)
+    },
+    bindMenu(dismiss: () => void) {
+      layout()
+      desktop.addEventListener('change', () => {
+        dismiss()
+        participants.close()
+        layout()
+        updateAccess()
+      })
+      video.addEventListener('click', () => { if (enabled()) dismiss() }, true)
+      actions.addEventListener('click', () => participants.close(), true)
+      document.addEventListener('keydown', event => {
+        if (enabled() && event.key === 'Escape' && menu.dataset.open === 'true' && !event.defaultPrevented) dismiss()
+      })
+    },
+  }
+}

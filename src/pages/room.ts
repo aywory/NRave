@@ -1,3 +1,4 @@
+import { bindGlassRoom } from '../glass-room.js'
 import { shouldWaitForIssue } from '../../shared/playback.js'
 import { CHAT_LIMIT } from '../../shared/chat.js'
 import type { SavedQueuedVideo } from '../../shared/video-queue.js'
@@ -11,7 +12,7 @@ import { bindParticipants, participantsMarkup } from '../room-participants.js'
 import { bindRoomMedia } from '../room-media.js'
 import { saveQueue } from '../room-preferences.js'
 import { bindRoomSettings, roomSettingsMarkup } from '../room-settings.js'
-import { brand, element, googlePrivacy, header, youtubeTerms } from '../site-shell.js'
+import { cinemaBrand, element, googlePrivacy, header, youtubeTerms } from '../site-shell.js'
 import type { Member, Presence, Role } from '../room-protocol.js'
 import { RoomPlayer, type PlayerView } from '../sync.js'
 import { trackWatchBookmark } from '../watch-bookmark.js'
@@ -34,7 +35,11 @@ function memberStatus(member: Member | undefined, offlineLabel: string) {
 
 function renderPresence(presence: Presence, role: Role) {
   const count = element('member-count')
-  const label = `${presence.members.filter((member) => member.online).length} / ${Math.max(2, presence.members.length)}`
+  const online = presence.members.filter((member) => member.online).length
+  const participants = element('chat-participants')
+  const caption = `${online} ${online === 1 ? 'участник' : online >= 2 && online <= 4 ? 'участника' : 'участников'}`
+  if (participants.textContent !== caption) participants.textContent = caption
+  const label = `${online} / ${Math.max(2, presence.members.length)}`
   if (count.textContent !== label) count.textContent = label
   if (role === 'host') element('invite-room').hidden = !presence.canInvite
 }
@@ -45,16 +50,19 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   document.body.classList.add('room-page')
   app.innerHTML = `<div class="room-screen" id="room-screen">
     <header class="site-header room-header">
-      <div class="shell header-inner">${brand}
+      <div class="shell header-inner">${cinemaBrand}
         <div class="room-tools">
           ${mediaToolbarMarkup(host)}
+          ${host ? `<button id="invite-room" type="button" title="Скопировать приглашение" hidden>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="7" r="5"/><path d="M1 22a8 8 0 0 1 16 0m2-15v8m-4-4h8"/></svg>
+            <span id="invite-caption">Позвать</span>
+          </button>` : ''}
           <div id="room-menu" class="room-menu" data-open="false">
             <button id="room-menu-toggle" class="room-menu-toggle" type="button" aria-label="Действия комнаты" title="Действия комнаты" aria-expanded="false" aria-controls="room-menu-panel"><span aria-hidden="true"></span></button>
             <div id="room-menu-panel" class="room-menu-panel" inert>
               <div class="room-menu-clip">
                 <div class="room-menu-list" role="group" aria-label="Действия комнаты">
-                  ${host ? `<button id="invite-room" type="button" aria-label="Скопировать приглашение" title="Скопировать приглашение"><span class="copy-icon" aria-hidden="true"></span></button>
-                  <button id="transfer-control" type="button" aria-label="Передать управление" title="Передать управление" hidden><span class="room-menu-icon" aria-hidden="true">⏯︎</span><span class="room-menu-label">Передать управление</span></button>
+                  ${host ? `<button id="transfer-control" type="button" aria-label="Передать управление" title="Передать управление" hidden><span class="room-menu-icon" aria-hidden="true">⏯︎</span><span class="room-menu-label">Передать управление</span></button>
                   <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату" aria-haspopup="dialog" aria-controls="close-room-dialog"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
                   <button id="show-participants" type="button" aria-label="Участники" title="Участники" aria-haspopup="dialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a7 6 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5v1"/></svg></button>
                   <button id="room-settings-toggle" type="button" aria-label="Настройки" title="Настройки" aria-expanded="false" aria-controls="room-settings"><span class="room-settings-gear" aria-hidden="true">⚙︎</span></button>
@@ -89,12 +97,12 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
             <div class="chat-name">
               <span id="peer-status" class="status-dot chat-presence" data-state="waiting" role="status" title="Подключаемся"><span id="peer-status-label" class="sr-only">Подключаемся</span></span>
               <h2 id="chat-title">Чат</h2>
-              <button id="chat-participants" type="button" aria-label="Показать участников" aria-haspopup="dialog"></button>
             </div>
             <div class="chat-watch">
               <button class="wait-button" id="wait-for-peer" type="button" hidden>Подождать</button>
               <span id="watch-wait-state" class="chat-watch-state" role="status" hidden></span>
             </div>
+            <button id="chat-participants" type="button" aria-label="Показать участников" aria-haspopup="dialog">Участники</button>
           </div>
           <span id="member-count" class="sr-only">0 / 2</span>
           <div class="chat-history">
@@ -118,7 +126,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
             </button>
             <label for="chat-input" class="sr-only">Сообщение</label><textarea id="chat-input" rows="1" maxlength="${CHAT_LIMIT}" enterkeyhint="send" placeholder="Сообщение"></textarea>
             <button id="chat-emoji-toggle" class="chat-emoji-toggle" type="button" aria-label="Эмодзи" title="Добавить эмодзи" aria-controls="chat-emoji-picker" aria-expanded="false"><span class="emoji-icon" aria-hidden="true"></span></button>
-            <button id="chat-send" class="button primary chat-send" type="submit" aria-label="Отправить" title="Отправить" disabled><span class="chat-send-icon" aria-hidden="true"></span></button>
+            <button id="chat-send" class="button primary chat-send" type="submit" aria-label="Отправить" title="Отправить" disabled><svg class="chat-send-icon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m2 11 20-9-9 20-3-8zM10 14 22 2"/></svg></button>
           </form>
           <div id="chat-emoji-picker" class="chat-emoji-picker" role="group" aria-label="Эмодзи для сообщения" hidden></div>
           <div id="chat-actions" class="chat-actions" role="group" aria-label="Действия с сообщением" hidden>
@@ -167,7 +175,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   bindChatWallpaper(chatPanel)
   const chat = bindChat(chatPanel, roomId, role,
     (text, replyTo, retryId, media) => player.connection.sendChat(text, replyTo, retryId, media), (typing) => player.connection.sendTyping(typing),
-    (sequence, reaction) => player.connection.sendReaction(sequence, reaction))
+    (sequence, reaction) => player.connection.sendReaction(sequence, reaction), count => glass.onIncoming(count))
   const connectionLabels = {
     connecting: 'Подключаемся', connected: 'Подключено', resuming: 'Сверяем позицию', reconnecting: 'Переподключение',
     replaced: 'Комната в другой вкладке', closed: 'Комната закрыта', removed: 'Доступ завершён',
@@ -300,11 +308,15 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     playerAction.hidden = !actionForMessage
   }
 
+  const glass = bindGlassRoom(host, () => {
+    media.setAccess(glass.enabled && Boolean(presence?.members.find(member => member.role === role)?.videoAccess))
+  })
   const player = new RoomPlayer(stage, roomId, role, renderView, (members) => {
     presence = members
     presenceAt = performance.now()
     renderPresence(members, role)
     chat.setParticipants(members)
+    media.setAccess(glass.enabled && Boolean(members.members.find(member => member.role === role)?.videoAccess))
   }, media.setSuggestion, media.setQueue, chat.receive)
   const screen = element('room-screen')
   arrangeRoomControls(screen)
@@ -313,6 +325,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const roomMenu = element('room-menu')
   const dismissRoomMenu = bindRoomSettings(roomMenu, () => roomMemberName(roomId, role, presence?.guestEpoch ?? 0),
     (profile) => player.connection.setProfile(profile))
+  glass.bindMenu(dismissRoomMenu)
   watchAppUpdates(() => view.connection === 'connected' && !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
     && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !screen.querySelector(
       '#chat-previews:not([hidden]), #chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #room-settings:not([hidden]), #chat-wallpaper-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, dialog[open]',

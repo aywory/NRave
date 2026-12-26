@@ -13,6 +13,7 @@ import {
 import { advanceVideoQueue } from '../server/video-queue.js'
 import siteWorker from '../server/worker.js'
 import { positionAt } from '../shared/playback.js'
+import { DEFAULT_PROFILE_COLOR } from '../shared/room-profile.js'
 import { UPLOAD_PART_BYTES } from '../shared/uploads.js'
 import { roomHeaders, watchConnection } from './room-client.js'
 
@@ -38,7 +39,7 @@ test('Профиль ограничивает формат аватара и с�
   assert.deepEqual(roomProfiles(room).styles, { host: { color: 'mint', avatar: '' } })
   assert.equal(presence(room).members[0].nickname, 'Новый ник')
   assert.equal(updateRoomProfile(room, 'host', profile), false)
-  assert.ok(updateRoomProfile(room, 'host', { ...profile, color: 'lavender', avatar: 'data:image/jpeg;base64,/9j/' + 'a'.repeat(7200) }))
+  assert.ok(updateRoomProfile(room, 'host', { ...profile, color: DEFAULT_PROFILE_COLOR, avatar: 'data:image/jpeg;base64,/9j/' + 'a'.repeat(7200) }))
   assert.deepEqual(roomProfiles(room).styles, {})
 })
 
@@ -234,7 +235,7 @@ test('VK Видео и RUTUBE открываются до получения н�
   await host.route(/https:\/\/(?:vkvideo\.ru|rutube\.ru)\//, (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Тестовый плеер</title>' }))
   await host.goto(app.origin)
-  await host.getByRole('button', { name: 'Новая комната', exact: true }).click()
+  await host.getByRole('button', { name: 'Создать комнату', exact: true }).click()
   await host.waitForURL(/\/r\/[A-Za-z0-9_-]{16}$/)
   await host.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected')
   const id = new URL(host.url()).pathname.split('/').at(-1)
@@ -394,9 +395,9 @@ function seekTo(context, position, selector = VIDEO) {
 }
 
 async function copyInvite(host, { blocked = false } = {}) {
-  const toggle = host.getByRole('button', { name: 'Действия комнаты', exact: true })
-  const copy = host.locator('#room-menu-panel').getByRole('button', { name: 'Скопировать приглашение', exact: true })
-  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+  await host.locator('#invite-room').waitFor({state:'attached'})
+  await revealGlassMenu(host)
+  const copy = host.locator('#invite-room')
   await copy.waitFor({ state: 'visible' })
   assert.equal(await copy.getAttribute('title'), 'Скопировать приглашение')
   await host.evaluate((blocked) => {
@@ -432,7 +433,7 @@ async function openRoom(host, guest, origin, waitForVideo = true, restoreQueue =
   watchConnection(host)
   await host.goto(origin)
   if (restoreQueue) await host.locator('#restore-queue').check()
-  await host.getByRole('button', { name: 'Новая комната', exact: true }).click()
+  await host.getByRole('button', { name: 'Создать комнату', exact: true }).click()
   const inviteUrl = await copyInvite(host)
   await guest.goto(inviteUrl)
   const timeout = origin.startsWith('https:') ? 20_000 : 10_000
@@ -454,6 +455,15 @@ async function openRoom(host, guest, origin, waitForVideo = true, restoreQueue =
   return inviteUrl
 }
 
+async function revealGlassMenu(page) {
+  if (await page.locator('.glass-room #room-menu[data-open=false]').count()) await page.click('#room-menu-toggle')
+}
+
+async function openManagement(page) {
+  await openRoomMenuInPlace(page)
+  if (await page.locator('.glass-room').count()) await page.click('#show-participants')
+}
+
 async function openRoomMenuInPlace(page) {
   const toggle = page.getByRole('button', { name: 'Действия комнаты' })
   const measureLayout = () => page.evaluate(() => ['.room-header', '#player-stage', '#chat-panel'].map((selector) =>
@@ -468,6 +478,8 @@ async function openRoomMenuInPlace(page) {
     const button = toggle.getBoundingClientRect()
     const listBox = list.getBoundingClientRect()
     const items = Array.from(list.children).filter((item) => !item.hidden).map((item) => item.getBoundingClientRect())
+    if (toggle.closest('.glass-room')) return !panel.inert && listBox.top >= button.bottom && listBox.right <= innerWidth + 1
+      && items.every((item, i) => item.width > 200 && (!i || item.top >= items[i-1].bottom))
     const placed = toggle.closest('.player-panel')
       ? listBox.top >= button.bottom && listBox.left >= 0 && listBox.right <= innerWidth + 1
       : listBox.left >= brand.right && listBox.right <= button.left && Math.abs(listBox.top - button.top) < 1
@@ -479,7 +491,8 @@ async function openRoomMenuInPlace(page) {
 }
 
 async function openVideoLinks(page) {
-  const picker = page.getByRole('region', { name: 'Видеоплощадки', exact: true })
+  const picker = page.getByRole('region', { name: 'Видео и очередь', exact: true })
+  if (!await picker.isVisible()) await revealGlassMenu(page)
   if (!await picker.isVisible()) await page.getByRole('button', { name: 'Видео', exact: true }).click()
   return picker
 }
@@ -610,21 +623,18 @@ function savedQueue(page) {
 async function assertMessageFooter(row, reactionCount = 0) {
   assert.ok(await row.evaluate((message, reactionCount) => {
     const bubble = message.querySelector('.message-bubble')
-    const time = bubble?.querySelector('time')
+    if (bubble?.querySelector('time')) return false
     const text = bubble?.querySelector('.message-text')
-    if (!time || !text) return false
+    if (!text) return false
     const frame = bubble.getBoundingClientRect()
-    const stamp = time.getBoundingClientRect()
     const textBottom = text.getBoundingClientRect().bottom
     const chips = Array.from(bubble.querySelectorAll('.message-reactions button'))
-    return stamp.top >= textBottom && frame.bottom - stamp.bottom > 0 && frame.bottom - stamp.bottom < 9
-      && frame.right - stamp.right > 0 && frame.right - stamp.right < 13
-      && chips.length === reactionCount && chips.every((chip) => {
+    return chips.length === reactionCount && chips.every((chip) => {
         const box = chip.getBoundingClientRect()
         return !chip.parentElement.closest('button') && box.top >= textBottom && box.left > frame.left
-          && box.right < stamp.left && Math.abs(box.bottom - stamp.bottom) < 1
+          && box.right <= frame.right && box.bottom <= frame.bottom
       })
-  }, reactionCount), 'Время и реакции помещаются в рамку под текстом')
+  }, reactionCount), 'Реакции помещаются в сообщении и не перекрывают текст')
 }
 
 async function sendChat(page, text, shortcut = false) {
@@ -647,8 +657,11 @@ test('Свайп отвечает в чате, а очередь и профил
 
   async function setProfile(page, nickname, withAvatar = false) {
     const menu = await openRoomMenuInPlace(page)
+    const desktop = await page.locator('.glass-room').count()
+    const tab = desktop && page.context().waitForEvent('page')
     await page.getByRole('button', { name: 'Настройки', exact: true }).click()
-    const panel = page.getByRole('region', { name: 'Настройки', exact: true })
+    if (tab) page = await tab
+    const panel = page.locator('#room-settings')
     await panel.waitFor()
     const bounds = await panel.boundingBox()
     assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width)
@@ -661,8 +674,13 @@ test('Свайп отвечает в чате, а очередь и профил
       await panel.locator('.room-avatar img').waitFor()
     }
     await panel.getByRole('button', { name: 'Сохранить', exact: true }).click()
-    await panel.waitFor({ state: 'hidden' })
-    await menu.click()
+    if (tab) {
+      await page.getByText('Настройки сохранены').waitFor()
+      await page.close()
+    } else {
+      await panel.waitFor({ state: 'hidden' })
+      await menu.click()
+    }
   }
   await setProfile(host, 'Лунный киноман', true)
   await setProfile(guest, 'Тихий зритель 🍿')
@@ -678,14 +696,16 @@ test('Свайп отвечает в чате, а очередь и профил
   await chatMessage(guest, 'А следующий?').waitFor()
   const author = incomingRow.locator('.message-author')
   const avatar = incomingRow.locator('.room-avatar img')
-  await author.filter({ hasText: 'Лунный киноман' }).waitFor()
+  await author.filter({ hasText: 'Лунный киноман' }).waitFor({ state: 'attached' })
+  assert.ok(await author.isHidden())
   assert.equal(await avatar.evaluate((image) => image.decode().then(() => image.naturalWidth)), 80)
   assert.equal(await incomingRow.getAttribute('data-profile-color'), 'mint')
   assert.ok(await chatRow(guest, 'А следующий?').locator('.message-author').isHidden())
   assert.ok(await chatRow(guest, 'А следующий?').locator('.room-avatar').isHidden())
   assert.equal(await chatRow(host, message).locator('.message-author, .room-avatar').count(), 0)
   await setProfile(host, 'Северный зритель')
-  await author.filter({ hasText: 'Северный зритель' }).waitFor()
+  await author.filter({ hasText: 'Северный зритель' }).waitFor({ state: 'attached' })
+  assert.ok(await author.isHidden())
   const touch = await guest.context().newCDPSession(guest)
   async function swipe(bubble, dx, dy, startX) {
     const box = await bubble.boundingBox()
@@ -731,16 +751,17 @@ test('Свайп отвечает в чате, а очередь и профил
     await host.waitForFunction((count) => document.querySelector('#queue-count').textContent === String(count), index + 1)
   }
   const oldRoom = host.url()
-  await openRoomMenuInPlace(host)
+  await openManagement(host)
   await host.getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
   await host.getByRole('dialog', { name: 'Закрыть комнату?' }).getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
-  await host.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
+  await host.getByRole('button', { name: 'Создать комнату', exact: true }).waitFor()
 
   await openRoom(host, guest, app.origin, false, true)
   assert.notEqual(host.url(), oldRoom)
   await hostHeading.waitFor()
   await sendChat(host, message)
-  await author.filter({ hasText: 'Северный зритель' }).waitFor()
+  await author.filter({ hasText: 'Северный зритель' }).waitFor({ state: 'attached' })
+  assert.ok(await author.isHidden())
   assert.equal(await avatar.evaluate((image) => image.decode().then(() => image.naturalWidth)), 80)
   assert.equal(await incomingRow.getAttribute('data-profile-color'), 'mint')
   for (const page of [host, guest]) {
@@ -770,7 +791,7 @@ test('Очередь восстанавливается после закрыт�
     const page = await context.newPage()
     await page.goto(app.origin)
     if (restoreQueue) await page.locator('#restore-queue').check()
-    await page.getByRole('button', { name: 'Новая комната', exact: true }).click()
+    await page.getByRole('button', { name: 'Создать комнату', exact: true }).click()
     await page.waitForURL(/\/r\/[A-Za-z0-9_-]{16}$/)
     rooms.push(new URL(page.url()).pathname.split('/')[2])
     await page.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected')
@@ -785,11 +806,11 @@ test('Очередь восстанавливается после закрыт�
   await first.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
   await first.locator('#queue-count').waitFor({ state: 'visible' })
 
-  await openRoomMenuInPlace(earlier)
+  await openManagement(earlier)
   await earlier.getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
   const confirmation = earlier.getByRole('dialog', { name: 'Закрыть комнату?' })
   await confirmation.getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
-  await earlier.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
+  await earlier.getByRole('button', { name: 'Создать комнату', exact: true }).waitFor()
   await first.close()
 
   const next = await createRoom(true)
@@ -879,6 +900,7 @@ test('Две комнаты работают одновременно, а три
   assert.equal(await chatMessage(otherGuest, message).count(), 0)
 
   for (const guest of group.slice(1)) {
+    if (await guest.locator('.chat-launcher').isVisible()) await guest.hover('.chat-launcher')
     await chatMessage(guest, message).click({ button: 'right' })
     await guest.locator('#chat-actions').getByRole('button', { name: 'Лайк', exact: true }).click()
   }
@@ -891,7 +913,7 @@ test('Две комнаты работают одновременно, а три
   await chatRow(first, reply).locator('.message-quote').waitFor()
   assert.equal(await chatRow(first, reply).locator('.message-quote').textContent(), message)
 
-  await openRoomMenuInPlace(host)
+  await openManagement(host)
   await host.getByRole('button', { name: 'Передать управление', exact: true }).click()
   await host.getByRole('dialog', { name: 'Передать управление' }).getByRole('button', { name: guestName, exact: true }).click()
   await host.waitForFunction(() => document.querySelector('#transfer-control')?.title === 'Вернуть управление')
@@ -987,9 +1009,10 @@ test('Гость входит в комнату по ссылке с главн�
   closeTestRoom(t, host, guest, app.origin)
   t.after(() => Promise.all([browser.close(), app.close()]))
   await Promise.all([host.goto(app.origin), guest.goto(app.origin)])
-  await host.getByRole('button', { name: 'Новая комната', exact: true }).click()
+  await host.getByRole('button', { name: 'Создать комнату', exact: true }).click()
   const invite = await copyInvite(host)
 
+  await guest.getByRole('button', { name: 'Войти по ссылке' }).click()
   const form = guest.getByRole('form', { name: 'Войти по ссылке в комнату' })
   const input = form.getByRole('textbox', { name: 'Войти по ссылке в комнату' })
   const alert = form.getByRole('alert')
@@ -1024,7 +1047,7 @@ test('Диалог закрытия комнаты поддерживает от
   const cancel = dialog.getByRole('button', { name: 'Отмена', exact: true })
   const confirm = dialog.getByRole('button', { name: 'Закрыть комнату', exact: true })
   async function openConfirmation() {
-    await menu.click()
+    await openManagement(host)
     await host.locator('#close-room').click()
     await dialog.waitFor()
     assert.ok(await cancel.evaluate((button) => button === document.activeElement))
@@ -1042,7 +1065,7 @@ test('Диалог закрытия комнаты поддерживает от
     await openConfirmation()
     const desktop = await dialog.boundingBox()
     assert.ok(desktop && desktop.width === 316 && Math.abs(desktop.y + desktop.height / 2 - 360) < 1)
-    assert.equal(await confirm.evaluate((button) => getComputedStyle(button).backgroundColor), 'rgb(194, 175, 232)')
+    assert.equal(await confirm.evaluate((button) => getComputedStyle(button).backgroundColor), 'rgb(255, 202, 100)')
     await cancel.click()
     await dialog.waitFor({ state: 'hidden' })
     assert.ok(await menu.evaluate((button) => button === document.activeElement))
@@ -1069,7 +1092,7 @@ test('Диалог закрытия комнаты поддерживает от
   assert.equal(await guest.locator('#connection').getAttribute('data-state'), 'connected')
   await confirm.click()
   await Promise.all([
-    host.getByRole('button', { name: 'Новая комната', exact: true }).waitFor(),
+    host.getByRole('button', { name: 'Создать комнату', exact: true }).waitFor(),
     guest.getByText('Комната закрыта.', { exact: true }).waitFor(),
   ])
   assert.equal(closeAttempts, 2)
@@ -1086,20 +1109,19 @@ test('Главная и конфиденциальность загружают�
     if (request.resourceType() === 'script') scripts.push(new URL(request.url()).pathname)
   })
   await page.goto(app.origin)
-  await page.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Создать комнату', exact: true }).waitFor()
   assert.ok(scripts.some((path) => /^\/assets\/home-/.test(path)))
   assert.ok(scripts.every((path) => !/^\/assets\/(room|privacy)-/.test(path)))
   const header = page.getByRole('banner')
   assert.equal(await header.getByRole('link').count(), 1)
-  const privacy = page.getByRole('contentinfo').getByRole('link', { name: 'Конфиденциальность' })
-  assert.equal(await privacy.getAttribute('href'), '/privacy')
+  assert.equal(await page.locator('a[href="/privacy"]').count(), 0)
 
   await page.goto(app.origin + '/privacy')
   await page.getByRole('heading', { name: 'Конфиденциальность и условия' }).waitFor()
   assert.ok(scripts.some((path) => /^\/assets\/privacy-/.test(path)))
 })
 
-test('Превью комнаты на главной показывает статичный кадр', { timeout: 25_000 }, async (t) => {
+test('На главной зимний фон с туманом и кнопки создания и входа в один ряд', { timeout: 25_000 }, async (t) => {
   const app = await startServer({ port: 0 })
   t.after(app.close)
   const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
@@ -1111,22 +1133,45 @@ test('Превью комнаты на главной показывает ст�
   })
 
   await page.goto(app.origin)
-  const preview = page.getByRole('region', { name: 'Превью комнаты NRAVE' })
-  const image = preview.getByRole('img', { name: 'Горный пейзаж из фильма Spring' })
-  await image.evaluate((element) => element.decode())
-  assert.equal(await preview.locator('video, audio, .home-preview-stage button').count(), 0)
+  await page.getByRole('heading', { name: 'Смотрим вместе?' }).waitFor()
+  assert.equal(await page.getByText('До 8 человек').count(), 0)
+  assert.ok(await page.locator('.home-page').evaluate(node => getComputedStyle(node).backgroundImage.includes('home-winter')))
+  const mist = page.locator('.home-mist')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  assert.ok(await mist.evaluate(node => getComputedStyle(node, '::before').animationIterationCount === 'infinite'))
+  const firs = page.locator('.home-crown').first()
+  const clouds = page.locator('.home-clouds')
+  assert.equal(await firs.evaluate(node => getComputedStyle(node).animationName), 'fir-sway')
+  assert.equal(await clouds.evaluate(node => getComputedStyle(node, '::before').animationName), 'cloud-drift')
+  const snow = page.locator('.home-snow')
+  assert.equal(await snow.evaluate(node => getComputedStyle(node).pointerEvents), 'none')
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('.home-snow')
+    return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some(Boolean)
+  })
+  await page.locator('#toggle-join').click()
+  await page.locator('#join-link').waitFor()
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('.home-snow')
+    const { x, y, width, height } = document.querySelector('.home-actions').getBoundingClientRect()
+    return !canvas.getContext('2d').getImageData(x, y, width, height).data.some(Boolean)
+  })
+  await page.keyboard.press('Escape')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.locator('.home-page:not([data-motion])').waitFor()
+  assert.equal(await mist.evaluate(node => getComputedStyle(node, '::before').animationName), 'none')
+  assert.equal(await firs.evaluate(node => getComputedStyle(node).animationName), 'none')
+  assert.equal(await clouds.evaluate(node => getComputedStyle(node, '::before').animationName), 'none')
+  assert.equal(await page.locator('video, audio, footer').count(), 0)
   assert.deepEqual(mediaRequests, [])
-  assert.ok(await preview.evaluate((element) => {
-    const box = (selector) => element.querySelector(selector).getBoundingClientRect()
-    const brand = box('.home-preview-brand')
-    const sources = box('#choose-video')
-    const invite = box('.home-preview-invite')
-    const menu = box('.home-preview-credits summary')
-    const frame = box('.home-preview-stage')
-    const chat = box('.home-preview-chat')
-    return brand.right < sources.left && sources.right <= invite.left && invite.right <= menu.left
-      && frame.right < chat.left && Math.abs(frame.bottom - chat.bottom) < 1
-  }))
+  assert.ok(await page.locator('#home-resume').isHidden())
+  const create = await page.locator('#create-room').boundingBox()
+  const join = await page.locator('#toggle-join').boundingBox()
+  assert.ok(create && join && create.y === join.y && create.x + create.width < join.x)
+  await page.locator('#toggle-join').click()
+  assert.ok(await page.locator('#join-link').evaluate(input => input === document.activeElement))
+  await page.keyboard.press('Escape')
+  assert.ok(await page.locator('#join-form').isHidden())
 })
 
 test('Чат догоняет сообщения без перезагрузки комнаты', { timeout: 95_000 }, async (t) => {
@@ -1144,6 +1189,7 @@ test('Чат догоняет сообщения без перезагрузки
     assert.ok(first.ip !== second.ip, 'У участников разные выходы в интернет')
   }
   const wire = await delayRoomMessages(guest, 130, 170)
+  for (const page of [host, guest]) await page.addInitScript(() => localStorage.setItem('nrave-chat-delay', '0'))
   await openRoom(host, guest, app.origin, false)
   let navigations = 0
   for (const page of [host, guest]) {
@@ -1162,13 +1208,7 @@ test('Чат догоняет сообщения без перезагрузки
   assert.equal(await chatRow(host, missed).locator('.message-content').textContent(), missed)
   assert.ok(await chatRow(host, missed).evaluate((row) => row.classList.contains('message-own')))
   assert.ok(await chatRow(guest, missed).evaluate((row) => row.classList.contains('message-peer')))
-  const hostTime = chatRow(host, missed).locator('time')
-  const guestTime = chatRow(guest, missed).locator('time')
-  const sentAt = await hostTime.getAttribute('datetime')
-  assert.ok(Math.abs(Date.now() - Date.parse(sentAt)) < 60_000)
-  assert.equal(await guestTime.getAttribute('datetime'), sentAt)
-  assert.match(await guestTime.textContent(), /^\d{2}:\d{2}$/)
-  assert.notEqual(await hostTime.textContent(), await guestTime.textContent(), 'Каждый видит местное время одного сообщения')
+  await assertMessageFooter(chatRow(guest, missed))
   await assertMessageFooter(chatRow(host, missed))
 
   const background = 'Сообщение в свёрнутую вкладку'
@@ -1194,7 +1234,8 @@ test('Чат догоняет сообщения без перезагрузки
     const composer = document.querySelector('#chat-form').getBoundingClientRect()
     return position.top >= log.bottom - 1 && position.bottom <= composer.top + 1
   }), 'Индикатор виден под сообщениями и над вводом')
-  assert.equal(await host.locator('.chat-presence').isVisible(), true)
+  assert.equal(await host.locator('.chat-presence').getAttribute('data-state'), 'ready')
+  assert.ok(await host.locator('#room-menu-toggle').isVisible())
   await input.fill('')
   await peerTyping.waitFor({ state: 'hidden', timeout: 2500 })
   await input.fill('О')
@@ -1377,6 +1418,8 @@ test('Новая сборка подхватывается после паузы
   const refreshed = guest.waitForEvent('framenavigated', { predicate: (frame) => frame === guest.mainFrame() })
   await checkBuild()
   await refreshed
+  // Keep interception stable while Chromium requests the new entry script.
+  await guest.waitForLoadState('load', { timeout: 12_000 })
   await guest.unroute(roomUrl)
   await guest.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected', undefined, { timeout: 9000 }).catch(async (error) => {
     const state = await guest.evaluate(() => ({ title: document.title, room: document.querySelector('#room-error')?.textContent,
@@ -1387,16 +1430,14 @@ test('Новая сборка подхватывается после паузы
   assert.equal(navigations, 1)
 })
 
-async function chooseFile(page, payload) {
+async function dropVideo(page, payload, action = 'Открыть сейчас') {
   const picker = await openVideoLinks(page)
-  const [chooser] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    picker.getByRole('button', { name: 'Файл с ПК', exact: true }).click(),
-  ])
-  await chooser.setFiles(payload)
+  await picker.locator('#media-url').drop({ files: [payload] })
+  await picker.getByText(payload.name, { exact: true }).waitFor()
+  await picker.getByRole('button', { name: action, exact: true }).click()
 }
 
-test('Ссылка под тремя площадками открывает видео в комнате на двоих', { timeout: 65_000 }, async (t) => {
+test('Ссылка из меню «Видео» открывает видео в комнате на двоих', { timeout: 65_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({
     port: 0,
@@ -1414,8 +1455,12 @@ test('Ссылка под тремя площадками открывает в�
   assert.ok(await host.locator('#media-url').isHidden())
   const menu = await openVideoLinks(host)
   assert.equal(await host.getByRole('button', { name: 'Поиск по названию в NRAVE', exact: true }).count(), 0)
-  assert.ok(await menu.evaluate((panel) => panel.querySelector('#media-form').getBoundingClientRect().top
-    > panel.querySelector('.platform-options').getBoundingClientRect().bottom))
+  assert.equal(await menu.locator('input[type=file], a[download]').count(), 0)
+  assert.equal(await menu.getByRole('button').count(), 2)
+  assert.ok(await menu.getByRole('button', { name: 'Очередь видео' }).isVisible())
+  assert.ok(await menu.getByRole('button', { name: 'Открыть видео' }).isVisible())
+  assert.ok(await menu.evaluate(panel => panel.querySelector('#queue-toggle').getBoundingClientRect().top
+    > panel.querySelector('#media-form').getBoundingClientRect().bottom))
 
   for (const [label, provider, link] of [
     ['YouTube', 'youtube', `https://youtu.be/${SAMPLE_YOUTUBE_ID}`],
@@ -1445,7 +1490,7 @@ test('Ссылка под тремя площадками открывает в�
   await host.getByText('Гость предложил видео', { exact: true }).waitFor()
 })
 
-test('Ссылки в меню площадок и общая очередь в двух браузерах', { timeout: 85_000 }, async (t) => {
+test('Ссылки в меню «Видео» и общая очередь в двух браузерах', { timeout: 85_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
   const hostBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
@@ -1578,7 +1623,7 @@ test('Свёрнутая вкладка не задерживает запуск
   await Promise.all(pages.map((page) => page.waitForFunction(() => document.querySelector('#member-count')?.textContent === '3 / 3'
     && document.querySelector('#connection')?.dataset.state === 'connected')))
   const name = 'Общий просмотр.webm'
-  await chooseFile(host, { name, mimeType: 'video/webm', buffer: await readFile(new URL('../public/demo.webm', import.meta.url)) })
+  await dropVideo(host, { name, mimeType: 'video/webm', buffer: await readFile(new URL('../public/demo.webm', import.meta.url)) })
   await waitForUploadedVideo(pages, name)
 
   await setHidden(third, true)
@@ -1618,6 +1663,35 @@ test('Свёрнутая вкладка не задерживает запуск
   await sampleGap([host, third], { paused: false })
 })
 
+test('Перетаскивание файла в очередь не прерывает просмотр у гостей', { timeout: 70_000 }, async (t) => {
+  const app = await startServer({ port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(() => Promise.all([browser.close(), app.close()]))
+  const host = await browser.newPage()
+  const guest = await browser.newPage()
+  closeTestRoom(t, host, guest, app.origin)
+  await openRoom(host, guest, app.origin)
+  const menu = await openVideoLinks(host)
+  const input = menu.locator('#media-url')
+  const payload = { name: 'Эпизод.webm', mimeType: 'video/webm', buffer: await readFile(new URL('../public/demo.webm', import.meta.url)) }
+  await input.drop({ files: [{ ...payload, name: 'текст.txt', buffer: Buffer.from('text') }] })
+  await menu.getByText('Подойдут файлы MP4 и WebM.').waitFor()
+  await input.drop({ files: [payload] })
+  await menu.getByRole('button', { name: 'Отменить выбор файла' }).click()
+  assert.ok(await input.isVisible())
+  const previous = await guest.locator(VIDEO).evaluate(video => video.currentSrc)
+  await dropVideo(host, payload, 'В очередь')
+  await openVideoQueue(guest)
+  await guest.locator('#queue-items strong').waitFor()
+  assert.equal(await guest.locator('#queue-items strong').textContent(), payload.name)
+  assert.equal(await guest.locator(VIDEO).evaluate(video => video.currentSrc), previous)
+  await openVideoQueue(host)
+  await host.locator('#queue-skip').click()
+  await waitForUploadedVideo([host, guest], payload.name)
+  assert.equal(await guest.locator('#queue-items li').count(), 0)
+  assert.equal(await host.locator(VIDEO).evaluate(v => v.currentSrc), await guest.locator(VIDEO).evaluate(v => v.currentSrc))
+})
+
 test('Локальный файл доступен только двум участникам и воспроизводится синхронно', { timeout: 150_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
@@ -1640,7 +1714,7 @@ test('Локальный файл доступен только двум уча�
   const room = new URL(host.url()).pathname.split('/')[2]
   const api = `${app.origin}/api/rooms/${room}`
   const headers = { Origin: app.origin }
-  assert.equal(await guest.locator('#choose-file').count(), 0)
+  assert.equal(await guest.locator('#media-toolbar input[type=file]').count(), 0)
   const asGuest = await guest.request.post(api + '/uploads', { headers, data: {} })
   assert.equal(asGuest.status(), 403)
 
@@ -1658,7 +1732,7 @@ test('Локальный файл доступен только двум уча�
     }
   })
   const mp4Name = 'Видео с компьютера.mp4'
-  await chooseFile(host, { name: mp4Name, mimeType: 'video/mp4', buffer: media })
+  await dropVideo(host, { name: mp4Name, mimeType: 'video/mp4', buffer: media })
   await waitForUploadedVideo(pages, mp4Name)
   assert.deepEqual([...parts], ['1', '2'])
   const file = await host.locator(VIDEO).evaluate((video) => video.currentSrc)
@@ -1692,7 +1766,7 @@ test('Локальный файл доступен только двум уча�
   const reloaded = await sampleGap(pages, { paused: true })
 
   const webm = await readFile(new URL('../public/demo.webm', import.meta.url))
-  await chooseFile(host, { name: 'Следующее видео.webm', mimeType: 'video/webm', buffer: webm })
+  await dropVideo(host, { name: 'Следующее видео.webm', mimeType: 'video/webm', buffer: webm })
   await waitForUploadedVideo(pages, 'Следующее видео.webm')
   assert.equal((await host.request.head(file)).status(), 404)
   const newFile = await host.locator(VIDEO).evaluate((video) => video.currentSrc)
@@ -1775,7 +1849,7 @@ async function recoveryScenario(t, hostBrowser, guestBrowser, origin) {
   gaps.push(blackoutGap)
 
   assert.equal(await copyInvite(host), oldInvite)
-  await host.locator('#chat-participants').click()
+  await openManagement(host)
   await host.locator('#revoke-invite').click()
   await host.locator('#confirm-participant-action').click()
   await host.locator('#participant-notice').waitFor()
@@ -2460,7 +2534,7 @@ test('Ожидание загрузки и передача управления
   await openRoom(host, guest, app.origin)
   const roomButton = (page, name) => page.getByRole('button', { name, exact: true })
   const changeController = async (name, nextName) => {
-    await openRoomMenuInPlace(host)
+    await openManagement(host)
     await roomButton(host, name).click()
     await host.waitForFunction((label) => document.querySelector('#transfer-control')?.getAttribute('aria-label') === label, nextName)
   }
@@ -2521,14 +2595,14 @@ test('Ожидание загрузки и передача управления
     delete video.error
     video.dispatchEvent(new Event('canplay'))
   })
-  await host.locator('#peer-status[data-state="ready"]').waitFor()
+  await host.locator('#peer-status[data-state="ready"]').waitFor({ state: 'attached' })
   t.diagnostic(`Разница событий при управлении гостем и общей паузе до ${Math.round(Math.max(playGap, waitGap, resumeGap, seekGap, pauseGap) * 1000)} мс. Позиции после паузы разошлись на ${Math.round(positionGap * 1000)} мс.`)
 })
 
 test('Продолжить просмотр по ссылке и с повторным выбором файла', { timeout: 75_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
-  const [chrome, gecko] = await Promise.all([chromium.launch(), firefox.launch()])
+  const [chrome, gecko] = await Promise.all([chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE }), firefox.launch()])
   const [host, guest] = await Promise.all([
     chrome.newPage({ viewport: { width: 390, height: 844 } }),
     gecko.newPage(),
@@ -2543,7 +2617,7 @@ test('Продолжить просмотр по ссылке и с повтор
   }
   await openRoom(host, guest, app.origin)
 
-  const continueButton = host.getByRole('button', { name: /Продолжить просмотр/ })
+  const continueButton = host.getByRole('button', { name: /Продолжить с/ })
   const homeFromRoom = async () => {
     const oldRoom = new URL(host.url()).pathname.split('/')[2]
     assert.ok((await host.request.post(`${app.origin}/api/rooms/${oldRoom}/close`, { headers: roomHeaders(host, app.origin) })).ok())
@@ -2568,7 +2642,7 @@ test('Продолжить просмотр по ссылке и с повтор
 
   const name = 'Вечер с компьютера.webm'
   const payload = { name, mimeType: 'video/webm', buffer: webm }
-  await chooseFile(host, payload)
+  await dropVideo(host, payload)
   await waitForUploadedVideo(pages, name)
   await seekTo(host, 32)
   await waitForPosition(host, 32, true)
@@ -2640,7 +2714,7 @@ test('При блокировке автозапуска гость продол
     }
   })
   await host.goto(app.origin)
-  await host.getByRole('button', { name: 'Новая комната', exact: true }).click()
+  await host.getByRole('button', { name: 'Создать комнату', exact: true }).click()
   const link = await copyInvite(host, { blocked: true })
   await host.waitForFunction(() => document.querySelector('#room-video')?.readyState >= HTMLMediaElement.HAVE_METADATA)
   await seekTo(host, 16)
@@ -2765,6 +2839,7 @@ test('На широком экране видео и чат используют
   const pages = [host, guest]
   closeTestRoom(t, host, guest, app.origin)
   t.after(() => Promise.all([hostBrowser.close(), guestBrowser.close(), app.close?.()]))
+  await host.addInitScript(() => localStorage.setItem('nrave-chat-delay', '10'))
   await openRoom(host, guest, app.origin)
 
   for (const [width, height] of [[1280, 720], [1916, 899], [1918, 923], [2560, 1440]]) {
@@ -2777,68 +2852,130 @@ test('На широком экране видео и чат используют
         const video = box('#room-video')
         const chat = box('#chat-panel')
         const composer = box('#chat-form')
-        return stage.left <= 24 && width - chat.right <= 24 && stage.width >= width * 0.67
-          && chat.left > stage.right && composer.bottom <= chat.bottom
-          && Math.abs(chat.top - player.top) < 1 && Math.abs(chat.bottom - player.bottom) < 1
+        return stage.left === 0 && stage.top === 0 && stage.width === width && stage.height === height
+          && chat.left > width / 2 && chat.right <= width && composer.bottom <= chat.bottom
+          && chat.top > player.top && chat.bottom < player.bottom
           && Math.abs(video.width - stage.width) < 1 && Math.abs(video.height - stage.height) < 1
           && getComputedStyle(document.querySelector('#room-video')).objectFit === 'cover'
+          && height - chat.bottom >= 60
           && stage.bottom <= height && document.querySelector('#room-video').controls
           && !document.querySelector('.player-panel .controls') && document.documentElement.scrollWidth <= width
       }, { width, height }, { timeout: 5000 })
     }))
   }
-  assert.ok(await host.locator('.chat-heading').isVisible())
-  assert.equal(await host.locator('#peer-position').count(), 0)
-
-  await host.setViewportSize({ width: 1366, height: 768 })
-  await host.emulateMedia({ reducedMotion: 'no-preference' })
-  const invite = host.locator('#room-menu-panel #invite-room')
-  assert.ok(await invite.isHidden())
+  assert.equal(await guest.locator('#invite-room').count(), 0)
   const toggle = await openRoomMenuInPlace(host)
-  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
-  assert.ok(await invite.isVisible())
+  assert.ok(await host.locator('#invite-room').isVisible())
   await toggle.focus()
   await host.keyboard.press('Tab')
-  assert.ok(await invite.evaluate((button) => button === document.activeElement))
-  await host.keyboard.press('Tab')
-  assert.ok(await host.getByRole('button', { name: 'Передать управление' }).evaluate((action) => action === document.activeElement))
-  const menuPanel = host.locator('#room-menu-panel')
-  const openWidth = await menuPanel.evaluate((panel) => panel.clientWidth)
-  await host.locator('#room-menu').evaluate((menu) => {
-    menu.addEventListener('keydown', () => {
-      const panel = menu.querySelector('#room-menu-panel')
-      const transition = panel.getAnimations().find((animation) => animation.transitionProperty === 'grid-template-columns')
-      if (!transition) return
-      transition.pause()
-      transition.currentTime = transition.effect.getComputedTiming().duration / 2
-    }, { once: true })
-  })
+  assert.ok(await host.locator('#choose-video').evaluate(el => el === document.activeElement))
   await host.keyboard.press('Escape')
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
-  assert.ok(await toggle.evaluate((button) => button === document.activeElement))
-  const closingWidth = await menuPanel.evaluate((panel) => {
-    const width = panel.clientWidth
-    for (const animation of panel.getAnimations()) animation.finish()
-    return width
-  })
-  assert.ok(closingWidth > 0 && closingWidth < openWidth, 'Панель плавно сжимается по горизонтали')
-  await host.waitForFunction(() => document.querySelector('#room-menu-panel').clientWidth === 0)
-  assert.ok(await invite.isHidden())
-
+  assert.ok(await toggle.evaluate(el => el === document.activeElement))
   await openVideoQueue(host)
-  await host.waitForFunction(() => {
-    const queue = document.querySelector('#room-queue')
-    const videoButton = document.querySelector('#choose-video').getBoundingClientRect()
-    const menuButton = document.querySelector('#room-menu-toggle').getBoundingClientRect()
-    const brand = document.querySelector('.room-header .brand').getBoundingClientRect()
-    return !queue.hidden && queue.getBoundingClientRect().bottom <= innerHeight
-      && videoButton.left > brand.right && Math.abs(videoButton.top - menuButton.top) < 1
-      && videoButton.right <= menuButton.left && menuButton.left - videoButton.right <= 8
-      && document.querySelector('#player-stage').getBoundingClientRect().height >= 180
-  }, undefined, { timeout: 5000 })
+  assert.ok(await host.locator('#room-queue').isVisible())
+  await host.mouse.click(120,120)
+  const empty = await host.locator('#chat-log').boundingBox()
+  assert.ok(await host.evaluate(({x, y}) => document.elementFromPoint(x + 50, y + 10).id === 'room-video', empty))
+  await sendChat(guest, 'Стекло')
+  await chatMessage(host, 'Стекло').waitFor()
+  const opacity = value => host.waitForFunction(v => getComputedStyle(document.querySelector('.chat-history')).opacity === v, value, {timeout:12000})
+  await opacity('1')
+  const start = Date.now()
+  await opacity('0')
+  assert.ok(Date.now() - start >= 9500)
+  const launcher = host.locator('.chat-launcher')
+  await launcher.waitFor({ state: 'visible' })
+  const icon = await launcher.boundingBox()
+  assert.equal(icon.width, 48)
+  assert.equal(await host.locator('#chat-input').evaluate(el => getComputedStyle(el).opacity), '0')
+  const composer = await host.locator('#chat-form').boundingBox()
+  assert.ok(await host.evaluate(({x, y}) => document.elementFromPoint(x + 100, y + 24).id === 'room-video', composer))
+  const badge = launcher.locator('.chat-unread')
+  assert.ok(await badge.isHidden())
+  await sendChat(guest, 'Новое сообщение')
+  await launcher.getByText('1', { exact: true }).waitFor({ timeout: 3000 })
+  assert.ok(await launcher.isVisible())
+  assert.equal(await badge.innerText(), '1')
+  await sendChat(guest, 'Ещё одно сообщение')
+  await launcher.getByText('2', { exact: true }).waitFor({ timeout: 3000 })
+  const incoming = await chatMessage(host, 'Ещё одно сообщение').boundingBox()
+  await host.mouse.move(incoming.x + 5, incoming.y + 5)
+  assert.equal(await host.evaluate(({x, y}) => document.elementFromPoint(x + 5, y + 5).id, incoming), 'room-video')
+  assert.equal(await host.locator('.chat-history').evaluate(el => getComputedStyle(el).opacity), '0')
+  assert.equal(await badge.innerText(), '2')
+  await host.mouse.move(icon.x - 6, icon.y + 24)
+  await opacity('1')
+  await host.waitForFunction(() => getComputedStyle(document.querySelector('#chat-input')).opacity === '1')
+  assert.ok(await badge.isHidden())
+  await host.mouse.click(icon.x + 24, icon.y + 24)
+  assert.equal(await host.evaluate(() => document.activeElement.id), 'chat-input')
+  assert.deepEqual(await host.locator('#chat-form').boundingBox(), composer)
 })
 
-test('Темы комнаты можно примерить и сохранить отдельно в каждом браузере', { timeout: 60_000 }, async (t) => {
+test('Масштаб видео и перемещение чата сохраняются на ПК', { timeout: 45_000 }, async t => {
+  const app = await startServer({ port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(async () => { await browser.close(); await app.close() })
+  const page = await browser.newPage({ viewport: { width: 1410, height: 696 } })
+  page.setDefaultTimeout(5500)
+  await page.addInitScript(() => localStorage.setItem('nrave-chat-delay', '0'))
+  await page.goto(app.origin)
+  await page.click('#create-room')
+  await page.waitForSelector('#room-video')
+  const mode = () => page.locator('#room-video').evaluate(video => getComputedStyle(video).objectFit)
+  assert.equal(await mode(), 'cover')
+  const grip = page.locator('.chat-grip')
+  const form = page.locator('#chat-form')
+  const drag = async (x, y) => {
+    const box = await grip.boundingBox()
+    await page.mouse.move(box.x + 10, box.y + 18)
+    await page.mouse.down()
+    await page.mouse.move(x, y, { steps: 8 })
+    await page.mouse.up()
+    return form.boundingBox()
+  }
+  await sendChat(page, 'Первое сообщение')
+  for (const x of [0, 1409]) {
+    for (const y of [695, 0]) {
+      const box = await drag(x, y)
+      assert.ok(x ? box.x + box.width >= 1400 : box.x <= 10)
+      assert.ok(y ? box.y + box.height <= 622 && box.y > 500 : box.y <= 65)
+      await page.locator('#chat-send').evaluate(button => {
+        const b = button.getBoundingClientRect()
+        if (!button.contains(document.elementFromPoint(b.x + b.width/2, b.y + b.height/2))) throw Error('Перекрыта отправка')
+      })
+    }
+  }
+  await page.click('#chat-emoji-toggle')
+  const picker = await page.locator('#chat-emoji-picker').boundingBox()
+  assert.ok(picker.y > (await form.boundingBox()).y && picker.height > 80)
+  await page.keyboard.press('Escape')
+  await page.click('#room-menu-toggle')
+  const popup = page.context().waitForEvent('page')
+  await page.click('#room-settings-toggle')
+  const settings = await popup
+  await settings.click('[data-panel=video]')
+  await settings.getByText('Показать целиком', { exact: true }).click()
+  await settings.click('#room-settings-save')
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('video')).objectFit === 'contain')
+  await settings.close()
+  await page.reload()
+  await page.waitForSelector('#room-video')
+  assert.equal(await mode(), 'contain')
+  await page.setViewportSize({ width: 850, height: 580 })
+  await page.waitForFunction(() => {
+    const box = document.querySelector('#chat-form').getBoundingClientRect()
+    return box.right <= innerWidth && box.right > innerWidth - 12 && box.top >= 60 && box.top < 75
+  })
+  await grip.dblclick()
+  assert.ok((await form.boundingBox()).y > 400)
+  await page.setViewportSize({ width: 390, height: 780 })
+  await grip.waitFor({ state: 'hidden' })
+  assert.ok(await page.locator('.player-panel #choose-video').isVisible())
+})
+
+test('Настройки чата применяются в открытой комнате только у выбравшего их зрителя', { timeout: 60_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
   const hostBrowser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
@@ -2850,52 +2987,68 @@ test('Темы комнаты можно примерить и сохранит�
   t.after(() => Promise.all([hostBrowser.close(), guestBrowser.close(), app.close?.()]))
   await openRoom(host, guest, app.origin)
 
-  const theme = (page) => page.locator('html').getAttribute('data-theme')
-  assert.equal(await theme(host), 'graphite')
-  assert.equal(await theme(guest), 'graphite')
+  const launcher = host.locator('.chat-launcher')
+  await launcher.waitFor({ state: 'visible', timeout: 2000 })
+  await sendChat(guest, 'Закрытый чат')
+  await launcher.getByText('1').waitFor({ timeout: 3000 })
+  await launcher.hover()
+  await host.hover('#chat-input')
+  await host.fill('#chat-input', 'Черновик')
+  const text = chatMessage(host, 'Закрытый чат')
+  await text.hover()
+  await host.mouse.move(30, 50)
+  await launcher.waitFor({ state: 'visible', timeout: 1000 })
+  await host.mouse.move(500, 300)
+  assert.ok(await launcher.isVisible())
+  await launcher.hover()
+  await host.hover('#chat-input')
+  assert.equal(await host.inputValue('#chat-input'), 'Черновик')
+  await host.fill('#chat-input', '')
+  await host.mouse.move(30, 50)
   const video = await host.locator(VIDEO).elementHandle()
   const menu = await openRoomMenuInPlace(host)
   const settingsToggle = host.getByRole('button', { name: 'Настройки', exact: true })
+  const profile = hostContext.waitForEvent('page')
   await settingsToggle.click()
-  const picker = host.getByRole('radiogroup', { name: 'Тема оформления' })
-  const graphite = picker.getByRole('radio', { name: 'Графит' })
-  assert.ok(await graphite.isChecked())
-  await graphite.focus()
-  await host.keyboard.press('ArrowDown')
-  assert.ok(await picker.getByRole('radio', { name: 'Ночной эфир' }).isChecked())
-  assert.equal(await theme(host), 'night')
-  assert.equal(await theme(guest), 'graphite')
-  await picker.getByText('Кинозал', { exact: true }).click()
-  assert.equal(await theme(host), 'cinema')
-  assert.equal(await host.locator('meta[name="theme-color"]').getAttribute('content'), '#1b1815')
-  assert.ok(await video.evaluate((player) => player.isConnected))
-
-  await host.keyboard.press('Escape')
-  assert.ok(await picker.isHidden())
-  assert.equal(await theme(host), 'graphite')
-  assert.ok(await settingsToggle.evaluate((button) => button === document.activeElement))
-  await settingsToggle.click()
-  await picker.getByText('Кинозал', { exact: true }).click()
-  await host.getByRole('region', { name: 'Настройки', exact: true }).getByRole('button', { name: 'Сохранить', exact: true }).click()
-  await host.keyboard.press('Escape')
+  const tab = await profile
+  const privacy = tab.getByRole('link', { name: 'Конфиденциальность' })
+  assert.equal(await privacy.getAttribute('href'), '/privacy')
+  assert.equal(await privacy.getAttribute('target'), '_blank')
+  assert.equal(await tab.getByText('Тема', { exact: true }).count(), 0)
+  await tab.fill('#room-nickname', 'Киноман')
+  await tab.click('[data-panel=chat]')
+  const delay = tab.locator('#chat-delay')
+  assert.equal(await delay.inputValue(), 'instant')
+  assert.deepEqual(await delay.locator('option').evaluateAll(nodes => nodes.map(n => n.value)), ['instant','5','10','15','30','60','0'])
+  assert.equal(await tab.locator('.sample-message strong').textContent(), 'Киноман')
+  await delay.selectOption('30')
+  await tab.click('#settings-cancel')
+  assert.equal(await delay.inputValue(), 'instant')
+  assert.notEqual(await tab.locator('#room-nickname').inputValue(), 'Киноман')
+  await host.mouse.move(30, 50)
+  await delay.selectOption('5')
+  await tab.click('#room-settings-save')
+  await host.waitForSelector('.chat-launcher', { timeout: 8000 })
+  await delay.selectOption('0')
+  await tab.click('#room-settings-save')
+  assert.equal(await tab.locator('#settings-feedback').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(22, 98, 63)')
+  await host.waitForSelector('.chat-launcher', { state: 'hidden', timeout: 3000 })
+  assert.ok(await tab.locator('#sample-toggle').isHidden())
+  await tab.reload()
+  await tab.click('[data-panel=chat]')
+  assert.equal(await delay.inputValue(), '0')
+  assert.equal(await guest.evaluate(() => localStorage.getItem('nrave-chat-delay')), null)
+  await tab.close()
+  await host.waitForTimeout(10600)
+  assert.ok(await host.locator('.chat-launcher').isHidden())
+  assert.ok(await video.evaluate(player => player.isConnected))
   assert.equal(await menu.getAttribute('aria-expanded'), 'false')
-  await host.reload()
-  await host.locator('#room-menu-toggle').waitFor()
-  assert.equal(await theme(host), 'cinema')
-  const home = await hostContext.newPage()
-  await home.goto(app.origin)
-  await home.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
-  assert.equal(await theme(home), 'cinema')
-  await home.evaluate(() => localStorage.setItem('nrave-theme', 'unknown'))
-  await home.reload()
-  await home.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
-  assert.equal(await theme(home), 'graphite')
 })
 
 test('Обои чата видны только выбравшему их участнику и сохраняются после перезагрузки', { timeout: 45_000 }, async (t) => {
   const app = await startServer({ port: 0 })
   const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
-  const [host, guest] = await Promise.all([browser.newPage(), browser.newPage({ ...devices['Pixel 7'] })])
+  const [host, guest] = await Promise.all([browser.newPage({viewport:{width:680,height:900}}), browser.newPage({ ...devices['Pixel 7'] })])
   closeTestRoom(t, host, guest, app.origin)
   t.after(() => Promise.all([browser.close(), app.close()]))
   await openRoom(host, guest, app.origin, false)
@@ -2926,7 +3079,7 @@ test('Обои чата видны только выбравшему их уча
   assert.deepEqual(tiles, Array.from({ length: 4 }, () => [736, 736, '203px 203px, cover']))
 
   await hostPicker.getByRole('button', { name: 'К настройкам оформления' }).click()
-  assert.ok(await host.getByRole('radiogroup', { name: 'Тема оформления' }).isVisible())
+  assert.ok(await host.getByRole('radiogroup', { name: 'Цвет ника' }).isVisible())
   const wallpaperToggle = host.getByRole('button', { name: 'Обои чата', exact: true })
   assert.ok(await wallpaperToggle.evaluate((button) => button === document.activeElement))
   assert.equal(await wallpaperToggle.locator('#chat-wallpaper-current').textContent(), 'Орбита')
@@ -3018,56 +3171,28 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     }
   })
 
-  test('Мобильная главная показывает кадр, чат и меню превью', async (t) => {
+  test('Мобильная главная центрирует кнопки и сохранённый просмотр', async (t) => {
     const app = await startServer({ port: 0 })
     t.after(app.close)
     const browser = await webkit.launch()
     t.after(() => browser.close())
     const page = await browser.newPage({ ...devices['iPhone 12'], reducedMotion: 'no-preference' })
     await page.goto(app.origin)
-    await page.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
-    assert.ok(await page.getByRole('textbox', { name: 'Войти по ссылке в комнату' }).isVisible())
-    const preview = page.getByRole('region', { name: 'Превью комнаты NRAVE' })
-    const frame = preview.locator('.home-preview-stage')
-    const initialFrame = await frame.boundingBox()
-    assert.ok(initialFrame && initialFrame.height >= initialFrame.width / 2)
-    await frame.locator('img').evaluate((element) => element.decode())
-    assert.equal(await preview.locator('video, audio').count(), 0)
-    await preview.getByText('Погнали 😀', { exact: true }).waitFor()
-    assert.ok(await preview.getByRole('img', { name: 'Готов к просмотру', exact: true }).isVisible())
-    assert.ok(await preview.locator('.home-preview-brand').isHidden())
-    assert.ok(await preview.locator('.home-preview-invite').isHidden())
-    const toggle = preview.getByRole('button', { name: 'Видео', exact: true })
-    const more = preview.locator('.home-preview-credits summary')
-    const picker = preview.getByRole('region', { name: 'Видеоплощадки' })
-    const queue = preview.getByRole('button', { name: 'Очередь видео' })
-    for (const control of [toggle, more]) {
-      const box = await control.boundingBox()
-      assert.ok(box && box.width >= 44 && box.height === 44 && Math.abs(box.y - initialFrame.y - 4) < 1)
-      assert.equal(await control.evaluate((element) => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)')
-    }
-    const chat = await preview.getByRole('complementary', { name: 'Пример чата' }).boundingBox()
-    assert.ok(chat && Math.abs(chat.y - initialFrame.y - initialFrame.height) < 1)
-    const framePosition = () => frame.evaluate((element) => {
-      const { top, left, width, height } = element.getBoundingClientRect()
-      return [top + scrollY, left + scrollX, width, height]
-    })
-    const closedPosition = await framePosition()
-    await toggle.tap()
-    assert.ok(await preview.getByRole('button', { name: 'Файл с ПК' }).isVisible())
-    await picker.evaluate((element) => Promise.allSettled(element.getAnimations().map((animation) => animation.finished)))
-    await queue.tap()
-    await preview.getByText('Очередь пуста', { exact: true }).waitFor()
-    const [menu, button, queueButton, stage] = await Promise.all([
-      picker.boundingBox(), toggle.boundingBox(), queue.boundingBox(), frame.boundingBox(),
-    ])
-    assert.ok(menu && button && stage && menu.y >= button.y + button.height && menu.y + menu.height <= stage.y + stage.height)
-    assert.ok(queueButton && queueButton.width >= 44 && queueButton.height >= 44)
-    assert.ok((await framePosition()).every((value, index) => Math.abs(value - closedPosition[index]) < 1))
+    await page.getByRole('button', { name: 'Создать комнату', exact: true }).waitFor()
+    await page.evaluate(() => localStorage.setItem('nrave-watch-bookmark', JSON.stringify({
+      kind: 'file', title: 'Фильм.webm', position: 1122, duration: 3366,
+    })))
+    await page.reload()
+    await page.getByText('Продолжить с 18:42').waitFor()
+    const create = await page.locator('#create-room').boundingBox()
+    const join = await page.locator('#toggle-join').boundingBox()
+    assert.ok(create && join && create.width === join.width && join.y >= create.y + create.height)
+    const group = await page.locator('.home-actions').boundingBox()
+    assert.ok(group && Math.abs(group.y + group.height / 2 - page.viewportSize().height / 2) < 40)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-    await toggle.tap()
-    await picker.waitFor({ state: 'hidden' })
-    assert.ok(await queue.isHidden())
+    assert.equal(await page.locator('footer, a[href="/privacy"]').count(), 0)
+    await page.locator('#toggle-join').tap()
+    assert.ok(await page.locator('#join-link').isVisible())
   })
 
   async function setKeyboardViewport(page, height, offsetTop = 0, layoutHeight = height) {
@@ -3139,8 +3264,9 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     const settingsBox = await settings.boundingBox()
     const videoBox = await host.locator('#player-stage').boundingBox()
     assert.ok(settingsBox && videoBox && settingsBox.y >= videoBox.y + videoBox.height)
-    const themePicker = host.getByRole('radiogroup', { name: 'Тема оформления' })
-    const pickerBox = await themePicker.boundingBox()
+    assert.equal(await settings.getByText('Тема', { exact: true }).count(), 0)
+    const colorPicker = host.getByRole('radiogroup', { name: 'Цвет ника' })
+    const pickerBox = await colorPicker.boundingBox()
     assert.ok(pickerBox && pickerBox.x >= 0 && pickerBox.x + pickerBox.width <= host.viewportSize().width)
     const nickname = settings.getByRole('textbox', { name: 'Никнейм' })
     const phoneHeight = host.viewportSize().height
@@ -3158,8 +3284,6 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await nickname.blur()
     await setKeyboardViewport(host, phoneHeight)
     await host.waitForFunction(() => !document.querySelector('#room-screen').dataset.keyboard)
-    await themePicker.getByText('Ночной эфир', { exact: true }).tap()
-    assert.equal(await host.locator('html').getAttribute('data-theme'), 'night')
     await host.getByRole('button', { name: 'Обои чата', exact: true }).tap()
     const wallpaperPicker = host.getByRole('region', { name: 'Обои чата', exact: true })
     const [wallpaperBox, playerBox] = await Promise.all([wallpaperPicker.boundingBox(), host.locator('#player-stage').boundingBox()])
@@ -3170,7 +3294,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     assert.equal(await guest.locator('.chat-history').getAttribute('data-wallpaper'), null)
     await wallpaperPicker.getByRole('button', { name: 'Закрыть обои чата' }).tap()
     assert.equal(await hostToggle.getAttribute('aria-expanded'), 'false')
-    assert.ok(await themePicker.isHidden())
+    assert.ok(await colorPicker.isHidden())
     const guestToggle = await openRoomMenuInPlace(guest)
     assert.ok(await guest.getByRole('link', { name: 'Выйти из комнаты' }).isVisible())
     await guest.getByRole('textbox', { name: 'Сообщение' }).tap()
@@ -3212,7 +3336,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await guest.setViewportSize({ width: 393, height: 852 })
     await guest.waitForFunction(() => document.querySelector('#room-screen').style.getPropertyValue('--visible-height') === '852px')
     const videoButton = guest.getByRole('button', { name: 'Видео', exact: true })
-    const platformPicker = guest.getByRole('region', { name: 'Видеоплощадки' })
+    const platformPicker = guest.getByRole('region', { name: 'Видео и очередь' })
     assert.equal(await guest.locator('#media-visibility').count(), 0)
     await videoButton.tap()
     await platformPicker.waitFor({ state: 'visible' })
@@ -3251,13 +3375,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
     await chatMessage(host, 'Сообщение из WebKit').waitFor()
     const question = 'Вопрос для ответа с телефона'
     await sendChat(host, question)
-    assert.ok(await chatRow(guest, question).evaluate((row) => {
-      const author = row.querySelector('.message-author')
-      const text = row.querySelector('.message-text')
-      const name = author?.getBoundingClientRect()
-      return name && text && author.textContent === document.querySelector('#chat-title').textContent
-        && name.height > 0 && name.bottom <= text.getBoundingClientRect().top
-    }))
+    assert.ok(await chatRow(guest, question).locator('.message-author').isHidden())
     const normal = await guest.locator('#player-stage').boundingBox()
     const input = guest.getByRole('textbox', { name: 'Сообщение' })
     await input.blur()
@@ -3327,7 +3445,7 @@ if (process.env.NRAVE_MOBILE_TESTS === '1') {
       }
     })
     await mobile.goto(app.origin)
-    await mobile.getByRole('button', { name: 'Новая комната', exact: true }).tap()
+    await mobile.getByRole('button', { name: 'Создать комнату', exact: true }).tap()
     await mobile.locator('.player-panel #choose-video').waitFor({ state: 'visible' })
     await playVideo(mobile)
     await waitForPosition(mobile, 0.1, false)

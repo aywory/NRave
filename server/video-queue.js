@@ -4,7 +4,7 @@ import { MediaError, selectMedia, selectResumeMedia, videoTitle, videoTitleKey }
 import { changeSource, detachRoomFiles, playbackSnapshot, prepareStart, stagePlayback } from './room-state.js'
 
 export function videoQueueSnapshot(room) {
-  return { revision: room.queueRevision ?? 0, items: room.videoQueue ?? [] }
+  return { revision: room.queueRevision ?? 0, items: (room.videoQueue ?? []).map(({ id, media, position }) => ({ id, media, position })) }
 }
 
 export async function restoreVideoQueue(entries, lookupYoutube) {
@@ -33,7 +33,7 @@ export async function restoreVideoQueue(entries, lookupYoutube) {
 
 export async function readVideoQueueAction(input, lookupYoutube, room) {
   const action = input?.action
-  if (action === 'add' || action === 'select') {
+  if (action === 'add') {
     const selection = await selectMedia({ url: input.url }, lookupYoutube)
     return { action, url: input.url.trim(), item: { id: crypto.randomUUID(), ...selection } }
   }
@@ -74,6 +74,7 @@ export function applyVideoTitles(room, titles) {
 
 function openVideo(room, selection, now, autoplay) {
   const files = detachRoomFiles(room)
+  room.file = selection.file ?? null
   changeSource(room, selection, now)
   if (autoplay) prepareStart(room, room.active.position, room.active.revision, now)
   return { changed: true, sourceChanged: true, files }
@@ -88,39 +89,22 @@ function playQueuedVideo(room, index, now, directRutubeLead) {
   return result
 }
 
-function platformPlacement(room, now) {
-  if (room.start || room.upload) return 'queued'
-  const { active, pending } = playbackSnapshot(room, now)
-  const state = pending.at(-1) ?? active
-  const { duration, provider } = room.media
-  if (room.endedRevision === state.revision || (duration !== null && positionAt(state, now, duration) >= duration)) return 'started'
-  if (provider === 'demo' && !state.playing && state.position === 0) return 'opened'
-  return 'queued'
-}
-
 export function applyVideoQueueAction(room, command, now, lead) {
   const items = room.videoQueue ??= []
-  if (command.action === 'add' || command.action === 'select') {
-    const placement = command.action === 'select' ? platformPlacement(room, now) : 'queued'
-    let result = { changed: true }
-    if (placement === 'queued') {
-      if (items.length >= VIDEO_QUEUE_LIMIT) throw new MediaError(`В очереди помещается до ${VIDEO_QUEUE_LIMIT} видео.`, 409)
-      items.push(command.item)
-      queueChanged(room)
-    } else {
-      room.sourceRequest += 1
-      result = openVideo(room, command.item, now, placement === 'started')
-    }
+  if (command.action === 'add') {
+    if (items.length + (room.upload?.queued ? 1 : 0) >= VIDEO_QUEUE_LIMIT) throw new MediaError(`В очереди помещается до ${VIDEO_QUEUE_LIMIT} видео.`, 409)
+    items.push(command.item)
+    queueChanged(room)
     const suggestionChanged = room.suggestion?.url === command.url
     if (suggestionChanged) room.suggestion = null
-    return { ...result, suggestionChanged, placement: command.action === 'select' ? placement : undefined }
+    return { changed: true, suggestionChanged }
   }
   const index = items.findIndex((item) => item.id === command.id)
   if (index < 0) throw new MediaError('Этого видео уже нет в очереди.', 409)
   if (command.action === 'remove') {
-    items.splice(index, 1)
+    const [removed] = items.splice(index, 1)
     queueChanged(room)
-    return { changed: true }
+    return { changed: true, files: removed.file ? { file: removed.file } : null }
   }
   const item = items[index]
   if (needsYoutubeMetadata(item.media)) {
@@ -169,9 +153,21 @@ export function advanceVideoQueue(room, observedRevision, now, observedPosition,
 export function cancelRoomUpload(room, now) {
   const upload = room.upload
   room.upload = null
+  const queueChange = resumeDeferredEnd(room, now)
+  return { changed: true, queueChange, previous: { upload, file: queueChange?.files?.file } }
+}
+
+export function queueUploadedFile(room, item, now) {
+  room.upload = null
+  room.videoQueue.push(item)
+  queueChanged(room)
+  const queueChange = resumeDeferredEnd(room, now) ?? { changed: true }
+  return { changed: true, stored: true, queueChange, previous: queueChange.files }
+}
+
+function resumeDeferredEnd(room, now) {
   const end = room.deferredEnd
   delete room.deferredEnd
-  const queueChange = end && end.revision === (room.pending.at(-1) ?? room.active).revision
+  return end && end.revision === (room.pending.at(-1) ?? room.active).revision
     ? advanceVideoQueue(room, end.observedRevision, now, end.observedPosition, end.role) : undefined
-  return { changed: true, queueChange, previous: { upload, file: queueChange?.files?.file } }
 }

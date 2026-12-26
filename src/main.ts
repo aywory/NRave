@@ -1,9 +1,7 @@
 import { roomPagePath } from './room-link.js'
-import { applySavedTheme } from './theme.js'
 import './style.css'
 
 const app = document.querySelector<HTMLDivElement>('#app')!
-applySavedTheme()
 
 const route = location.pathname.match(roomPagePath)
 if (route) {
@@ -11,6 +9,8 @@ if (route) {
     if (new URLSearchParams(location.hash.slice(1)).has('invite')) location.reload()
   })
   void import('./pages/room.js').then(({ enterRoom }) => enterRoom(app, route[1]))
+} else if (location.pathname === '/' && location.search === '?settings') {
+  void import('./profile-page.js').then(({ showProfile }) => showProfile(app))
 } else if (location.pathname === '/privacy') {
   void import('./pages/privacy.js').then(({ showPrivacy }) => showPrivacy(app))
 } else {

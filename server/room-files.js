@@ -2,7 +2,8 @@ import { MAX_DURATION } from '../shared/playback.js'
 import { MAX_UPLOAD_BYTES, UPLOAD_LIMIT_MIB, UPLOAD_PART_BYTES, uploadedVideoTitle, videoFileType } from '../shared/uploads.js'
 import { byteRange } from './byte-range.js'
 import { INACTIVE_TAB, activeConnection, changeSource, roleOf } from './room-state.js'
-import { cancelRoomUpload } from './video-queue.js'
+import { VIDEO_QUEUE_LIMIT } from '../shared/video-queue.js'
+import { cancelRoomUpload, queueUploadedFile } from './video-queue.js'
 
 const UPLOAD_ID = /^[a-f0-9]{32}$/
 const FILE_PREFIX = 'room-video/'
@@ -36,7 +37,7 @@ async function discard(bucket, action) {
 export async function discardRoomFiles(bucket, room) {
   if (!bucket || !room) return true
   const { upload, file } = room
-  const keys = []
+  const keys = (room.videoQueue ?? []).flatMap(item => item.file ? [item.file.key] : [])
   let aborted = true
   if (upload) {
     aborted = await discard(bucket, (store) => store.resumeMultipartUpload(upload.key, upload.storageId).abort())
@@ -137,6 +138,10 @@ async function readVideo(request, bucket, file) {
   return new Response(head ? null : object.body, { status: range ? 206 : 200, headers })
 }
 
+function hasFile(room, id) {
+  return room.file?.id === id || room.videoQueue?.some(item => item.file?.id === id)
+}
+
 async function beginUpload(request, bucket, initial, apply, createUpload) {
   const input = await readFileJson(request)
   const type = typeof input?.name === 'string' && videoFileType(input.name)
@@ -149,25 +154,28 @@ async function beginUpload(request, bucket, initial, apply, createUpload) {
     return json(422, { error: 'Сохранённая позиция недоступна.' })
   }
   if (typeof input.id !== 'string' || !UPLOAD_ID.test(input.id)) return json(400, { error: 'Некорректная загрузка.' })
+  const queued = input.queued === true
   const matchesUpload = (upload) => upload?.id === input.id && upload.size === input.size
-    && upload.type === type && (upload.position ?? 0) === position
+    && Boolean(upload.queued) === queued && upload.type === type && (upload.position ?? 0) === position
   if (matchesUpload(initial.upload)) {
     return json(200, { id: input.id })
   }
-  if (initial.file?.id === input.id || initial.upload?.id === input.id) return json(409, UPLOAD_MISSING)
+  if (hasFile(initial, input.id) || initial.upload?.id === input.id) return json(409, UPLOAD_MISSING)
+  if (queued && initial.videoQueue.length >= VIDEO_QUEUE_LIMIT) return json(409, { error: 'Очередь заполнена.' })
   const title = uploadedVideoTitle(input.name)
   const key = newStorageKey(initial)
   const created = await createUpload(key, input.size, type)
   if (!created) return json(507, STORAGE_BUSY)
-  const upload = { id: input.id, key, storageId: created.uploadId, title, type, size: input.size, position }
+  const upload = { id: input.id, key, storageId: created.uploadId, title, type, size: input.size, position, queued }
   let accepted
   try {
     if (request.signal.aborted) return json(409, UPLOAD_MISSING)
     const result = await apply((room) => {
-      if (room.file?.id === upload.id) return { conflict: true }
+      if (hasFile(room, upload.id)) return { conflict: true }
       if (room.upload?.id === upload.id) {
         return matchesUpload(room.upload) ? { existing: true } : { conflict: true }
       }
+      if (queued && room.videoQueue.length >= VIDEO_QUEUE_LIMIT) return { queueFull: true }
       const previous = room.upload && { upload: room.upload }
       room.upload = upload
       return { changed: true, stored: true, previous }
@@ -175,6 +183,7 @@ async function beginUpload(request, bucket, initial, apply, createUpload) {
     accepted = result?.stored
     if (!result) return json(404, FILE_MISSING)
     if (result.inactive) return json(409, INACTIVE_TAB)
+    if (result.queueFull) return json(409, { error: 'Очередь заполнена.' })
     if (result.full) return json(507, STORAGE_BUSY)
     if (result.conflict) return json(409, UPLOAD_MISSING)
     await discardRoomFiles(bucket, result.previous)
@@ -226,17 +235,20 @@ async function completeUpload(request, bucket, upload, apply) {
   }
 
   const result = await apply((room, now) => {
-    if (room.file?.key === key) return { stored: true }
+    if (room.file?.key === key || room.videoQueue?.some(item => item.file?.key === key)) return { stored: true }
     if (room.upload?.id !== upload.id || room.upload.storageId !== upload.storageId) return
     const previous = room.file && { file: room.file }
     const { id, title, type, size } = upload
-    room.file = { id, key, title, type, size }
-    room.upload = null
-    room.sourceRequest += 1
-    changeSource(room, {
+    const file = { id, key, title, type, size }
+    const selection = {
       media: { provider: 'file', url: '/api/rooms/' + room.id + '/file/' + id, title, duration: null, fileSize: size },
       position: upload.position ?? 0,
-    }, now)
+    }
+    if (upload.queued) return queueUploadedFile(room, { ...selection, file, id: crypto.randomUUID() }, now)
+    room.file = file
+    room.upload = null
+    room.sourceRequest += 1
+    changeSource(room, selection, now)
     return { changed: true, stored: true, sourceChanged: true, previous }
   })
   // Assembly consumes the parts. Keep the object for a retry by the current tab, but never
@@ -296,7 +308,8 @@ async function handleRoomFiles(request, route, {
   const initialKey = room.upload?.key
   const apply = (transform, reserve) => store((current, now) => {
     if (active(current)) return transform(current, now)
-    const retained = initialKey && (current.upload?.key === initialKey || current.file?.key === initialKey)
+    const retained = initialKey && (current.upload?.key === initialKey || current.file?.key === initialKey
+      || current.videoQueue?.some(item => item.file?.key === initialKey))
     return { inactive: true, retained }
   }, reserve)
   if (!bucket) return json(503, { error: 'Хранилище видео временно недоступно.' })
@@ -316,7 +329,7 @@ async function handleRoomFiles(request, route, {
     }
     if (!part && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST, DELETE' } })
     if (uploadId) {
-      if (!part && room.file?.id === uploadId) return json(200, { ok: true })
+      if (!part && hasFile(room, uploadId)) return json(200, { ok: true })
       if (room.upload?.id !== uploadId) return json(409, UPLOAD_MISSING)
     }
 

@@ -1,7 +1,8 @@
+import { MAX_UPLOAD_BYTES, UPLOAD_LIMIT_MIB, videoFileType } from '../shared/uploads.js'
 import { MediaError, parseMediaLink } from '../shared/media-links.js'
 import type { MediaSource } from '../shared/playback.js'
 import { needsYoutubeMetadata, saveableQueue, VIDEO_QUEUE_LIMIT, type VideoQueue } from '../shared/video-queue.js'
-import { bindPlatformPicker } from './platform-picker.js'
+import { bindVideoPanel } from './video-panel.js'
 import { saveQueue } from './room-preferences.js'
 import type { Role, Suggestion } from './room-protocol.js'
 
@@ -23,7 +24,6 @@ function queueTitle(media: MediaSource, service: string, index: number) {
 }
 
 type MediaRequest = <T>(path: string, body?: object) => Promise<T>
-type MediaChange = { placement?: 'queued' | 'opened' | 'started' }
 
 export function bindRoomMedia(
   toolbar: HTMLElement, roomId: string, role: Role, request: MediaRequest, messageOf: (error: unknown) => string,
@@ -44,9 +44,9 @@ export function bindRoomMedia(
   const drawer = element('room-queue')
   const items = element<HTMLOListElement>('queue-items')
   const empty = element('queue-empty')
-  const inlineAdd = host ? element<HTMLButtonElement>('media-queue-add') : null
+  const inlineAdd = element<HTMLButtonElement>('media-queue-add')
+  let canOpen = host
   const skip = host ? element<HTMLButtonElement>('queue-skip') : null
-  const choose = host ? element<HTMLButtonElement>('choose-file') : null
   const endpoint = `/api/rooms/${roomId}`
   let selection: MediaSource | null = null
   let queue: VideoQueue = { revision: -1, items: [] }
@@ -58,31 +58,35 @@ export function bindRoomMedia(
   let feedbackTimer = 0
   let removal: { trigger: HTMLButtonElement; panel: HTMLElement } | null = null
 
-  const platformPicker = bindPlatformPicker(toolbar, async (selectedUrl) => {
-    const added = host
-      ? await change('queue', { action: 'select', url: selectedUrl }, { close: true })
-      : await selectVideo(selectedUrl, false)
-    if (!added && !closed && !url.value) {
-      url.value = selectedUrl
-      updateDraft()
-      if (!pending) {
-        platformPicker.open()
-        showFeedback(feedback.textContent, true)
-      }
-    }
-    return added
-  }, () => setQueueOpen(false))
+  const fileChoice = host ? element('file-choice') : null
+  const queueFile = host ? element<HTMLButtonElement>('file-queue') : null
+  let dropped: File | null = null
+  const panel = bindVideoPanel(toolbar, () => {
+    setQueueOpen(false)
+    resetDrop()
+  })
+
+  function resetDrop() {
+    dropped = null
+    form.hidden = false
+    form.classList.remove('file-over')
+    if (fileChoice) fileChoice.hidden = true
+  }
 
   function updateControls() {
     const disabled = pending || closed
     const full = queue.items.length >= VIDEO_QUEUE_LIMIT
-    platformPicker.setDisabled(disabled, closed)
+    pickerToggle.disabled = closed || Boolean(upload)
+    if (closed) panel.close()
     submit.disabled = disabled
-    if (choose) choose.disabled = disabled
     for (const button of drawer.querySelectorAll<HTMLButtonElement>('button')) button.disabled = disabled
     if (inlineAdd) {
-      inlineAdd.hidden = !selection
+      inlineAdd.hidden = !canOpen || !selection
       inlineAdd.disabled = disabled || full
+    }
+    if (queueFile) {
+      queueFile.disabled = disabled || full
+      queueFile.title = full ? 'Очередь заполнена' : ''
     }
     if (skip) skip.disabled = disabled || !queue.items.length
   }
@@ -132,7 +136,7 @@ export function bindRoomMedia(
 
   function showFeedback(text: string, error = false, temporary = false) {
     window.clearTimeout(feedbackTimer)
-    const insidePicker = platformPicker.isOpen
+    const insidePicker = panel.isOpen
     const message = insidePicker ? linkFeedback : feedback
     const surface = insidePicker ? linkFeedback : notice
     if (insidePicker) notice.hidden = true
@@ -155,9 +159,8 @@ export function bindRoomMedia(
     pending = true
     updateControls()
     showFeedback(operation === 'queue' && !('url' in body) ? 'Обновляем очередь…' : 'Проверяем ссылку…')
-    let result: MediaChange
     try {
-      result = await request<MediaChange>(`${endpoint}/${operation}`, body)
+      await request(`${endpoint}/${operation}`, body)
     } catch (failure) {
       if (!closed) showFeedback(messageOf(failure), true)
       return false
@@ -170,16 +173,15 @@ export function bindRoomMedia(
       url.value = ''
       updateDraft()
     }
-    if (close) platformPicker.close()
-    const message = result.placement === 'queued' ? 'Добавлено в очередь.' : success
-    showFeedback(message, false, Boolean(message))
+    if (close) panel.close()
+    showFeedback(success, false, Boolean(success))
     return true
   }
 
   function selectVideo(videoUrl: string, addToQueue: boolean, consume = false) {
     const body = { url: videoUrl }
     if (addToQueue) return change('queue', { ...body, action: 'add' }, { consume, success: 'Добавлено в очередь.' })
-    if (host) return change('source', body, { consume, close: true })
+    if (canOpen) return change('source', body, { consume, close: true })
     return change('suggestion', body, { consume, close: true, success: 'Предложение отправлено.' })
   }
 
@@ -198,7 +200,14 @@ export function bindRoomMedia(
     setQueueOpen(Boolean(drawer.hidden))
   })
   toolbar.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || drawer.hidden) return
+    if (event.key !== 'Escape') return
+    if (dropped) {
+      event.preventDefault()
+      resetDrop()
+      url.focus()
+      return
+    }
+    if (drawer.hidden) return
     event.preventDefault()
     if (removal) {
       dismissRemoval(true)
@@ -226,46 +235,80 @@ export function bindRoomMedia(
     if (next) void change('queue', { action: 'play', id: next.id })
   })
 
-  if (choose) {
-    const file = element<HTMLInputElement>('media-file')
+  form.addEventListener('dragover', (event) => {
+    if (!event.dataTransfer?.types.includes('Files')) return
+    event.preventDefault()
+    const allowed = host && !pending && !closed
+    event.dataTransfer.dropEffect = allowed ? 'copy' : 'none'
+    form.classList.toggle('file-over', allowed)
+  })
+  form.addEventListener('dragleave', (event) => {
+    if (!(event.relatedTarget instanceof Node && form.contains(event.relatedTarget))) form.classList.remove('file-over')
+  })
+  form.addEventListener('drop', (event) => {
+    form.classList.remove('file-over')
+    if (!event.dataTransfer?.types.includes('Files')) return
+    event.preventDefault()
+    if (pending || closed) return
+    if (!host) return showFeedback('Файл может загрузить только ведущий.', true)
+    const files = event.dataTransfer.files
+    if (files.length !== 1) return showFeedback('Перетащите один файл.', true)
+    const file = files[0]
+    if (!videoFileType(file.name)) return showFeedback('Подойдут файлы MP4 и WebM.', true)
+    if (!file.size || file.size > MAX_UPLOAD_BYTES) return showFeedback(`Нужен непустой файл до ${UPLOAD_LIMIT_MIB} МиБ.`, true)
+    showFeedback('')
+    setQueueOpen(false)
+    dropped = file
+    form.hidden = true
+    element('file-name').textContent = file.name
+    if (fileChoice) fileChoice.hidden = false
+    element('file-open').focus()
+  })
+
+  async function uploadFile(queued: boolean) {
+    if (!dropped || pending || closed) return
+    const selected = dropped
     const progress = element<HTMLProgressElement>('upload-progress')
     const cancel = element<HTMLButtonElement>('cancel-upload')
-    choose.addEventListener('click', () => file.click())
-    cancel.addEventListener('click', () => upload?.abort())
-    window.addEventListener('pagehide', () => upload?.abort())
-    file.addEventListener('change', async () => {
-      const selected = file.files?.[0]
-      file.value = ''
-      if (!selected || pending || closed) return
-      platformPicker.close()
-      const controller = new AbortController()
-      upload = controller
-      pending = true
+    panel.close()
+    const controller = new AbortController()
+    upload = controller
+    pending = true
+    updateControls()
+    progress.value = 0
+    progress.hidden = false
+    cancel.hidden = false
+    showFeedback('Загружаем видео…')
+    try {
+      const { uploadVideo } = await import('./upload.js')
+      await uploadVideo(endpoint, selected, controller.signal, (fraction) => {
+        const percent = Math.floor(fraction * 100)
+        progress.value = percent
+        const label = percent < 100 ? `Загружаем видео… ${percent}%` : 'Готовим видео для комнаты…'
+        if (feedback.textContent !== label) feedback.textContent = label
+      }, 0, queued)
+      showFeedback(queued ? 'Файл добавлен в очередь.' : '', false, true)
+    } catch (error) {
+      showFeedback(controller.signal.aborted ? 'Загрузка отменена.'
+        : error instanceof Error && error.name === 'UploadError' ? error.message : messageOf(error), !controller.signal.aborted)
+    } finally {
+      upload = null
+      pending = false
       updateControls()
-      progress.value = 0
-      progress.hidden = false
-      cancel.hidden = false
-      showFeedback('Загружаем видео…')
-      try {
-        const { uploadVideo } = await import('./upload.js')
-        await uploadVideo(endpoint, selected, controller.signal, (fraction) => {
-          const percent = Math.floor(fraction * 100)
-          progress.value = percent
-          const label = percent < 100 ? `Загружаем видео… ${percent}%` : 'Готовим видео для комнаты…'
-          if (feedback.textContent !== label) feedback.textContent = label
-        })
-        showFeedback('')
-      } catch (error) {
-        showFeedback(controller.signal.aborted ? 'Загрузка отменена.'
-          : error instanceof Error && error.name === 'UploadError' ? error.message : messageOf(error), !controller.signal.aborted)
-      } finally {
-        upload = null
-        pending = false
-        updateControls()
-        cancel.hidden = true
-        progress.hidden = true
-      }
+      cancel.hidden = true
+      progress.hidden = true
+    }
+  }
+
+  if (host) {
+    element('file-open').addEventListener('click', () => void uploadFile(false))
+    queueFile?.addEventListener('click', () => void uploadFile(true))
+    element('discard-file').addEventListener('click', () => {
+      resetDrop()
+      url.focus()
     })
+    element('cancel-upload').addEventListener('click', () => upload?.abort())
+    window.addEventListener('pagehide', () => upload?.abort())
     element('open-suggestion').addEventListener('click', () => {
       if (suggestion) void change('source', { url: suggestion.url }, { close: true })
     })
@@ -278,9 +321,18 @@ export function bindRoomMedia(
   }
 
   return {
+    setAccess(allowed: boolean) {
+      if (host || allowed === canOpen) return
+      canOpen = allowed
+      url.placeholder = allowed ? 'Вставьте ссылку на видео' : 'Предложить видео'
+      form.querySelector('label')!.textContent = url.placeholder
+      submit.title = allowed ? 'Открыть видео' : 'Отправить ведущему'
+      submit.setAttribute('aria-label', submit.title)
+      updateControls()
+    },
     cancelUpload: () => upload?.abort(),
     hasDraft() {
-      return pending || Boolean(url.value) || platformPicker.active
+      return pending || Boolean(url.value) || panel.visible
     },
     setMedia(media: MediaSource, terminal: boolean) {
       if (closed !== terminal) {

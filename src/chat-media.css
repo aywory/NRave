@@ -27,11 +27,24 @@
 .chat-album.chat-photo { width: 280px; }
 .chat-album:has(img:nth-child(5)) { grid-template-columns: repeat(3,minmax(0,1fr)); }
 .chat-album img {
-  width: 100%; display: block; object-fit: cover; aspect-ratio: 1; background: var(--surface);
+  width: 100%; display: block; object-fit: cover; aspect-ratio: 1;
   border-radius: var(--control-radius); cursor: zoom-in;
 }
-.chat-album img:only-child { grid-column: 1 / -1; aspect-ratio: 5/4; object-fit: contain; }
-.chat-album + .message-text { display: block; padding-top: 4px; }
+.chat-album img:only-child { grid-column: 1 / -1; aspect-ratio: auto 5/4; max-height: min(360px, 45dvh); object-fit: contain; }
+.room-screen .chat-log .message-bubble:has(.chat-album) {
+  padding: 0;
+  background: transparent;
+  backdrop-filter: none;
+}
+.room-screen .chat-log .message-bubble:has(.chat-album) .message-author,
+.room-screen .chat-log .chat-album + .message-text {
+  width: fit-content;
+  padding: 4px 9px;
+  border-radius: var(--control-radius);
+  background: var(--peer-bubble);
+}
+.chat-album + .message-text { display: block; margin-top: 3px; }
+.room-screen .chat-log .message-own .chat-album + .message-text { margin-left: auto; background: var(--own-bubble); }
 dialog.chat-gallery {
   position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
   margin: 0; padding: 0; background: #090a0cfa; color: white; border: none;

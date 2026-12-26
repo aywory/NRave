@@ -11,7 +11,7 @@ export function needsYoutubeMetadata(media) {
 
 /** @param {QueuedVideo[]} items @returns {SavedQueuedVideo[]} */
 export function saveableQueue(items) {
-  return items.map(({ media, position }) => ({
+  return items.filter(({ media }) => !media.url.startsWith('/')).map(({ media, position }) => ({
     url: media.provider === 'vk' ? media.embedUrl ?? media.url : media.url,
     title: media.title,
     position,

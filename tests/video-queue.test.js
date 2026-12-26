@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { MediaError, youtubeMetadataLookup } from '../server/media.js'
 import { changeSource, newRoom, stagePlayback } from '../server/room-state.js'
 import { checkPlaybackMessage } from '../server/room-commands.js'
-import { advanceVideoQueue, applyVideoQueueAction, cancelRoomUpload, readVideoQueueAction, restoreVideoQueue } from '../server/video-queue.js'
+import { advanceVideoQueue, applyVideoQueueAction, cancelRoomUpload, queueUploadedFile, videoQueueSnapshot, readVideoQueueAction, restoreVideoQueue } from '../server/video-queue.js'
 import { saveableQueue } from '../shared/video-queue.js'
 
 const youtubeId = 'M7lc1UVf-VE'
@@ -48,6 +48,35 @@ test('Отложенное окончание переживает отмену 
     assert.equal(room.videoQueue.length, action === 'cancel' ? 1 : 2)
     assert.equal(Boolean(result.queueChange?.sourceChanged), action === 'cancel')
     assert.equal(advanceVideoQueue(room, 1, 1700), undefined)
+  }
+})
+
+test('Загруженный файл ожидает своей очереди и не переносится в другую комнату', () => {
+  for (const action of ['remove', 'ended', 'duringUpload']) {
+    const room = newRoom('room', 'host', 0)
+    room.upload = { id: 'next', queued: true }
+    const file = { key: 'private-key', id: 'next' }
+    const item = { id: 'next-id', file, media: { provider: 'file', url: '/api/rooms/room/file/next', duration: null }, position: 0 }
+    stagePlayback(room, 'play', 59, 0, 0, 0)
+    if (action === 'duringUpload') assert.ok(advanceVideoQueue(room, 1, 1500)?.deferred)
+    queueUploadedFile(room, item, action === 'duringUpload' ? 1600 : 100)
+    assert.equal(room.upload, null)
+    if (action !== 'duringUpload') {
+      assert.equal(room.media.provider, 'demo')
+      const snapshot = videoQueueSnapshot(room)
+      assert.equal(snapshot.items[0].file, undefined)
+      assert.deepEqual(saveableQueue(snapshot.items), [])
+      if (action === 'remove') {
+        const result = applyVideoQueueAction(room, { action: 'remove', id: item.id }, 200)
+        assert.equal(result.files.file, file)
+        assert.equal(room.videoQueue.length, 0)
+        continue
+      }
+      advanceVideoQueue(room, 1, 1500)
+    }
+    assert.equal(room.file, file)
+    assert.equal(room.media.url, item.media.url)
+    assert.equal(room.videoQueue.length, 0)
   }
 })
 

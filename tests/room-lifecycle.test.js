@@ -12,6 +12,13 @@ import { CONTROLLER_GRACE, canStartPlayback, disconnectPlaybackPeer, joinRoom, n
 import { checkPlaybackMessage } from '../server/room-commands.js'
 import { roomHeaders, watchConnection } from './room-client.js'
 
+async function dropDemo(host, queued = false) {
+  await host.locator('#room-menu-toggle').click()
+  await host.locator('#choose-video').click()
+  await host.locator('#media-url').drop({ files: 'public/demo.webm' })
+  await host.locator(queued ? '#file-queue' : '#file-open').click()
+}
+
 async function setup(t, options = {}) {
   const app = await startServer({ port: 0, ...options })
   t.after(app.close)
@@ -65,9 +72,48 @@ test('Сохранённые ссылки остаются в браузере �
   await host.locator('#restore-queue').check()
   await create()
   assert.equal(payloads[2].queue[0].url, url)
+  await host.locator('#room-menu-toggle').click()
   await host.locator('#choose-video').click()
   await host.locator('#queue-count').waitFor({ state: 'visible' })
   assert.equal(await host.locator('#queue-count').textContent(), '1')
+})
+
+test('Ведущий может отозвать право гостя менять видео во время проверки ссылки', { timeout: 35_000 }, async (t) => {
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const { host, browser, create, invite, origin } = await setup(t, {
+    youtubeApiKey: 'test-only', youtubeRequest: async () => {
+      started.resolve()
+      await finish.promise
+      return Response.json({ items: [{ id: 'M7lc1UVf-VE', status: { embeddable: true, madeForKids: false },
+        contentDetails: { duration: 'PT1M' }, snippet: { title: 'Test', liveBroadcastContent: 'none' } }] })
+    },
+  })
+  await create()
+  const guest = await browser.newPage()
+  watchConnection(guest)
+  await guest.goto(await invite())
+  await guest.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  const request = (action, data) => guest.request.post(origin + '/api/rooms/' + host.url().split('/').at(-1) + '/' + action,
+    { data, headers: roomHeaders(guest, origin) })
+  const url = 'https://media.example/film.mp4'
+  assert.equal((await request('source', { url })).status(), 403)
+  assert.equal((await request('video-access', { role: 'guest', allowed: true })).status(), 403)
+  await host.click('#room-menu-toggle')
+  await host.click('#show-participants')
+  await host.check('.video-access')
+  await guest.waitForFunction(() => document.querySelector('#media-submit').title === 'Открыть видео')
+  assert.equal((await request('queue', { action: 'add', url })).status(), 200)
+  assert.equal((await request('queue', { action: 'remove' })).status(), 403)
+  assert.equal((await request('source', { url })).status(), 200)
+  const pending = request('source', { url: 'https://youtu.be/M7lc1UVf-VE' })
+  try {
+    await started.promise
+    await host.uncheck('.video-access')
+    await guest.waitForFunction(() => document.querySelector('#media-submit').title === 'Отправить ведущему')
+  } finally { finish.resolve() }
+  assert.equal((await pending).status(), 403)
+  assert.equal((await request('queue', { action: 'add', url })).status(), 403)
 })
 
 test('Новая вкладка забирает команды ведущего, включая запросы в процессе выполнения', { timeout: 45_000 }, async (t) => {
@@ -89,6 +135,7 @@ test('Новая вкладка забирает команды ведущего
   watchConnection(next)
   try {
     await host.locator('#room-menu-toggle').click()
+    await host.click('#show-participants')
     await host.locator('#close-room').click()
     await host.locator('#close-room-dialog').waitFor()
     await next.goto(host.url())
@@ -210,7 +257,8 @@ test('Освобождение места отменяет старую ссыл
   await host.getByText('Старое сообщение', { exact: true }).waitFor()
   assert.equal((await request('release', { role: 'guest' })).status(), 409)
   await guest.goto(origin)
-  await host.locator('#chat-participants').click()
+  await host.click('#room-menu-toggle')
+  await host.click('#show-participants')
   const dialog = host.locator('#participants')
   await dialog.getByRole('button', { name: 'Освободить место' }).click()
   holdUpdate = true
@@ -238,7 +286,7 @@ test('Запуск файла ждёт общего старта, а ответ 
   const guest = await browser.newPage()
   await guest.goto(await invite())
   await guest.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
-  await host.locator('#media-file').setInputFiles('public/demo.webm')
+  await dropDemo(host)
   await host.waitForFunction(() => document.querySelector('#media-title')?.textContent === 'demo.webm'
     && document.querySelector('#room-video')?.readyState >= 3 && document.querySelector('#peer-status')?.dataset.state === 'ready')
   const video = host.locator('#room-video')
@@ -417,7 +465,7 @@ test('Загрузка повторяет отклонённую часть по
     }
     await route.continue()
   })
-  await host.locator('#media-file').setInputFiles('public/demo.webm')
+  await dropDemo(host)
   await host.waitForFunction(() => document.querySelector('#media-title')?.textContent === 'demo.webm'
     && document.querySelector('#room-video')?.readyState >= 3)
   const current = roomHeaders(host, origin)['X-Nrave-Connection']
@@ -521,9 +569,11 @@ test('После перезапуска возвращаются очередь,
   const { token } = await post('invite')
   await guest.goto(host.url() + '#invite=' + token)
   await connected(guest)
-  await host.locator('#media-file').setInputFiles('public/demo.webm')
+  await dropDemo(host)
   await Promise.all(pages.map((page) => waitForFile(page, 0)))
   await post('queue', { action: 'add', url: 'https://media.example/later.webm' })
+  await dropDemo(host, true)
+  await guest.waitForFunction(() => document.querySelector('#queue-count').textContent === '2')
   await guest.locator('#chat-input').fill('До перезапуска')
   await guest.locator('#chat-send').click()
   await host.getByText('До перезапуска').waitFor()
@@ -537,8 +587,10 @@ test('После перезапуска возвращаются очередь,
     await connected(page)
     await page.getByText('До перезапуска').waitFor()
     await waitForFile(page, 15)
-    assert.equal(await page.locator('#queue-count').textContent(), '1')
+    assert.equal(await page.locator('#queue-count').textContent(), '2')
+    assert.equal(await page.locator('#queue-items strong').last().textContent(), 'demo.webm')
   }
-  await post('close')
+  const closed = await post('close')
+  assert.deepEqual(closed.queue.map(item => item.url), ['https://media.example/later.webm'])
   assert.deepEqual(await readdir(join(dataDirectory, 'nrave-rooms-v1')), [])
 })

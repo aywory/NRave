@@ -89,7 +89,7 @@ export function bindParticipants(roomId: string, role: Role, clearInvite: () => 
       const waiting = view.waitingFor === peer.role || view.waitingToStart?.includes(peer.role)
       const labels = [peer.role === role && 'Вы', peer.role === 'host' && 'Ведущий',
         peer.role === view.controller && 'Управляет', waiting && 'Ждём', playbackLabel(peer, view)]
-      return { role: peer.role, name, online: peer.online, label: labels.filter(Boolean).join(' · ') }
+      return { role: peer.role, allowed: Boolean(peer.videoAccess), name, online: peer.online, label: labels.filter(Boolean).join(' · ') }
     })
     const signature = JSON.stringify([view.media.title, presence.inviteActive, rows])
     if (signature === lastRows) return
@@ -104,6 +104,25 @@ export function bindParticipants(roomId: string, role: Role, clearInvite: () => 
       const info = document.createElement('span')
       info.textContent = row.label
       item.append(name, info)
+      if (role === 'host' && row.role !== 'host') {
+        const access = document.createElement('input')
+        access.type = 'checkbox'
+        access.className = 'video-access'
+        access.checked = row.allowed
+        access.setAttribute('aria-label', row.name + ' может включать видео')
+        access.addEventListener('change', async () => {
+          access.disabled = true
+          notice.hidden = true
+          try {
+            await post(`/api/rooms/${roomId}/video-access`, { role: row.role, allowed: access.checked })
+          } catch (error) {
+            access.checked = row.allowed
+            notice.textContent = messageOf(error)
+            notice.hidden = false
+          } finally { access.disabled = false }
+        })
+        item.append(access)
+      }
       if (role === 'host' && row.role !== 'host' && !row.online) {
         const release = document.createElement('button')
         release.className = 'text-button'

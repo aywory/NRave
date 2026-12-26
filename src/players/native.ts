@@ -27,15 +27,7 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
   let seekUnavailable = false
   const isUserSeek = () => requestedSeek === null || Math.abs(video.currentTime - requestedSeek) > 0.1
   let failed = false
-  video.addEventListener('loadedmetadata', () => {
-    const { videoWidth, videoHeight } = video
-    const portrait = videoHeight > videoWidth
-    video.toggleAttribute('data-portrait', portrait)
-    if (!portrait && videoWidth && videoHeight) stage.style.setProperty('--video-aspect-ratio', `${videoWidth} / ${videoHeight}`)
-    else stage.style.removeProperty('--video-aspect-ratio')
-    report()
-  }, { signal: listeners.signal })
-  for (const event of ['durationchange', 'canplay', 'waiting', 'seeking', 'playing', 'ended', 'volumechange']) {
+  for (const event of ['loadedmetadata', 'durationchange', 'canplay', 'waiting', 'seeking', 'playing', 'ended', 'volumechange']) {
     video.addEventListener(event, () => report(), { signal: listeners.signal })
   }
   video.addEventListener('play', () => {
@@ -121,7 +113,6 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
     },
     destroy() {
       listeners.abort()
-      stage.style.removeProperty('--video-aspect-ratio')
       video.pause()
       video.removeAttribute('src')
       video.load()

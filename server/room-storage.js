@@ -103,6 +103,9 @@ async function loadRooms(directory) {
       const modified = Math.floor((await stat(path)).mtimeMs)
       const deadlines = [info?.expiresAt, data?.expiresAt, modified + ROOM_LIFETIME, now + ROOM_LIFETIME]
       const expiresAt = Math.min(...deadlines.filter(Number.isSafeInteger))
+      if (Array.isArray(info?.queued)) {
+        for (const name of info.queued) if (typeof name === 'string' && videoFile.test(name)) rememberDeadline(name, expiresAt)
+      }
       const key = data?.file?.key
       const video = info?.video ?? (typeof key === 'string' && 'nrave-video-' + key.split('/').at(-1))
       if (typeof video === 'string' && videoFile.test(video)) rememberDeadline(video, expiresAt)
@@ -112,24 +115,34 @@ async function loadRooms(directory) {
       continue
     }
     if (room.expiresAt <= now) {
+      for (const { file } of room.videoQueue) if (file) rememberDeadline(videoFilename(file.key), room.expiresAt)
       if (room.file) rememberDeadline(videoFilename(room.file.key), room.expiresAt)
       await rm(path)
       continue
     }
     const marker = id + '.retention'
     keep.add(marker)
-    if (room.file) {
-      const filename = videoFilename(room.file.key)
+    async function restoreVideo(file) {
+      const filename = videoFilename(file.key)
       const path = join(directory, filename)
       const info = contents.has(filename) && await stat(path)
-      if (info && info.size === room.file.size && !keep.has(filename)) {
+      if (info && info.size === file.size && !keep.has(filename)) {
         keep.add(filename)
-        files.set(room.file.key, { path, size: room.file.size, readers: new Set(), parts: [] })
-      } else {
-        if (info) rememberDeadline(filename, room.expiresAt)
-        missingVideos++
-        room.file = null
-        changeSource(room, { media: DEMO_MEDIA, position: 0 }, now)
+        files.set(file.key, { path, size: file.size, readers: new Set(), parts: [] })
+        return true
+      }
+      if (info) rememberDeadline(filename, room.expiresAt)
+      missingVideos++
+      return false
+    }
+    if (room.file && !await restoreVideo(room.file)) {
+      room.file = null
+      changeSource(room, { media: DEMO_MEDIA, position: 0 }, now)
+    }
+    for (const item of [...room.videoQueue]) {
+      if (item.file && !await restoreVideo(item.file)) {
+        room.videoQueue.splice(room.videoQueue.indexOf(item), 1)
+        room.queueRevision++
       }
     }
     for (const entry of room.chat.messages) {
@@ -175,7 +188,8 @@ async function loadRooms(directory) {
       if (rooms.get(room.id) !== room) return
       const value = serialize(room, Date.now())
       if (saved.get(room.id) === value) return
-      const marker = JSON.stringify({ expiresAt: room.expiresAt, video: room.file && videoFilename(room.file.key) })
+      const queued = room.videoQueue.flatMap(item => item.file ? [videoFilename(item.file.key)] : [])
+      const marker = JSON.stringify({ expiresAt: room.expiresAt, video: room.file && videoFilename(room.file.key), queued })
       if (retention.get(room.id) !== marker) {
         await writeAtomic(join(directory, room.id + '.retention'), marker)
         retention.set(room.id, marker)
