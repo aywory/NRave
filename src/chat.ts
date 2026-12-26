@@ -32,42 +32,6 @@ type MessageView = {
   avatar?: ReturnType<typeof createRoomAvatar>
 }
 
-function bindScrollbar(log: HTMLElement, track: HTMLElement, takeScrollControl: () => void) {
-  const thumb = track.querySelector<HTMLElement>('.chat-scroll-thumb')!
-  let dragOffset = 0
-
-  function moveThumb(clientY: number) {
-    const trackBox = track.getBoundingClientRect()
-    const travel = trackBox.height - thumb.offsetHeight
-    if (travel > 0) log.scrollTop = (clientY - trackBox.top - dragOffset) / travel * (log.scrollHeight - log.clientHeight)
-  }
-
-  track.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0 || !event.isPrimary) return
-    event.preventDefault()
-    takeScrollControl()
-    const thumbBox = thumb.getBoundingClientRect()
-    dragOffset = event.target === thumb ? event.clientY - thumbBox.top : thumbBox.height / 2
-    track.setPointerCapture(event.pointerId)
-    moveThumb(event.clientY)
-  })
-  track.addEventListener('pointermove', (event) => {
-    if (track.hasPointerCapture(event.pointerId)) moveThumb(event.clientY)
-  })
-
-  return function updateScrollbar() {
-    const visibleHeight = log.clientHeight
-    const overflow = log.scrollHeight - visibleHeight
-    track.hidden = !visibleHeight || overflow <= 1
-    if (track.hidden) return
-    const height = track.clientHeight
-    const thumbHeight = Math.min(height, Math.max(18, height * visibleHeight / log.scrollHeight))
-    const progress = Math.max(0, Math.min(1, log.scrollTop / overflow))
-    thumb.style.height = `${thumbHeight}px`
-    thumb.style.transform = `translateY(${(height - thumbHeight) * progress}px)`
-  }
-}
-
 export function bindChat(
   panel: HTMLElement, roomId: string, role: Role,
   sendMessage: (text: string, replyTo?: number, retryId?: string, media?: ChatMediaDraft) => string | null,
@@ -93,7 +57,6 @@ export function bindChat(
   const replyAuthor = panel.querySelector<HTMLElement>('#chat-reply-author')!
   const replyText = panel.querySelector<HTMLElement>('#chat-reply-text')!
   const cancelReply = panel.querySelector<HTMLButtonElement>('#cancel-reply')!
-  const updateScrollbar = bindScrollbar(log, panel.querySelector<HTMLElement>('#chat-scrollbar')!, stopScrollAnimation)
   const desktopPointer = window.matchMedia('(hover: hover) and (pointer: fine)')
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   const reactionPreference = createReactionPreference()
@@ -166,7 +129,6 @@ export function bindChat(
     const bottom = scrollBottom()
     if (smooth && !reducedMotion.matches && bottom - log.scrollTop > 1) animateScroll(scrollBottom, 190)
     else log.scrollTop = bottom
-    updateScrollbar()
   }
 
   function scrollWithWheel(event: WheelEvent) {
@@ -689,7 +651,6 @@ export function bindChat(
   log.addEventListener('scroll', () => {
     if (!scrollFrame) followTail = isAtBottom()
     if (followTail) newest.hidden = true
-    updateScrollbar()
     placeActions()
   })
   log.addEventListener('wheel', scrollWithWheel, { passive: false })
@@ -700,7 +661,6 @@ export function bindChat(
   })
   const observer = new ResizeObserver(() => {
     if (followTail && !scrollFrame) scrollToBottom()
-    else updateScrollbar()
     placeActions()
     placeEmojiPicker()
   })

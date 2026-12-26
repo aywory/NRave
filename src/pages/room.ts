@@ -112,7 +112,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
           <div class="chat-history">
             <div class="chat-thread">
               <div id="chat-log" class="chat-log" role="log" tabindex="0" aria-label="Сообщения комнаты" aria-live="polite" aria-relevant="additions"><ul id="chat-messages"></ul></div>
-              <div id="chat-scrollbar" class="chat-scrollbar" aria-hidden="true" hidden><span class="chat-scroll-thumb"></span></div>
               <button id="chat-new" class="button secondary chat-new" type="button" hidden>Новые сообщения</button>
             </div>
             <span id="chat-typing" class="chat-typing" role="status" hidden>Печатает…</span>

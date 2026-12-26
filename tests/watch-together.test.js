@@ -1333,23 +1333,15 @@ test('Чат догоняет сообщения без перезагрузки
     await sendChat(host, message)
     await chatMessage(guest, message).waitFor({ timeout: 6500 })
   }
-  const scrollbar = guest.locator('#chat-scrollbar')
-  await scrollbar.waitFor({ state: 'visible' })
+  assert.equal(await guest.locator('#chat-scrollbar, .chat-scroll-thumb').count(), 0)
   assert.equal(await guest.locator('#chat-log').evaluate((log) => getComputedStyle(log).scrollbarWidth), 'none')
   assert.equal(await host.locator('#chat-send').textContent(), '')
   assert.equal(await host.locator('#chat-send .chat-send-icon').isVisible(), true)
-  const track = await scrollbar.boundingBox()
-  const thumb = await scrollbar.locator('.chat-scroll-thumb').boundingBox()
-  await guest.mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2)
-  await guest.mouse.down()
-  await guest.mouse.move(track.x + track.width / 2, track.y + 1, { steps: 5 })
-  await guest.mouse.up()
-  await guest.waitForFunction(() => document.querySelector('#chat-log').scrollTop < 4, undefined, { timeout: 5000 }).catch(async (error) => {
-    const state = await guest.locator('#chat-log').evaluate((log) => ({ top: log.scrollTop, height: log.clientHeight, content: log.scrollHeight }))
-    throw new Error(`Ползунок. ${JSON.stringify({ state, track, thumb })}`, { cause: error })
-  })
   const log = guest.locator('#chat-log')
   await log.hover()
+  assert.ok(await log.evaluate(el => el.scrollHeight > el.clientHeight))
+  await guest.mouse.wheel(0, -10000)
+  await guest.waitForFunction(() => document.querySelector('#chat-log').scrollTop === 0, undefined, { timeout: 5000 })
   const scrollStart = await log.evaluate((element) => {
     window.testChatScrollSteps = []
     element.addEventListener('scroll', () => window.testChatScrollSteps.push(element.scrollTop))
