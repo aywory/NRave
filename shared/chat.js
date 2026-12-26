@@ -15,7 +15,10 @@ export const CHAT_REACTIONS = /** @type {const} */ ([
 /** @typedef {{sequence: number, role: RoomRole, text: string}} ChatQuote */
 /** @typedef {(typeof CHAT_REACTIONS)[number]['id']} ChatReaction */
 /** @typedef {Partial<Record<RoomRole, ChatReaction>>} ChatReactions */
-/** @typedef {{id: string, sequence: number, role: RoomRole, text: string, sentAt?: number, reply?: ChatQuote, reactions?: ChatReactions}} ChatEntry */
+// Uploaded images carry only a room-scoped ID, never an arbitrary URL.
+/** @typedef {{kind:'file', id:string, size:number, format:'webp'|'gif'} | {kind:'local'|'giphy', id:string}} Attachment */
+/** @typedef {{files?:string[], gif?:{kind:'local'|'giphy', id:string}}} ChatMediaDraft */
+/** @typedef {{attachments?: Attachment[], id: string, sequence: number, role: RoomRole, text: string, sentAt?: number, reply?: ChatQuote, reactions?: ChatReactions}} ChatEntry */
 /** @typedef {{epoch: number, messages: ChatEntry[], reactionRevision?: number}} ChatSnapshot */
 /** @typedef {{epoch: number, sequence: number, reactionRevision: number}} ChatCursor */
 

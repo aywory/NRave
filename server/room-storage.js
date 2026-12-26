@@ -132,6 +132,18 @@ async function loadRooms(directory) {
         changeSource(room, { media: DEMO_MEDIA, position: 0 }, now)
       }
     }
+    for (const entry of room.chat.messages) {
+      for (const item of entry.attachments ?? []) {
+        if (item.kind !== 'file') continue
+        const key = room.id + '/images/' + item.id
+        const filename = videoFilename(key)
+        const path = join(directory, filename)
+        if (!keep.has(filename) && contents.has(filename) && (await stat(path)).size === item.size) {
+          keep.add(filename)
+          files.set(key, { path, size: item.size, readers: new Set(), parts: [] })
+        }
+      }
+    }
     rooms.set(room.id, room)
   }
   // Resolve all healthy references before moving any unclaimed videos.

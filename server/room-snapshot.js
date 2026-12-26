@@ -1,3 +1,4 @@
+import { isStoredImage, isCatalogGif, MAX_ATTACHMENTS } from '../shared/chat-media.js'
 import { CHAT_HISTORY, CHAT_LIMIT } from '../shared/chat.js'
 import { parseMediaLink } from '../shared/media-links.js'
 import { MAX_DURATION, positionAt } from '../shared/playback.js'
@@ -55,7 +56,10 @@ function validFile(file, room) {
 function validChat(chat) {
   if (!counter(chat?.epoch) || !counter(chat.sequence) || !counter(chat.reactionRevision ?? 0)
       || !Array.isArray(chat.messages) || chat.messages.length !== Math.min(CHAT_HISTORY, chat.sequence)) return false
-  return chat.messages.every((entry, index) => text(entry?.id) && role(entry.role) && text(entry.text)
+  return chat.messages.every((entry, index) => text(entry?.id) && role(entry.role) && typeof entry.text === 'string'
+    && (entry.text.length || entry.attachments?.length)
+    && (entry.attachments === undefined || (Array.isArray(entry.attachments) && entry.attachments.length > 0
+      && entry.attachments.length <= MAX_ATTACHMENTS && entry.attachments.every(item => isStoredImage(item) || isCatalogGif(item))))
     && entry.text.length <= CHAT_LIMIT && entry.sequence === chat.sequence - chat.messages.length + index + 1
     && (!entry.reply || (role(entry.reply.role) && text(entry.reply.text) && counter(entry.reply.sequence)))
     && (!entry.reactions || record(entry.reactions)))

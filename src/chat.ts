@@ -1,3 +1,7 @@
+import { bindAttachments, createGallery } from './chat-media.js'
+import { bindGifPicker } from './chat-gifs.js'
+import { attachmentLabel } from '../shared/chat-media.js'
+import type { ChatMediaDraft } from '../shared/chat.js'
 import { CHAT_HISTORY, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, type ChatEntry, type ChatReaction } from '../shared/chat.js'
 import { DEFAULT_PROFILE_COLOR, type ProfileStyle } from '../shared/room-profile.js'
 import { createReactionPreference } from './chat-reactions.js'
@@ -66,7 +70,7 @@ function bindScrollbar(log: HTMLElement, track: HTMLElement, takeScrollControl: 
 
 export function bindChat(
   panel: HTMLElement, roomId: string, role: Role,
-  sendMessage: (text: string, replyTo?: number, retryId?: string) => string | null,
+  sendMessage: (text: string, replyTo?: number, retryId?: string, media?: ChatMediaDraft) => string | null,
   sendTyping: (typing: boolean) => boolean,
   sendReaction: (sequence: number, reaction: ChatReaction | null) => boolean,
 ) {
@@ -107,11 +111,14 @@ export function bindChat(
   let wheelTarget: number | null = null
   let replying: ChatEntry | null = null
   let openActions: { entry: ChatEntry; trigger: HTMLButtonElement } | null = null
-  let pending: { id: string; text: string; replyTo?: number; retries: number; waiting: boolean } | null = null
+  let pending: { media?: ChatMediaDraft; revision: number; id: string; text: string; replyTo?: number; retries: number; waiting: boolean } | null = null
   let retryTimer = 0
   let typingSentAt: number | null = null
   let peerTypingEpoch: number | null = null
   let peerTypingTimer = 0
+
+  const attachments = bindAttachments(panel, roomId, updateComposer, showFeedback)
+  const gallery = createGallery(roomId, list)
 
   function scrollBottom() {
     return log.scrollHeight - log.clientHeight
@@ -193,8 +200,10 @@ export function bindChat(
   }
 
   function updateComposer() {
-    send.disabled = connection !== 'connected' || epoch === null || epoch < 0 || Boolean(pending?.waiting) || !input.value.trim()
+    send.disabled = connection !== 'connected' || epoch === null || epoch < 0 || Boolean(pending?.waiting)
+      || attachments.busy || (!input.value.trim() && !attachments.hasFiles)
     input.disabled = connection === 'removed' || connection === 'closed'
+    attachments.lock(Boolean(pending?.waiting), input.disabled)
     emojiToggle.disabled = input.disabled
     input.style.height = 'auto'
     input.style.height = `${Math.min(input.scrollHeight, 106)}px`
@@ -215,7 +224,7 @@ export function bindChat(
     replying = entry
     reply.hidden = !entry
     replyAuthor.textContent = entry ? 'Ответ' : ''
-    replyText.textContent = entry ? chatExcerpt(entry.text) : ''
+    replyText.textContent = entry ? chatExcerpt(entry.text || attachmentLabel(entry.attachments)) : ''
   }
 
   function beginReply(entry: ChatEntry) {
@@ -252,7 +261,7 @@ export function bindChat(
 
   function updateMessageIdentity({ entry, row, trigger, author, avatar }: MessageView) {
     const name = nameOf(entry.role)
-    trigger.setAttribute('aria-label', `${name}: ${entry.text}`)
+    trigger.setAttribute('aria-label', `${name}: ${entry.text || attachmentLabel(entry.attachments)}`)
     if (!author || !avatar) return
     const style = profileStyles[entry.role]
     if (author.textContent !== name) author.textContent = name
@@ -306,7 +315,7 @@ export function bindChat(
     else showActions(trigger, entry, focusMenu)
   }
 
-  function tapMessage(trigger: HTMLButtonElement, entry: ChatEntry, x: number, y: number) {
+  function tapMessage(trigger: HTMLButtonElement, entry: ChatEntry, x: number, y: number, image?: HTMLElement) {
     const time = performance.now()
     const doubleTap = pendingTap?.trigger === trigger && time - pendingTap.time <= doubleTapInterval
       && Math.hypot(x - pendingTap.x, y - pendingTap.y) <= 24
@@ -314,7 +323,9 @@ export function bindChat(
     if (doubleTap) quickReact(entry)
     else pendingTap = { trigger, x, y, time, timer: window.setTimeout(() => {
       pendingTap = null
-      if (trigger.isConnected) activateMessage(trigger, entry)
+      if (!trigger.isConnected) return
+      if (image && entry.attachments) gallery.open(image, entry.attachments)
+      else activateMessage(trigger, entry)
     }, doubleTapInterval) }
   }
 
@@ -398,6 +409,10 @@ export function bindChat(
     body.setAttribute('aria-controls', actions.id)
     body.setAttribute('aria-expanded', 'false')
     body.addEventListener('click', (event) => {
+      if (event.target instanceof HTMLImageElement && entry.attachments) {
+        tapMessage(body, entry, event.clientX, event.clientY, event.target)
+        return
+      }
       cancelPendingTap()
       if (event.detail === 2) quickReact(entry)
       else activateMessage(body, entry, event.detail === 0)
@@ -419,12 +434,22 @@ export function bindChat(
     const text = document.createElement('span')
     text.className = 'message-text'
     text.textContent = entry.text
-    body.append(text)
+    if (entry.attachments) body.append(gallery.grid(entry.attachments))
+    if (entry.text) body.append(text)
     const footer = document.createElement('div')
     footer.className = 'message-footer'
     const chips = document.createElement('div')
     chips.className = 'message-reactions'
     footer.append(chips)
+    if (entry.attachments) {
+      const more = document.createElement('button')
+      more.className = 'media-options'
+      more.type = 'button'
+      more.textContent = '•••'
+      more.setAttribute('aria-label', 'Ответить или поставить реакцию')
+      more.onclick = event => { event.stopPropagation(); activateMessage(body, entry, true) }
+      footer.append(more)
+    }
     if (entry.sentAt !== undefined) {
       const date = new Date(entry.sentAt)
       if (Number.isFinite(date.getTime())) {
@@ -460,15 +485,26 @@ export function bindChat(
     return row
   }
 
-  function submit() {
+  async function submit() {
     if (send.disabled) return
     const text = input.value
     const replyTo = replying?.sequence
-    const retryId = pending?.text === text && pending.replyTo === replyTo ? pending.id : undefined
-    const id = sendMessage(text, replyTo, retryId)
-    if (!id) return
+    const revision = attachments.revision
+    const retryId = pending?.text === text && pending.replyTo === replyTo && pending.revision === revision ? pending.id : undefined
+    let media: ChatMediaDraft | undefined
+    if (attachments.hasFiles) {
+      try { media = await attachments.upload() }
+      catch (error) {
+        showFeedback(error instanceof DOMException && error.name === 'AbortError' ? 'Загрузка отменена.'
+          : error instanceof Error && !(error instanceof TypeError) ? error.message : 'Не удалось загрузить. Повторите отправку.')
+        return
+      }
+      if (revision !== attachments.revision) return
+    }
+    const id = sendMessage(text, replyTo, retryId, media)
+    if (!id) { showFeedback('Соединение прервалось. Повторите отправку.'); return }
     stopTyping()
-    pending = { id, text, replyTo, retries: 0, waiting: true }
+    pending = { id, text, replyTo, media, revision, retries: 0, waiting: true }
     showFeedback('Отправляем…')
     scheduleRetry()
     updateComposer()
@@ -486,7 +522,7 @@ export function bindChat(
         return
       }
       pending.retries += 1
-      sendMessage(pending.text, pending.replyTo, pending.id)
+      sendMessage(pending.text, pending.replyTo, pending.id, pending.media)
       scheduleRetry()
     }, 1600)
   }
@@ -498,6 +534,7 @@ export function bindChat(
 
   function confirmDelivery(entry: ChatEntry) {
     if (entry.role !== role || pending?.id !== entry.id) return
+    if (pending.media && pending.revision === attachments.revision) attachments.clear(true)
     if (input.value === pending.text && pending.replyTo === replying?.sequence) {
       input.value = ''
       stopTyping()
@@ -519,15 +556,18 @@ export function bindChat(
   function placeEmojiPicker() {
     if (emojiPicker.hidden) return
     const composerTop = form.getBoundingClientRect().top - panel.getBoundingClientRect().top
-    const space = Math.min(100, Math.max(48, composerTop - 12), panel.clientHeight - 12)
+    const mobileSearch = panel.closest('[data-mobile-layout]') && emojiPicker.querySelector('.gif-search:not([hidden])')
+    const top = mobileSearch ? Math.min(0, (window.visualViewport?.offsetTop ?? 0) - panel.getBoundingClientRect().top) : 0
+    const space = Math.min(370, Math.max(48, composerTop - top - 12), panel.clientHeight - top - 12)
     emojiPicker.style.maxHeight = `${Math.max(0, space)}px`
-    emojiPicker.style.top = `${Math.max(5, composerTop - emojiPicker.offsetHeight - 6)}px`
+    emojiPicker.style.top = `${Math.max(top + 5, composerTop - emojiPicker.offsetHeight - 6)}px`
   }
 
   function setEmojiOpen(open: boolean) {
     emojiPicker.hidden = !open
     emojiToggle.setAttribute('aria-expanded', String(open))
     if (open) placeEmojiPicker()
+    else resetPicker()
   }
 
   function keepComposerFocus(event: PointerEvent) {
@@ -552,8 +592,12 @@ export function bindChat(
     })
     emojiPicker.append(option)
   }
+  const resetPicker = bindGifPicker(emojiPicker, placeEmojiPicker, (gif, url) => {
+    setEmojiOpen(false)
+    if (attachments.select(gif, url) && !input.value.trim()) void submit()
+  })
   emojiToggle.addEventListener('pointerdown', keepComposerFocus)
-  emojiPicker.addEventListener('pointerdown', keepComposerFocus)
+  emojiPicker.addEventListener('pointerdown', event => { if (!(event.target instanceof HTMLInputElement)) keepComposerFocus(event) })
   emojiToggle.addEventListener('click', (event) => {
     const open = Boolean(emojiPicker.hidden)
     setEmojiOpen(open)
@@ -584,7 +628,7 @@ export function bindChat(
     resetSwipe()
     skipTap = null
     if (event.pointerType !== 'touch' || connection !== 'connected' || !(event.target instanceof Element)) return
-    if (event.target.closest('.message-reactions button')) return
+    if (event.target.closest('.message-reactions button, .media-options')) return
     const row = event.target.closest<HTMLElement>('.message-peer, .message-own')
     const message = messages.get(Number(row?.dataset.sequence))
     if (pendingTap && !pendingTap.trigger.contains(event.target)) cancelPendingTap()
@@ -619,7 +663,7 @@ export function bindChat(
     if (dragging && horizontal >= replySwipeDistance && horizontal >= vertical * 1.35) beginReply(entry)
     else if (!dragging && tap && Math.max(horizontal, vertical) < tapMovement) {
       skipTap = trigger
-      tapMessage(trigger, entry, event.clientX, event.clientY)
+      tapMessage(trigger, entry, event.clientX, event.clientY, event.target instanceof HTMLImageElement ? event.target : undefined)
     }
   })
   list.addEventListener('pointercancel', (event) => {
@@ -677,6 +721,7 @@ export function bindChat(
     placeActions()
     placeEmojiPicker()
   })
+  window.visualViewport?.addEventListener('resize', placeEmojiPicker)
   observer.observe(log)
   observer.observe(list)
   observer.observe(form)
@@ -698,6 +743,13 @@ export function bindChat(
     setConnection(state: Connection) {
       if (connection === state) return
       connection = state
+      if (state === 'closed' || state === 'removed') {
+        clearPending()
+        attachments.clear()
+        gallery.close()
+        list.replaceChildren()
+        messages.clear()
+      }
       if (state !== 'connected') {
         resetSwipe()
         cancelPendingTap()
@@ -728,6 +780,7 @@ export function bindChat(
       }
       if (update.type === 'chat-error') {
         if (pending?.id === update.id) {
+          if (update.expired) attachments.expire()
           clearPending()
           showFeedback(update.error)
         }
@@ -760,6 +813,7 @@ export function bindChat(
         }
         if (reset && previousEpoch !== null) {
           clearPending()
+          attachments.clear()
           typingSentAt = null
           input.value = ''
           setReply(null)

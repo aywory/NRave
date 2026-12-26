@@ -1,3 +1,4 @@
+import { attachmentLabel, isCatalogGif } from '../shared/chat-media.js'
 import { CHAT_HISTORY, CHAT_LIMIT, CHAT_REACTIONS, CHAT_TYPING_LIFETIME, chatExcerpt, normalizeNickname } from '../shared/chat.js'
 import { clampPosition, DEMO_MEDIA, MAX_DURATION, positionAt, shouldWaitForIssue } from '../shared/playback.js'
 import { DEFAULT_PROFILE_COLOR, normalizeProfileStyle } from '../shared/room-profile.js'
@@ -459,34 +460,45 @@ export function updateChatTyping(room, role, { epoch, typing }, now) {
   return true
 }
 
-export function addChatMessage(room, role, message, now) {
+export function addChatMessage(room, role, message, now, resolveFiles) {
   const { id, epoch, replyTo } = message
   if (typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id)) return null
   const text = typeof message.text === 'string' ? message.text.trim() : ''
-  if (epoch !== room.chat.epoch || !text || text.length > CHAT_LIMIT) {
+  if (epoch !== room.chat.epoch || text.length > CHAT_LIMIT) {
     const error = epoch !== room.chat.epoch ? 'Чат обновился. Напишите сообщение ещё раз.' : `Сообщение может содержать до ${CHAT_LIMIT} символов.`
     return { response: { type: 'chat-error', id, error } }
   }
 
   const existing = room.chat.messages.find((entry) => entry.role === role && entry.id === id)
   if (existing) return { response: { type: 'chat-entry', epoch, entry: existing } }
+  let attachments
+  if (message.gif !== undefined) {
+    if (message.files !== undefined || !isCatalogGif(message.gif)) return { response: { type: 'chat-error', id, error: 'GIF недоступна.' } }
+    attachments = [{kind: message.gif.kind, id: message.gif.id}]
+  } else if (message.files !== undefined) {
+    attachments = resolveFiles?.(room, role, message.files)
+    if (!attachments) return { response: { type: 'chat-error', id, error: 'Срок загрузки истёк. Отправьте ещё раз.', expired: true } }
+  }
+  if (!text && !attachments) return { response: { type: 'chat-error', id, error: 'Пустое сообщение.' } }
   let reply
   if (replyTo !== undefined) {
     const original = Number.isSafeInteger(replyTo) && room.chat.messages.find((entry) => entry.sequence === replyTo)
     if (!original) return { response: { type: 'chat-error', id, error: 'Сообщение недоступно. Уберите цитату и повторите отправку.' } }
-    reply = { sequence: original.sequence, role: original.role, text: chatExcerpt(original.text) }
+    reply = { sequence: original.sequence, role: original.role, text: chatExcerpt(original.text || attachmentLabel(original.attachments)) }
   }
   const recent = (room.chat.recent[role] ?? []).filter((time) => now - time < 4000)
   if (recent.length >= 5) return { response: { type: 'chat-error', id, error: 'Подождите секунду перед отправкой.' } }
   room.chat.recent[role] = [...recent, now]
-  const entry = { id, sequence: ++room.chat.sequence, role, text, sentAt: now, ...(reply && { reply }) }
+  const entry = { id, sequence: ++room.chat.sequence, role, text, sentAt: now, ...(attachments && {attachments}), ...(reply && { reply }) }
+  let evicted
   room.chat.messages.push(entry)
   if (room.chat.messages.length > CHAT_HISTORY) {
     const removed = room.chat.messages.shift()
+    evicted = removed.attachments
     if (removed.role !== 'host' && !guestSessions(room)[removed.role] && !room.chat.messages.some((item) => item.role === removed.role)) {
       delete room.nicknames?.[removed.role]
     }
   }
   const typingChanged = updateChatTyping(room, role, { epoch, typing: false }, now)
-  return { update: { type: 'chat-entry', epoch, entry }, typingChanged }
+  return { update: { type: 'chat-entry', epoch, entry }, typingChanged, ...(evicted && {evicted}) }
 }

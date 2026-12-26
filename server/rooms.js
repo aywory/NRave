@@ -6,6 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { saveableQueue } from '../shared/video-queue.js'
 import { readJson, sendJson } from './http-json.js'
 import { createRoomLimiter, REQUEST_LIMITED } from './room-limits.js'
+import { CHAT_MEDIA_ROUTE, createChatMedia } from './chat-media.js'
 import { createLocalFileBucket } from './local-files.js'
 import { MediaError, parseMediaLink, resolveVideoTitles, selectMedia, selectResumeMedia } from './media.js'
 import { ROOM_MESSAGE_LIMIT, checkControlCommand, checkPlaybackMessage, parseRoomCommand } from './room-commands.js'
@@ -131,12 +132,14 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     idleTimeout: 5 * 60_000, onQueueChange: publishQueueChange,
   })
 
+  const chatMedia = createChatMedia(bucket, getRoom, reportStorageError)
+
   function closeRoom(room) {
     rooms.delete(room.id)
     clearTimeout(room.controllerGraceTimer)
     clearStart(room)
     for (const peer of Object.values(room.peers)) peer?.socket.close(4004, 'room-closed')
-    return Promise.all([storage?.remove(room.id), discardRoomFiles(bucket, detachRoomFiles(room))])
+    return Promise.all([chatMedia.cleanup(room), storage?.remove(room.id), discardRoomFiles(bucket, detachRoomFiles(room))])
   }
 
   function getRoom(id) {
@@ -156,6 +159,16 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
 
   async function handleApi(request, response, path) {
     const origin = request.headers.origin
+    const imageRoute = path.match(CHAT_MEDIA_ROUTE)
+    if (imageRoute) {
+      const cookie = sessionCookie(request.headers.cookie)
+      const session = cookie && digest(cookie)
+      if (!['GET', 'HEAD'].includes(request.method) && !isAllowedOrigin(origin)) {
+        return sendJson(response, 403, { error: 'Запрос должен быть отправлен из NRAVE.' })
+      }
+      if (session && request.method === 'POST' && !allowRequest(session, 'image')) return sendJson(response, 429, REQUEST_LIMITED)
+      return chatMedia.handle(request, response, imageRoute, session)
+    }
     const fileRoute = path.match(ROOM_FILE_ROUTE)
     if (fileRoute) {
       const read = fileRoute[4] && (request.method === 'GET' || request.method === 'HEAD')
@@ -441,7 +454,8 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
         const update = updateChatReaction(room, role, message)
         if (update) broadcast(room, update)
       } else if (message.type === 'chat-send') {
-        const result = addChatMessage(room, role, message, Date.now())
+        const result = addChatMessage(room, role, message, Date.now(), chatMedia.resolve)
+        chatMedia.commit(room, result)
         if (result?.response) send(peer, result.response)
         if (result?.update) broadcast(room, result.update)
         if (result?.typingChanged) broadcast(room, presence(room))
@@ -528,6 +542,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
         else ping(peer)
       }
     }
+    void chatMedia.cleanup().catch(reportStorageError)
     void expireIdleUploads(bucket, rooms.values())
   }, 10_000).unref()
 
@@ -549,6 +564,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
     sockets.close()
     await Promise.all(releases)
     await expireIdleUploads(bucket, rooms.values())
+    await chatMedia.cleanup(null, Infinity)
     await bucket.close()
   }
 

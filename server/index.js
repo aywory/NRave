@@ -9,13 +9,14 @@ import { byteRange } from './byte-range.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const roomPage = /^\/r\/[A-Za-z0-9_-]{16}\/?$/
-const assetPath = /^\/assets\/[\w.-]+\.(?:js|css|webp)$/
+const assetPath = /^\/assets\/[\w.-]+\.(?:js|css|webp|gif)$/
 const installAssets = new Set(['/manifest.webmanifest', '/apple-touch-icon.png', '/nrave-icon-192.png', '/nrave-icon-512.png'])
 const mimeTypes = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.mp4': 'video/mp4',
+  '.gif': 'image/gif',
   '.png': 'image/png',
   '.webm': 'video/webm',
   '.webmanifest': 'application/manifest+json; charset=utf-8',

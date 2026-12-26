@@ -1,4 +1,4 @@
-import { CHAT_LIMIT, type ChatCursor, type ChatReaction } from '../shared/chat.js'
+import { CHAT_LIMIT, type ChatMediaDraft, type ChatCursor, type ChatReaction } from '../shared/chat.js'
 import { normalizeRoomProfile, type RoomProfile } from '../shared/room-profile.js'
 import { setRoomConnection } from './api.js'
 import type { Connection, ResumedMessage, Role, RoomUpdate, ServerMessage } from './room-protocol.js'
@@ -72,11 +72,11 @@ export class RoomConnection {
     this.requestSync()
   }
 
-  sendChat(text: string, replyTo?: number, retryId?: string) {
+  sendChat(text: string, replyTo?: number, retryId?: string, media?: ChatMediaDraft) {
     const content = text.trim()
-    if (this.status !== 'connected' || !this.chatCursor || !content || content.length > CHAT_LIMIT) return null
+    if (this.status !== 'connected' || !this.chatCursor || (!content && !media) || content.length > CHAT_LIMIT) return null
     const id = retryId ?? Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, '0')).join('')
-    return this.send({ type: 'chat-send', epoch: this.chatCursor.epoch, text: content, replyTo, id }) ? id : null
+    return this.send({ type: 'chat-send', epoch: this.chatCursor.epoch, text: content, replyTo, id, ...media }) ? id : null
   }
 
   sendTyping(typing: boolean) {

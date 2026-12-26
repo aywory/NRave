@@ -111,6 +111,11 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
               <div class="chat-reply-copy"><strong id="chat-reply-author"></strong><span id="chat-reply-text"></span></div>
               <button id="cancel-reply" class="cancel-reply" type="button" aria-label="Отменить ответ" title="Отменить ответ"><span aria-hidden="true">×</span></button>
             </div>
+            <div id="chat-previews" hidden></div>
+            <input id="chat-files" type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif" hidden />
+            <button id="chat-attach" type="button" aria-label="Прикрепить фото или GIF" title="Прикрепить фото или GIF">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M20 11 11 20a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8"/></svg>
+            </button>
             <label for="chat-input" class="sr-only">Сообщение</label><textarea id="chat-input" rows="1" maxlength="${CHAT_LIMIT}" enterkeyhint="send" placeholder="Сообщение"></textarea>
             <button id="chat-emoji-toggle" class="chat-emoji-toggle" type="button" aria-label="Эмодзи" title="Добавить эмодзи" aria-controls="chat-emoji-picker" aria-expanded="false"><span class="emoji-icon" aria-hidden="true"></span></button>
             <button id="chat-send" class="button primary chat-send" type="submit" aria-label="Отправить" title="Отправить" disabled><span class="chat-send-icon" aria-hidden="true"></span></button>
@@ -161,7 +166,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const chatPanel = element('chat-panel')
   bindChatWallpaper(chatPanel)
   const chat = bindChat(chatPanel, roomId, role,
-    (text, replyTo, retryId) => player.connection.sendChat(text, replyTo, retryId), (typing) => player.connection.sendTyping(typing),
+    (text, replyTo, retryId, media) => player.connection.sendChat(text, replyTo, retryId, media), (typing) => player.connection.sendTyping(typing),
     (sequence, reaction) => player.connection.sendReaction(sequence, reaction))
   const connectionLabels = {
     connecting: 'Подключаемся', connected: 'Подключено', resuming: 'Сверяем позицию', reconnecting: 'Переподключение',
@@ -310,7 +315,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     (profile) => player.connection.setProfile(profile))
   watchAppUpdates(() => view.connection === 'connected' && !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
     && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !screen.querySelector(
-      '#chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #room-settings:not([hidden]), #chat-wallpaper-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, dialog[open]',
+      '#chat-previews:not([hidden]), #chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #room-settings:not([hidden]), #chat-wallpaper-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, dialog[open]',
     ))
   playerAction.addEventListener('click', () => actionForMessage?.())
   for (const id of ['show-participants', 'chat-participants']) {
@@ -452,7 +457,7 @@ function fitMobileRoom(screen: HTMLElement) {
       // Some web views shrink both heights. Keep the full height until the keyboard has closed.
       let nextKeyboard = keyboard
       if (height + 120 >= fullHeight) nextKeyboard = null
-      else if (editing) nextKeyboard = active === chatInput ? 'chat' : 'form'
+      else if (editing) nextKeyboard = active === chatInput || active?.closest('.gif-search') ? 'chat' : 'form'
 
       if (active === chatInput || nextKeyboard === 'chat') {
         // The layout follows the keyboard while the player uses its original height limit.

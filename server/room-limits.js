@@ -13,7 +13,7 @@ export function createRoomLimiter() {
     let client = clients.get(session)
     if (!client) {
       if (clients.size >= MAX_SESSIONS) clients.delete(clients.keys().next().value)
-      client = { until: now + WINDOW, create: 0, join: 0 }
+      client = { until: now + WINDOW, create: 0, join: 0, image: 0 }
       clients.set(session, client)
     }
     return ++client[action] <= (action === 'create' ? 12 : 60)
