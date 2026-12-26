@@ -39,6 +39,33 @@ async function setup(t, options = {}) {
   return { browser, context, host, create, request, invite, origin: app.origin }
 }
 
+test('Закрытая комната предлагает вернуться на главную или создать новую', async t => {
+  const { host, create, request, invite, origin } = await setup(t)
+  await create()
+  const link = await invite()
+  assert.ok((await request('close')).ok())
+  for (const [width, height] of [[1440, 760], [390, 844]]) {
+    await host.setViewportSize({ width, height })
+    await host.goto(link)
+    await host.getByRole('heading', { name: 'Комната закрыта' }).waitFor({ timeout: 5000 })
+    assert.equal(new URL(host.url()).hash, '')
+    assert.equal(await host.locator('.site-header').count(), 0)
+    assert.ok(await host.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    if (process.env.NRAVE_SNAPSHOTS) {
+      await host.waitForTimeout(600)
+      await host.screenshot({ path: `.cache/ended-${width}.png` })
+    }
+    if (width === 1440) {
+      await host.getByRole('link', { name: 'На главную', exact: true }).click()
+      await host.waitForURL(origin + '/')
+    } else {
+      await host.getByRole('button', { name: 'Создать комнату' }).click()
+      await host.waitForSelector('#connection[data-state="connected"]', { state: 'attached', timeout: 6000 })
+      assert.notEqual(new URL(host.url()).pathname, new URL(link).pathname)
+    }
+  }
+})
+
 test('Сохранённые ссылки остаются в браузере до явного выбора ведущего', { timeout: 45_000 }, async (t) => {
   const { host, browser, create, invite, origin } = await setup(t)
   const url = 'https://media.example/movie.mp4?access=private-demo'

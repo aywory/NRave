@@ -8,8 +8,7 @@ import { readSavedQueue, setSavedQueueRoom } from '../room-preferences.js'
 import { cinemaBrand, element, formatTime } from '../site-shell.js'
 import { readWatchBookmark, type WatchBookmark } from '../watch-bookmark.js'
 
-export function showHome(app: HTMLElement) {
-  app.innerHTML = `<div class="home-page">
+const homeScene = `<div class="home-page">
     <div class="home-mist" aria-hidden="true"></div>
     <div class="home-forest" aria-hidden="true">
       <div class="home-ridge"><div class="home-clouds"></div></div>
@@ -18,7 +17,54 @@ export function showHome(app: HTMLElement) {
     <header class="home-header">
       ${cinemaBrand}
       <button class="home-motion" type="button" hidden>Включить анимацию</button>
-    </header>
+    </header>`
+
+async function requestRoom(options: object) {
+  await post('/api/session')
+  const room = await post<{ id: string; connectionId: string }>('/api/rooms', options)
+  setRoomConnection(room.connectionId)
+  return room
+}
+
+export function showClosedRoom(app: HTMLElement) {
+  document.title = 'Комната закрыта — NRAVE'
+  app.innerHTML = `${homeScene}
+    <main class="home closed-room">
+      <section class="home-actions">
+        <h1><span>Комната</span> <span>закрыта</span></h1>
+        <p id="room-error">Эта ссылка больше не действует.</p>
+        <div class="home-buttons">
+          <a href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>На главную</a>
+          <button id="new-room" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>Создать комнату
+          </button>
+        </div>
+        <p class="error-text" id="create-error" role="alert" hidden></p>
+      </section>
+    </main>
+  </div>`
+  startSnow(app.querySelector<HTMLElement>('.home-page')!)
+  const create = element<HTMLButtonElement>('new-room')
+  const error = element('create-error')
+  watchAppUpdates(() => !create.disabled)
+  create.addEventListener('click', async () => {
+    create.disabled = true
+    error.hidden = true
+    try {
+      const room = await requestRoom({})
+      setSavedQueueRoom(room.id, [])
+      location.assign(`/r/${room.id}`)
+    } catch (failure) {
+      error.textContent = messageOf(failure)
+      error.hidden = false
+      create.disabled = false
+    }
+  })
+  window.addEventListener('pageshow', event => { if (event.persisted) create.disabled = false })
+}
+
+export function showHome(app: HTMLElement) {
+  app.innerHTML = `${homeScene}
     <main class="home" aria-label="Главная NRAVE">
       <section class="home-actions" aria-label="Просмотр">
         <h1><span>Смотрим</span> <span>вместе?</span></h1>
@@ -123,11 +169,9 @@ export function showHome(app: HTMLElement) {
     error.hidden = true
     let roomId: string | undefined
     try {
-      await post('/api/session')
       const selection = bookmark?.kind === 'link'
         ? { resume: { url: bookmark.url, position: bookmark.position } } : {}
-      const room = await post<{ id: string; connectionId: string }>('/api/rooms', queue.length ? { ...selection, queue } : selection)
-      setRoomConnection(room.connectionId)
+      const room = await requestRoom(queue.length ? { ...selection, queue } : selection)
       roomId = room.id
       if (file) {
         upload = new AbortController()

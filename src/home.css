@@ -139,8 +139,15 @@
     color: transparent;
   }
 }
+.home.closed-room { padding: 0 0 6vh; }
+.closed-room h1 { margin: 0; }
+.closed-room #room-error { font-size: 17px; color: #c5d4e3; margin: 24px 0 28px; }
+.closed-room a { text-decoration: none; }
+@media (max-width: 600px) {
+  .closed-room #room-error { font-size: 15px; margin: 20px 0 24px; }
+}
 .home-buttons { display: flex; gap: 10px; }
-.home-buttons button {
+.home-buttons :is(button, a) {
   display: flex;
   justify-content: center;
   align-items: center;
@@ -155,7 +162,7 @@
   font-weight: 600;
 }
 .home-buttons svg { width: 20px; height: 20px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; fill: none; }
-.home-buttons #create-room {
+.home-buttons :is(#create-room, a) {
   background: rgb(136 191 242 / 23%);
   box-shadow: inset 0 0 0 1px rgb(179 215 250 / 50%);
   color: #deefff;
@@ -163,8 +170,8 @@
   padding: 0 20px;
   font-size: 16px;
 }
-.home-buttons #create-room:hover { background: rgb(136 191 242 / 35%); }
-.home-buttons #toggle-join:is(:hover, [aria-expanded=true]) { background: #ffffff20; }
+.home-buttons :is(#create-room, a):hover { background: rgb(136 191 242 / 35%); }
+.home-buttons :is(#toggle-join, #new-room):is(:hover, [aria-expanded=true]) { background: #ffffff20; }
 .home-sources {
   display: flex;
   flex-wrap: wrap;
@@ -219,7 +226,7 @@
   .home-actions { width: 100%; }
   .home-actions h1 { font-size: clamp(48px, 15vw, 75px); }
   .home-buttons { display: grid; }
-  .home-buttons button { border-color: #ffffff4d; }
+  .home-buttons :is(button, a) { border-color: #ffffff4d; }
   .home-join, .saved-queue { max-width: none; }
   .home-sources { font-size: clamp(12px, 3.5vw, 14px); column-gap: min(3.6vw, 14px); }
   .home-resume { margin-top: 36px; padding-left: 4px; }

@@ -1,4 +1,8 @@
-class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly path: string) {
+    super(message)
+  }
+}
 
 let connectionId: string | undefined
 
@@ -18,7 +22,7 @@ export async function post<T>(path: string, body?: object, signal?: AbortSignal)
     signal,
   })
   const data = await response.json()
-  if (!response.ok) throw new ApiError(data.error)
+  if (!response.ok) throw new ApiError(data.error, response.status, path)
   return data as T
 }
 

@@ -2,7 +2,7 @@ import { bindGlassRoom } from '../glass-room.js'
 import { shouldWaitForIssue } from '../../shared/playback.js'
 import { CHAT_LIMIT } from '../../shared/chat.js'
 import type { SavedQueuedVideo } from '../../shared/video-queue.js'
-import { messageOf, post } from '../api.js'
+import { ApiError, messageOf, post } from '../api.js'
 import { watchAppUpdates } from '../app-updates.js'
 import { bindChatWallpaper, chatWallpaperPickerMarkup } from '../chat-wallpapers.js'
 import { bindChat } from '../chat.js'
@@ -624,6 +624,11 @@ export async function enterRoom(app: HTMLElement, roomId: string) {
     if (location.hash) history.replaceState(null, '', location.pathname)
     renderRoom(app, roomId, role)
   } catch (failure) {
+    if (failure instanceof ApiError && failure.status === 404 && failure.path === `/api/rooms/${roomId}/join`) {
+      if (location.hash) history.replaceState(null, '', location.pathname)
+      const home = await import('./home.js').catch(() => null)
+      if (home) return home.showClosedRoom(app)
+    }
     showRoomError(app, messageOf(failure))
   } finally {
     window.clearTimeout(loading)
