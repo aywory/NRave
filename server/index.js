@@ -6,7 +6,6 @@ import { createRoomService } from './rooms.js'
 import { openRoomStorage } from './room-storage.js'
 import { createVideoTitleLookup, youtubeMetadataLookup } from './media.js'
 import { byteRange } from './byte-range.js'
-import { createDownloadService } from './downloads.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const roomPage = /^\/r\/[A-Za-z0-9_-]{16}\/?$/
@@ -66,7 +65,7 @@ function sendFile(request, response, path, bytes) {
 
 export async function startServer({
   host = '127.0.0.1', port = 4173, dev = false, publicOrigin,
-  youtubeApiKey = process.env.NRAVE_YOUTUBE_API_KEY, youtubeRequest, downloadRequest,
+  youtubeApiKey = process.env.NRAVE_YOUTUBE_API_KEY, youtubeRequest,
   videoTitleRequest, dataDirectory, reportMetrics,
 } = {}) {
   const assetRoot = join(root, dev ? 'public' : 'dist')
@@ -81,14 +80,12 @@ export async function startServer({
   const allowedOrigins = new Set()
   const rooms = createRoomService((value) => allowedOrigins.has(value), youtubeMetadataLookup(youtubeApiKey, youtubeRequest),
     createVideoTitleLookup(videoTitleRequest, { coalesce: true }), await openRoomStorage(dataDirectory), reportMetrics)
-  const downloads = createDownloadService((value) => allowedOrigins.has(value), downloadRequest)
 
   async function respond(request, response) {
     const path = new URL(request.url, 'http://localhost').pathname
     response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('X-Robots-Tag', 'noindex, nofollow')
     response.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
-    if (path.startsWith('/api/download/')) return downloads.handle(request, response, path)
     if (path.startsWith('/api/')) return rooms.handleApi(request, response, path)
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       response.writeHead(405, { Allow: 'GET, HEAD' }).end()
@@ -98,7 +95,7 @@ export async function startServer({
     if (path === '/demo.webm') return sendMedia(request, response, webm, mimeTypes['.webm'])
     if (path === '/demo.mp4') return sendMedia(request, response, mp4, mimeTypes['.mp4'])
     if (path === '/demo-poster.webp') return sendFile(request, response, path, poster)
-    if (path === '/' || path === '/privacy' || /^\/download\/?$/.test(path) || roomPage.test(path)) {
+    if (path === '/' || path === '/privacy' || roomPage.test(path)) {
       const html = vite ? Buffer.from(await vite.transformIndexHtml(path, index.toString('utf8'))) : index
       return sendFile(request, response, '/index.html', html)
     }
@@ -144,7 +141,6 @@ export async function startServer({
   })
 
   async function close() {
-    downloads.close()
     const closeHttp = async () => {
       await vite?.close()
       if (server.listening) await new Promise((done) => {

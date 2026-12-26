@@ -10,9 +10,7 @@
     <title>NRAVE — совместный просмотр</title>
     <script>
       const legacySite = location.origin === 'https://nrave.epic-mouse-9960.chatgpt.site'
-      if (legacySite && /^\/download\/?$/.test(location.pathname)) {
-        location.replace('https://nrave.onrender.com/download' + location.search + location.hash)
-      } else if (location.origin === 'https://aywory.github.io' || (legacySite && location.pathname === '/')) {
+      if (location.origin === 'https://aywory.github.io' || (legacySite && location.pathname === '/')) {
         location.replace('https://nrave.onrender.com/')
       }
     </script>

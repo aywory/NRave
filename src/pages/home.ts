@@ -9,7 +9,7 @@ import { readWatchBookmark, type WatchBookmark } from '../watch-bookmark.js'
 
 export function showHome(app: HTMLElement) {
   app.innerHTML = `<div class="home-page">
-    ${header('download')}
+    ${header('')}
     <main class="shell home" aria-label="Главная NRAVE">
       <section class="home-actions" aria-label="Просмотр">
         <button class="button primary create-button" id="create-room" type="button">Новая комната

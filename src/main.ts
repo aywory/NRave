@@ -13,8 +13,6 @@ if (route) {
   void import('./pages/room.js').then(({ enterRoom }) => enterRoom(app, route[1]))
 } else if (location.pathname === '/privacy') {
   void import('./pages/privacy.js').then(({ showPrivacy }) => showPrivacy(app))
-} else if (/^\/download\/?$/.test(location.pathname)) {
-  void import('./pages/download.js').then(({ showDownload }) => showDownload(app))
 } else {
   void import('./pages/home.js').then(({ showHome }) => showHome(app))
 }

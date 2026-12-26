@@ -5,10 +5,7 @@ export function element<T extends HTMLElement>(id: string) {
   return document.getElementById(id) as T
 }
 
-export function header(action: 'privacy' | 'download' = 'privacy') {
-  const link = action === 'download'
-    ? '<a class="home-download-link" href="/download" target="_blank" rel="noopener" title="Загрузчик видео откроется в новой вкладке"><span class="download-arrow" aria-hidden="true"></span>Загрузчик видео</a>'
-    : privacyLink
+export function header(link = privacyLink) {
   return `<header class="site-header"><div class="shell header-inner">${brand}${link}</div></header>`
 }
 

@@ -270,93 +270,6 @@ test('VK Видео и RUTUBE открываются до получения н�
   assert.deepEqual(requests, ['api.vk.com', 'rutube.ru'])
 })
 
-test('Скачивание по страницам VK Видео и RUTUBE отдаёт выбранный MP4', { timeout: 45_000 }, async (t) => {
-  const { BufferSource, BufferTarget, Conversion, HlsOutputFormat, Input, MP4, MpegTsOutputFormat, Output, PathedTarget } = await import('mediabunny')
-  const master = 'https://fixture.rtbcdn.ru/master.m3u8'
-  const assets = new Map()
-  const demo = await readFile(new URL('../public/demo.mp4', import.meta.url))
-  const input = new Input({ formats: [MP4], source: new BufferSource(demo) })
-  let height, width, duration
-  try {
-    const video = await input.getPrimaryVideoTrack()
-    ;[height, width, duration] = await Promise.all([video.getCodedHeight(), video.getCodedWidth(), video.computeDuration()])
-    const output = new Output({
-      format: new HlsOutputFormat({ segmentFormat: new MpegTsOutputFormat() }),
-      target: new PathedTarget('master.m3u8', ({ path }) => new BufferTarget({
-        onFinalize: (bytes) => { assets.set(new URL(path, master).href, bytes) },
-      })),
-    })
-    const hls = await Conversion.init({ input, output, tracks: 'primary' })
-    assert.ok(hls.isValid)
-    await hls.execute()
-  } finally {
-    input.dispose()
-  }
-
-  const encrypted = 'https://fixture.rtbcdn.ru/protected.m3u8'
-  const direct = 'https://fixture.okcdn.ru/sample.mp4'
-  const vkMaster = 'https://fixture.okcdn.ru/master.m3u8'
-  const protectedId = 'f'.repeat(32)
-  const app = await startServer({ port: 0, async downloadRequest(resource, options) {
-    assert.equal(options.redirect, 'error')
-    const url = new URL(resource)
-    if (url.hostname === 'vkvideo.ru' || url.hostname === 'vk.com') {
-      assert.equal(url.pathname, '/al_video.php')
-      const video = options.body.get('video')
-      if (video === '-10_40') {
-        const player = { md_title: '\xd0\xee\xeb\xe8\xea &#128142; &amp; &quot;VK&quot;', url720: direct }
-        const body = Buffer.from(JSON.stringify({ payload: ['0', [{ player: { params: [player] } }]] }), 'latin1')
-        return new Response(body, { headers: { 'Content-Type': 'application/json; charset="Windows-1251"' } })
-      }
-      const player = video === '-10_20' ? { url720: direct, url480: 'https://other.example/sample.mp4' }
-        : { hls: vkMaster }
-      return Response.json({ payload: ['0', [{ player: { params: [{ md_title: 'Ролик VK', ...player }] } }]] })
-    }
-    if (url.hostname === 'rutube.ru') return Response.json({
-      title: 'Ролик RUTUBE', video_balancer: { m3u8: url.pathname.includes(protectedId) ? encrypted : master },
-    })
-    if (url.href === encrypted) return new Response('#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES\n')
-    assert.ok(['fixture.rtbcdn.ru', 'fixture.okcdn.ru'].includes(url.hostname))
-    const bytes = assets.get(new URL(url.pathname, master).href)
-    assert.ok(bytes, `Неизвестная часть тестового потока ${url.pathname}`)
-    return new Response(bytes, { headers: { 'Content-Type': url.pathname.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t' } })
-  } })
-  t.after(app.close)
-  const inspect = (url, origin = app.origin) => fetch(`${app.origin}/api/download/inspect`, {
-    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
-  })
-
-  const vk = 'https://m.vkvideo.ru/video-10_20'
-  assert.equal((await inspect(vk, 'https://other.example')).status, 403)
-  assert.deepEqual(await (await inspect(vk)).json(), { title: 'Ролик VK', provider: 'vk', variants: [{ height: 720, href: direct }] })
-  assert.equal((await (await inspect('https://m.vkvideo.ru/video-10_40')).json()).title, 'Ролик 💎 & "VK"')
-  const vkStream = await (await inspect('https://vkvideo.ru/video-10_30')).json()
-  assert.equal(vkStream.variants[0].height, height)
-  const vkMp4 = await fetch(app.origin + vkStream.variants[0].href)
-  assert.equal(vkMp4.status, 200)
-  assert.equal(vkMp4.headers.get('content-type'), 'video/mp4')
-  assert.ok((await vkMp4.arrayBuffer()).byteLength > 0)
-
-  const rutube = await (await inspect(`https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`)).json()
-  assert.equal(rutube.title, 'Ролик RUTUBE')
-  assert.equal(rutube.variants[0].height, height)
-  assert.equal(rutube.variants[0].width, width)
-  assert.match(rutube.variants[0].href, /^\/api\/download\/file\//)
-  assert.equal((await fetch(app.origin + rutube.variants[0].href.replace(/\/0$/, '/999'))).status, 404)
-  const file = await fetch(app.origin + rutube.variants[0].href)
-  assert.equal(file.status, 200)
-  assert.match(file.headers.get('content-disposition'), /attachment;.*\.mp4/)
-  const result = new Input({ formats: [MP4], source: new BufferSource(await file.arrayBuffer()) })
-  try {
-    const video = await result.getPrimaryVideoTrack()
-    assert.equal(await video.getCodedHeight(), height)
-    assert.ok(Math.abs(await video.computeDuration() - duration) < 0.25)
-  } finally {
-    result.dispose()
-  }
-  assert.equal((await inspect(`https://rutube.ru/video/${protectedId}/`)).status, 422)
-})
-
 async function trackMedia(page) {
   await page.addInitScript(() => {
     window.mediaEvents = []
@@ -1013,18 +926,12 @@ test('Реакции доходят до обеих сторон и восста
   assert.equal(updateChatReaction(room, 'guest', change), null)
 })
 
-test('Прежние главная и скачивание ведут на Render, а ссылка комнаты открывается', async () => {
+test('Прежняя главная ведёт на Render, а ссылка комнаты открывается', async () => {
   const origin = 'https://nrave.epic-mouse-9960.chatgpt.site'
   const page = await siteWorker.fetch(new Request(origin))
   assert.equal(page.status, 307)
   assert.equal(page.headers.get('Location'), 'https://nrave.onrender.com/')
   assert.equal(page.headers.get('Cache-Control'), 'no-store')
-  for (const [path, method] of [['/download?from=old', 'GET'], ['/download/?from=old', 'HEAD']]) {
-    const download = await siteWorker.fetch(new Request(origin + path, { method }))
-    assert.equal(download.status, 307)
-    assert.equal(download.headers.get('Location'), 'https://nrave.onrender.com/download?from=old')
-    assert.equal(download.headers.get('Cache-Control'), 'no-store')
-  }
   const create = await siteWorker.fetch(new Request(`${origin}/api/rooms`, { method: 'POST' }))
   assert.equal(create.status, 409)
   const room = await siteWorker.fetch(new Request(origin + '/r/' + 'a'.repeat(16)), {
@@ -1168,7 +1075,7 @@ test('Диалог закрытия комнаты поддерживает от
   assert.equal(closeAttempts, 2)
 })
 
-test('Главная, скачивание и конфиденциальность загружаются через отдельные входы', { timeout: 25_000 }, async (t) => {
+test('Главная и конфиденциальность загружаются через отдельные входы', { timeout: 25_000 }, async (t) => {
   const app = await startServer({ port: 0 })
   t.after(app.close)
   const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
@@ -1181,18 +1088,12 @@ test('Главная, скачивание и конфиденциальност
   await page.goto(app.origin)
   await page.getByRole('button', { name: 'Новая комната', exact: true }).waitFor()
   assert.ok(scripts.some((path) => /^\/assets\/home-/.test(path)))
-  assert.ok(scripts.every((path) => !/^\/assets\/(room|download|privacy)-/.test(path)))
+  assert.ok(scripts.every((path) => !/^\/assets\/(room|privacy)-/.test(path)))
   const header = page.getByRole('banner')
-  const downloader = header.getByRole('link', { name: 'Загрузчик видео', exact: true })
-  assert.equal(await downloader.getAttribute('href'), '/download')
-  assert.equal(await header.getByRole('link', { name: 'Конфиденциальность' }).count(), 0)
+  assert.equal(await header.getByRole('link').count(), 1)
   const privacy = page.getByRole('contentinfo').getByRole('link', { name: 'Конфиденциальность' })
   assert.equal(await privacy.getAttribute('href'), '/privacy')
 
-  const [download] = await Promise.all([page.waitForEvent('popup'), downloader.click()])
-  await download.getByRole('heading', { name: 'Скачать видео', exact: true }).waitFor()
-  assert.equal(new URL(download.url()).pathname, '/download')
-  assert.ok(scripts.some((path) => /^\/assets\/download-/.test(path)))
   await page.goto(app.origin + '/privacy')
   await page.getByRole('heading', { name: 'Конфиденциальность и условия' }).waitFor()
   assert.ok(scripts.some((path) => /^\/assets\/privacy-/.test(path)))
