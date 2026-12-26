@@ -66,7 +66,7 @@ test('Закрытая комната предлагает вернуться н
   }
 })
 
-test('Сохранённые ссылки остаются в браузере до явного выбора ведущего', { timeout: 45_000 }, async (t) => {
+test('Сохранённая очередь переносится только при продолжении просмотра', { timeout: 45_000 }, async (t) => {
   const { host, browser, create, invite, origin } = await setup(t)
   const url = 'https://media.example/movie.mp4?access=private-demo'
   await host.evaluate((url) => {
@@ -76,9 +76,9 @@ test('Сохранённые ссылки остаются в браузере �
   const payloads = []
   host.on('request', (req) => { if (req.url() === origin + '/api/rooms') payloads.push(req.postDataJSON()) })
   await host.reload()
-  assert.equal(await host.locator('#restore-queue').isChecked(), false)
-  await host.locator('#saved-queue summary').click()
-  assert.ok((await host.locator('#saved-queue-items').innerText()).includes(url))
+  await host.locator('#resume-room').waitFor()
+  assert.equal(await host.locator('#saved-queue, #restore-queue').count(), 0)
+  assert.ok(!(await host.locator('body').innerText()).includes(url))
   await create()
   const guest = await browser.newPage()
   const first = Promise.withResolvers()
@@ -94,11 +94,7 @@ test('Сохранённые ссылки остаются в браузере �
   await host.locator('#resume-room').click()
   await host.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
   assert.ok(payloads[1].resume)
-  assert.equal(payloads[1].queue, undefined)
-  await host.goto(origin)
-  await host.locator('#restore-queue').check()
-  await create()
-  assert.equal(payloads[2].queue[0].url, url)
+  assert.deepEqual(payloads[1].queue, [{ title: 'Личная запись', url, position: 8 }])
   await host.locator('#room-menu-toggle').click()
   await host.locator('#choose-video').click()
   await host.locator('#queue-count').waitFor({ state: 'visible' })

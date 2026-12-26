@@ -88,13 +88,6 @@ export function showHome(app: HTMLElement) {
           <p class="error-text" id="join-error" role="alert" hidden>Вставьте ссылку на комнату NRAVE.</p>
         </form>
         <ul class="home-sources" aria-label="Источники видео"><li>YouTube</li><li>VK Видео</li><li>RUTUBE</li><li>Свой файл</li></ul>
-        <section class="saved-queue" id="saved-queue" hidden>
-          <label><input type="checkbox" id="restore-queue" autocomplete="off" /> <span id="restore-label"></span></label>
-          <details><summary>Проверить ссылки</summary>
-            <p>Если перенести очередь, все участники увидят ссылки, включая параметры доступа.</p>
-            <ol id="saved-queue-items"></ol>
-          </details>
-        </section>
         <div class="home-resume" id="home-resume" hidden>
           <button class="home-resume-button" id="resume-room" type="button">
             <span class="home-resume-icon" aria-hidden="true"></span>
@@ -127,23 +120,8 @@ export function showHome(app: HTMLElement) {
   const error = element('create-error')
   const uploadProgress = element<HTMLProgressElement>('resume-upload-progress')
   const uploadPanel = element('resume-upload')
-  const restore = element<HTMLInputElement>('restore-queue')
-  let savedQueue = readSavedQueue()
-  function showSavedQueue() {
-    restore.checked = false
-    element('saved-queue').hidden = !savedQueue.length
-    element('restore-label').textContent = `Перенести прошлую очередь (${savedQueue.length})`
-    element('saved-queue-items').replaceChildren(...savedQueue.map(({ title, url }) => {
-      const row = document.createElement('li')
-      const address = document.createElement('span')
-      address.textContent = url
-      row.append(title, address)
-      return row
-    }))
-  }
-  showSavedQueue()
   let upload: AbortController | undefined
-  watchAppUpdates(() => !create.disabled && !restore.checked && joinForm.hidden && !joinLink.value.trim())
+  watchAppUpdates(() => !create.disabled && joinForm.hidden && !joinLink.value.trim())
   if (saved) {
     element('resume-title').textContent = saved.title
     element('resume-time').textContent = formatTime(saved.position)
@@ -156,7 +134,6 @@ export function showHome(app: HTMLElement) {
 
   function setOpeningRoom(opening: boolean) {
     create.disabled = opening
-    restore.disabled = opening
     resume.disabled = opening
     toggleJoin.disabled = opening
     join.disabled = opening
@@ -164,7 +141,7 @@ export function showHome(app: HTMLElement) {
 
   async function createRoom(bookmark?: WatchBookmark, file?: File) {
     if (create.disabled) return
-    const queue = restore.checked ? savedQueue : []
+    const queue = bookmark ? readSavedQueue() : []
     setOpeningRoom(true)
     error.hidden = true
     let roomId: string | undefined
@@ -245,8 +222,6 @@ export function showHome(app: HTMLElement) {
   window.addEventListener('pageshow', (event) => {
     if (!event.persisted) return
     setOpeningRoom(false)
-    savedQueue = readSavedQueue()
-    showSavedQueue()
   })
   window.addEventListener('pagehide', () => upload?.abort())
 }

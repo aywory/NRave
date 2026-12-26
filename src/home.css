@@ -182,7 +182,7 @@
   font-size: 14px;
   color: #e5e8ec;
 }
-.home-join, .saved-queue, .home-actions > .error-text { margin-top: 16px; max-width: 390px; }
+.home-join, .home-actions > .error-text { margin-top: 16px; max-width: 390px; }
 .home-resume { margin-top: clamp(36px, 14vh, 94px); }
 .home-resume-button {
   display: flex;
@@ -227,7 +227,7 @@
   .home-actions h1 { font-size: clamp(48px, 15vw, 75px); }
   .home-buttons { display: grid; }
   .home-buttons :is(button, a) { border-color: #ffffff4d; }
-  .home-join, .saved-queue { max-width: none; }
+  .home-join { max-width: none; }
   .home-sources { font-size: clamp(12px, 3.5vw, 14px); column-gap: min(3.6vw, 14px); }
   .home-resume { margin-top: 36px; padding-left: 4px; }
 }
@@ -290,14 +290,6 @@
   white-space: nowrap;
 }
 .home-join-row .button:hover:enabled { background: var(--accent-hover); }
-.saved-queue { width: 100%; min-width: 0; font-size: .875rem; }
-.saved-queue label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.saved-queue input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
-.saved-queue details { margin: 6px 0 0 25px; font-size: .8125rem; color: var(--muted); }
-.saved-queue summary { cursor: pointer; color: var(--accent); }
-.saved-queue ol { max-height: 24dvh; overflow: auto; padding-left: 22px; }
-.saved-queue li { margin: 8px 0; color: var(--text); overflow-wrap: anywhere; }
-.saved-queue li span { display: block; color: var(--muted); }
 .home-resume-upload { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
 .home-resume-upload progress { flex: 1; min-width: 0; accent-color: var(--accent); }
 .home-resume-upload .text-button { margin: 0; }

@@ -450,11 +450,10 @@ async function copyInvite(host, { blocked = false } = {}) {
   return inviteUrl
 }
 
-async function openRoom(host, guest, origin, waitForVideo = true, restoreQueue = false) {
+async function openRoom(host, guest, origin, waitForVideo = true, resume = false) {
   watchConnection(host)
   await host.goto(origin)
-  if (restoreQueue) await host.locator('#restore-queue').check()
-  await host.getByRole('button', { name: 'Создать комнату', exact: true }).click()
+  await host.locator(resume ? '#resume-room' : '#create-room').click()
   const inviteUrl = await copyInvite(host)
   await guest.goto(inviteUrl)
   const timeout = origin.startsWith('https:') ? 20_000 : 10_000
@@ -706,7 +705,8 @@ test('Свайп отвечает в чате, а очередь и профил
   await setProfile(host, 'Лунный киноман', true)
   await setProfile(guest, 'Тихий зритель 🍿')
   const hostHeading = host.getByRole('heading', { name: 'Тихий зритель 🍿', exact: true })
-  await hostHeading.waitFor()
+  await hostHeading.waitFor({ state: 'attached' })
+  if (await host.locator('.chat-launcher').isVisible()) await host.hover('.chat-launcher')
   assert.ok(await guest.locator('.chat-heading').isHidden())
 
   const message = 'Классный кадр?'
@@ -777,9 +777,13 @@ test('Свайп отвечает в чате, а очередь и профил
   await host.getByRole('dialog', { name: 'Закрыть комнату?' }).getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
   await host.getByRole('button', { name: 'Создать комнату', exact: true }).waitFor()
 
+  await host.evaluate(() => localStorage.setItem('nrave-watch-bookmark', JSON.stringify({
+    kind: 'link', title: 'Просмотр', url: 'https://nrave-queue.test/previous.mp4', position: 5,
+  })))
   await openRoom(host, guest, app.origin, false, true)
   assert.notEqual(host.url(), oldRoom)
-  await hostHeading.waitFor()
+  await hostHeading.waitFor({ state: 'attached' })
+  if (await host.locator('.chat-launcher').isVisible()) await host.hover('.chat-launcher')
   await sendChat(host, message)
   await author.filter({ hasText: 'Северный зритель' }).waitFor({ state: 'attached' })
   assert.ok(await author.isHidden())
@@ -808,11 +812,10 @@ test('Очередь восстанавливается после закрыт�
     await app.close?.()
   })
 
-  async function createRoom(restoreQueue = false) {
+  async function createRoom(resume = false) {
     const page = await context.newPage()
     await page.goto(app.origin)
-    if (restoreQueue) await page.locator('#restore-queue').check()
-    await page.getByRole('button', { name: 'Создать комнату', exact: true }).click()
+    await page.locator(resume ? '#resume-room' : '#create-room').click()
     await page.waitForURL(/\/r\/[A-Za-z0-9_-]{16}$/)
     rooms.push(new URL(page.url()).pathname.split('/')[2])
     await page.waitForFunction(() => document.querySelector('#connection')?.dataset.state === 'connected')
@@ -832,6 +835,9 @@ test('Очередь восстанавливается после закрыт�
   const confirmation = earlier.getByRole('dialog', { name: 'Закрыть комнату?' })
   await confirmation.getByRole('button', { name: 'Закрыть комнату', exact: true }).click()
   await earlier.getByRole('button', { name: 'Создать комнату', exact: true }).waitFor()
+  await first.evaluate(() => localStorage.setItem('nrave-watch-bookmark', JSON.stringify({
+    kind: 'link', title: 'Просмотр', url: 'https://nrave-queue.test/previous.mp4', position: 5,
+  })))
   await first.close()
 
   const next = await createRoom(true)
@@ -2655,10 +2661,15 @@ test('Продолжить просмотр по ссылке и с повтор
   await Promise.all(pages.map((page) => readyForSource(page, 'file')))
   await seekTo(host, 21)
   await waitForPosition(host, 21, true)
+  await openVideoLinks(host)
+  await host.getByLabel('Ссылка на видео', { exact: true }).fill('https://nrave-bookmark.test/next.webm')
+  await host.getByRole('button', { name: 'Добавить ссылку в очередь', exact: true }).click()
+  await host.waitForFunction(() => document.querySelector('#queue-count').textContent === '1')
   const linkedRoom = await homeFromRoom()
   await continueButton.getByText('00:21', { exact: true }).waitFor()
   await continueButton.click()
   await joinNewRoom(linkedRoom, 21)
+  assert.deepEqual((await savedQueue(host)).map(item => item.url), ['https://nrave-bookmark.test/next.webm'])
   assert.equal(await host.locator(VIDEO).evaluate((video) => video.currentSrc), new URL(url).href)
 
   const name = 'Вечер с компьютера.webm'
@@ -2679,6 +2690,7 @@ test('Продолжить просмотр по ссылке и с повтор
   assert.equal(new URL(host.url()).pathname, '/')
   await pickForResume(payload)
   await joinNewRoom(fileRoom, 32)
+  assert.deepEqual((await savedQueue(host)).map(item => item.url), ['https://nrave-bookmark.test/next.webm'])
   await waitForUploadedVideo(pages, name)
   assert.match(await host.locator(VIDEO).evaluate((video) => video.currentSrc), /\/file\//)
 })
