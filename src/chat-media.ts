@@ -230,6 +230,9 @@ export function createGallery(roomId: string, list: HTMLElement) {
     grid(attachments: Attachment[]) {
       const grid = document.createElement('span')
       grid.className = 'chat-album'
+      if (attachments.length === 1 && attachments[0].kind === 'file' && attachments[0].format !== 'gif') {
+        grid.classList.add('chat-photo')
+      }
       attachments.forEach((item,index) => {
         const img = new Image()
         img.dataset.index = String(index)

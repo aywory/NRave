@@ -25,7 +25,7 @@ export function isCatalogGif(item) {
 
 export function isStoredImage(item) {
   return item?.kind === 'file' && typeof item.id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(item.id)
-    && ['gif', 'webp'].includes(item.format) && Number.isSafeInteger(item.size) && item.size > 0
+    && ['gif', 'webp', 'png'].includes(item.format) && Number.isSafeInteger(item.size) && item.size > 0
     && item.size <= (item.format === 'gif' ? GIF_LIMIT : IMAGE_LIMIT)
 }
 

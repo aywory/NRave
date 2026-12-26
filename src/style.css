@@ -981,6 +981,11 @@ h1, h2, p, figure { margin: 0; }
 .message-bubble-wrap { position: relative; width: fit-content; }
 .message-own { align-self: flex-end; min-width: 0; max-width: 91%; }
 .message-own .message-bubble-wrap { max-width: 100%; }
+.chat-log .message-own { align-self: stretch; max-width: none; }
+.chat-log .message-own .message-bubble-wrap { margin-inline-start: auto; max-width: 91%; }
+.chat-log li { position: relative; }
+.chat-log li::before { content: ''; position: absolute; inset: 0 -17px 0 -12px; }
+.chat-log .message-content { cursor: default; }
 :is(.message-peer, .message-own) .message-bubble { translate: var(--reply-slide, 0px) 0; }
 .message-peer .message-bubble { background: var(--peer-bubble); border-end-start-radius: 4px; }
 .message-swipe-icon {
@@ -1344,6 +1349,7 @@ h1, h2, p, figure { margin: 0; }
   .player-stage { max-height: 48vh; max-height: 48dvh; }
   .chat-panel { max-height: none; }
   .chat-log { padding: 9px 15px 9px 9px; }
+  .chat-log li::before { inset-inline: -9px -15px; }
 }
 
 @media (max-width: 1130px) {

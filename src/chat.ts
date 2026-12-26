@@ -103,7 +103,7 @@ export function bindChat(
   let profileStyles: Partial<Record<Role, ProfileStyle>> = {}
   let members: Presence | null = null
   let swipe: { pointer: number; x: number; y: number; row: HTMLElement; trigger: HTMLButtonElement; entry: ChatEntry; dragging: boolean; tap: boolean } | null = null
-  let skipTap: HTMLButtonElement | null = null
+  let skipTap: HTMLElement | null = null
   let pendingTap: { trigger: HTMLButtonElement; x: number; y: number; time: number; timer: number } | null = null
   let lastSequence = 0
   let followTail = true
@@ -315,7 +315,7 @@ export function bindChat(
     else showActions(trigger, entry, focusMenu)
   }
 
-  function tapMessage(trigger: HTMLButtonElement, entry: ChatEntry, x: number, y: number, image?: HTMLElement) {
+  function tapMessage(trigger: HTMLButtonElement, entry: ChatEntry, x: number, y: number, image?: HTMLElement, openMenu = true) {
     const time = performance.now()
     const doubleTap = pendingTap?.trigger === trigger && time - pendingTap.time <= doubleTapInterval
       && Math.hypot(x - pendingTap.x, y - pendingTap.y) <= 24
@@ -325,7 +325,7 @@ export function bindChat(
       pendingTap = null
       if (!trigger.isConnected) return
       if (image && entry.attachments) gallery.open(image, entry.attachments)
-      else activateMessage(trigger, entry)
+      else if (openMenu) activateMessage(trigger, entry)
     }, doubleTapInterval) }
   }
 
@@ -408,16 +408,16 @@ export function bindChat(
     body.className = 'message-content'
     body.setAttribute('aria-controls', actions.id)
     body.setAttribute('aria-expanded', 'false')
-    body.addEventListener('click', (event) => {
-      if (event.target instanceof HTMLImageElement && entry.attachments) {
-        tapMessage(body, entry, event.clientX, event.clientY, event.target)
+    row.addEventListener('click', event => {
+      if (!(event.target instanceof Element) || event.target.closest('.message-reactions')) return
+      if (!event.detail) {
+        if (event.target === body) activateMessage(body, entry, true)
         return
       }
-      cancelPendingTap()
-      if (event.detail === 2) quickReact(entry)
-      else activateMessage(body, entry, event.detail === 0)
+      const image = event.target instanceof HTMLImageElement ? event.target : undefined
+      tapMessage(body, entry, event.clientX, event.clientY, image, false)
     })
-    body.addEventListener('contextmenu', (event) => {
+    row.addEventListener('contextmenu', event => {
       event.preventDefault()
       if (swipe?.trigger === body) swipe.tap = false
       cancelPendingTap()
@@ -441,15 +441,6 @@ export function bindChat(
     const chips = document.createElement('div')
     chips.className = 'message-reactions'
     footer.append(chips)
-    if (entry.attachments) {
-      const more = document.createElement('button')
-      more.className = 'media-options'
-      more.type = 'button'
-      more.textContent = '•••'
-      more.setAttribute('aria-label', 'Ответить или поставить реакцию')
-      more.onclick = event => { event.stopPropagation(); activateMessage(body, entry, true) }
-      footer.append(more)
-    }
     if (entry.sentAt !== undefined) {
       const date = new Date(entry.sentAt)
       if (Number.isFinite(date.getTime())) {
@@ -628,13 +619,13 @@ export function bindChat(
     resetSwipe()
     skipTap = null
     if (event.pointerType !== 'touch' || connection !== 'connected' || !(event.target instanceof Element)) return
-    if (event.target.closest('.message-reactions button, .media-options')) return
+    if (event.target.closest('.message-reactions button')) return
     const row = event.target.closest<HTMLElement>('.message-peer, .message-own')
     const message = messages.get(Number(row?.dataset.sequence))
-    if (pendingTap && !pendingTap.trigger.contains(event.target)) cancelPendingTap()
+    if (pendingTap && pendingTap.trigger !== message?.trigger) cancelPendingTap()
     if (row && message) {
       const { trigger, entry } = message
-      swipe = { pointer: event.pointerId, x: event.clientX, y: event.clientY, row, trigger, entry, dragging: false, tap: trigger.contains(event.target) }
+      swipe = { pointer: event.pointerId, x: event.clientX, y: event.clientY, row, trigger, entry, dragging: false, tap: true }
     }
   })
   list.addEventListener('pointermove', (event) => {
@@ -647,7 +638,7 @@ export function bindChat(
       cancelPendingTap()
       if (horizontal < vertical * 1.35) return resetSwipe()
       swipe.dragging = true
-      skipTap = swipe.trigger
+      skipTap = swipe.row
       closeActions()
     }
     swipe.row.dataset.replySwipe = horizontal >= replySwipeDistance ? 'ready' : 'dragging'
@@ -656,13 +647,13 @@ export function bindChat(
   })
   list.addEventListener('pointerup', (event) => {
     if (!swipe || event.pointerId !== swipe.pointer) return
-    const { x, y, dragging, entry, trigger, tap } = swipe
+    const { x, y, dragging, entry, trigger, tap, row } = swipe
     resetSwipe()
     const horizontal = Math.abs(event.clientX - x)
     const vertical = Math.abs(event.clientY - y)
     if (dragging && horizontal >= replySwipeDistance && horizontal >= vertical * 1.35) beginReply(entry)
     else if (!dragging && tap && Math.max(horizontal, vertical) < tapMovement) {
-      skipTap = trigger
+      skipTap = row
       tapMessage(trigger, entry, event.clientX, event.clientY, event.target instanceof HTMLImageElement ? event.target : undefined)
     }
   })
@@ -685,9 +676,8 @@ export function bindChat(
   }, true)
   document.addEventListener('click', (event) => {
     if (!(event.target instanceof Node)) return
-    if (pendingTap && !pendingTap.trigger.contains(event.target)) cancelPendingTap()
-    if (openActions && !openActions.trigger.contains(event.target)
-      && !actions.contains(event.target)) closeActions()
+    if (pendingTap && !pendingTap.trigger.closest('li')?.contains(event.target)) cancelPendingTap()
+    if (openActions && !actions.contains(event.target) && (event.detail || !openActions.trigger.contains(event.target))) closeActions()
     if (!emojiPicker.hidden && !emojiToggle.contains(event.target) && !emojiPicker.contains(event.target)) setEmojiOpen(false)
   })
   panel.addEventListener('keydown', (event) => {

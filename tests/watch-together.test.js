@@ -879,12 +879,12 @@ test('Две комнаты работают одновременно, а три
   assert.equal(await chatMessage(otherGuest, message).count(), 0)
 
   for (const guest of group.slice(1)) {
-    await chatMessage(guest, message).click()
+    await chatMessage(guest, message).click({ button: 'right' })
     await guest.locator('#chat-actions').getByRole('button', { name: 'Лайк', exact: true }).click()
   }
   await chatRow(host, message).getByRole('button', { name: 'Лайк · 3', exact: true }).waitFor()
 
-  await chatMessage(third, message).click()
+  await chatMessage(third, message).click({ button: 'right' })
   await third.getByRole('button', { name: 'Ответить', exact: true }).click()
   const reply = 'Дополняю своё сообщение'
   await sendChat(third, reply)
@@ -1204,7 +1204,7 @@ test('Чат догоняет сообщения без перезагрузки
   const guestMenu = guest.locator('#chat-actions')
   const hostMenu = host.locator('#chat-actions')
   const chip = (page, id) => chatRow(page, missed).locator(`.message-reactions [data-reaction="${id}"]`)
-  await chatMessage(guest, missed).click()
+  await chatMessage(guest, missed).click({ button: 'right' })
   await guestMenu.waitFor({ state: 'visible' })
   assert.equal(await guestMenu.getByRole('button').count(), 7)
   wire.dropNext('chat-reaction')
@@ -1222,18 +1222,18 @@ test('Чат догоняет сообщения без перезагрузки
   await guest.waitForFunction(() => Array.from(document.querySelectorAll('[data-reaction="heart"]')).some((el) => el.textContent.includes('2')))
   await chip(guest, 'heart').click()
   await guest.waitForFunction(() => document.querySelector('[data-reaction="heart"]')?.getAttribute('aria-pressed') === 'false')
-  await chatMessage(guest, missed).click()
+  await chatMessage(guest, missed).click({ button: 'right' })
   await guestMenu.getByRole('button', { name: 'Какашка', exact: true }).click()
   await chip(host, 'poop').waitFor({ timeout: 6500 })
 
-  await chatMessage(guest, missed).click()
+  await chatMessage(guest, missed).click({ button: 'right' })
   await guest.getByRole('button', { name: 'Ответить', exact: true }).click()
   const replyPreview = guest.locator('#chat-reply')
   await replyPreview.waitFor({ state: 'visible' })
   assert.equal(await guest.locator('#chat-reply-text').textContent(), missed)
   await guest.getByRole('button', { name: 'Отменить ответ' }).click()
   await replyPreview.waitFor({ state: 'hidden' })
-  await chatMessage(guest, missed).click()
+  await chatMessage(guest, missed).click({ button: 'right' })
   await guest.getByRole('button', { name: 'Ответить', exact: true }).click()
 
   const reply = 'Ответ после повторной отправки'

@@ -23,7 +23,22 @@ async function optimize(bytes) {
     return { format: 'gif', buffer: await image.gif({ loop: 0, effort: 1 }).toBuffer() }
   }
   if (!['jpeg', 'png', 'webp'].includes(info.format) || info.pages > 1) throw new Error('photo')
-  return { format: 'webp', buffer: await image.autoOrient().resize(2560, 2560, {fit: 'inside', withoutEnlargement: true}).webp({quality: 88}).toBuffer() }
+  // Keep the full resolution and strip metadata. Avoid a large lossless WebP workspace on Render.
+  image.autoOrient()
+  const large = info.width * info.height > 8_000_000
+  const wide = Math.max(info.width, info.height) > 16383
+  if (wide || (large && info.format === 'png')) {
+    const buffer = await image.clone().png().toBuffer()
+    if (wide || buffer.length <= IMAGE_LIMIT) return { format: 'png', buffer }
+  } else if (!large) {
+    const buffer = await image.clone().webp({ lossless: true, effort: 2 }).toBuffer()
+    if (buffer.length <= IMAGE_LIMIT) return { format: 'webp', buffer }
+  }
+  // Large photos can exceed the upload quota after lossless conversion.
+  for (const quality of [96, 90]) {
+    const buffer = await image.clone().webp({ quality, smartSubsample: true }).toBuffer()
+    if (buffer.length <= IMAGE_LIMIT || quality === 90) return { format: 'webp', buffer }
+  }
 }
 
 export function createChatMedia(bucket, getRoom, report) {

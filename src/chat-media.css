@@ -1,9 +1,9 @@
 #chat-form { grid-template-columns: 36px minmax(0,1fr) 44px 44px; column-gap: 4px; }
-#chat-attach, .media-options, #chat-previews button {
+#chat-attach, #chat-previews button {
   padding: 0; border: 0; background: transparent; color: var(--muted); border-radius: var(--control-radius);
 }
 #chat-attach { height: 44px; display: grid; place-items: center; }
-#chat-attach:hover, .media-options:hover { background: var(--surface-hover); color: var(--text); }
+#chat-attach:hover { background: var(--surface-hover); color: var(--text); }
 #chat-previews { grid-column: 1 / -1; display: flex; gap: 6px; overflow-x: auto; }
 #chat-previews button { position: relative; flex: none; }
 #chat-previews img { width: 56px; height: 50px; display: block; object-fit: cover; border-radius: var(--control-radius); }
@@ -24,6 +24,7 @@
 .gif-search small { display: block; margin: 6px 2px; color: var(--muted); }
 .gif-grid img { display: block; width: 100%; aspect-ratio: 5/4; object-fit: cover; border-radius: var(--control-radius); font-size: .8rem; }
 .chat-album { width: 208px; max-width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.chat-album.chat-photo { width: 280px; }
 .chat-album:has(img:nth-child(5)) { grid-template-columns: repeat(3,minmax(0,1fr)); }
 .chat-album img {
   width: 100%; display: block; object-fit: cover; aspect-ratio: 1; background: var(--surface);
@@ -31,7 +32,6 @@
 }
 .chat-album img:only-child { grid-column: 1 / -1; aspect-ratio: 5/4; object-fit: contain; }
 .chat-album + .message-text { display: block; padding-top: 4px; }
-.message-footer .media-options { min-width: 34px; min-height: 24px; font-size: 12px; }
 dialog.chat-gallery {
   position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
   margin: 0; padding: 0; background: #090a0cfa; color: white; border: none;
@@ -42,8 +42,8 @@ dialog.chat-gallery {
 .gallery-toolbar a { font-size: 14px; }
 .chat-gallery button { color: white; background: #282930db; border: 0; border-radius: 50%; width: 44px; height: 44px; font: 26px/1 system-ui; }
 .gallery-stage { overflow: auto; display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); touch-action: pan-y pinch-zoom; }
-.gallery-stage img { display: block; width: 100%; height: 100%; min-height: 0; min-width: 0; object-fit: contain; }
+.gallery-stage img { display: block; width: 100%; height: 100%; min-height: 0; min-width: 0; object-fit: scale-down; }
 .gallery-stage.zoomed { display: block; touch-action: auto; }
-.gallery-stage.zoomed img { width: 200%; height: 200%; }
+.gallery-stage.zoomed img { width: 200%; height: 200%; object-fit: contain; }
 .gallery-arrows { position: absolute; top: 50%; inset-inline: 8px; display: flex; justify-content: space-between; pointer-events: none; }
 .gallery-arrows button { pointer-events: auto; }
