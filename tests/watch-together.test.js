@@ -401,6 +401,7 @@ async function copyInvite(host, { blocked = false } = {}) {
   await copy.waitFor({ state: 'visible' })
   assert.equal(await copy.getAttribute('title'), 'Скопировать приглашение')
   await host.evaluate((blocked) => {
+    delete window.testInviteLink
     const capture = (text) => {
       if (blocked) throw new DOMException('Clipboard permission denied', 'NotAllowedError')
       window.testInviteLink = text
@@ -421,7 +422,8 @@ async function copyInvite(host, { blocked = false } = {}) {
     inviteUrl = await fallback.inputValue()
     await host.getByRole('button', { name: 'Закрыть приглашение' }).click()
   } else {
-    await host.getByText('Ссылка скопирована', { exact: true }).waitFor({ state: 'visible' })
+    await host.waitForFunction(() => window.testInviteLink && !document.querySelector('#invite-room').disabled)
+    assert.equal(await host.getByText('Ссылка скопирована', { exact: true }).count(), 0)
     inviteUrl = await host.evaluate(() => window.testInviteLink)
     assert.equal(await fallback.isHidden(), true)
   }

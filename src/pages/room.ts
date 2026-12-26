@@ -72,7 +72,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
           </div>
         </div>
       </div>
-      ${host ? `<p id="invite-status" class="invite-status" role="status" hidden></p><section id="invite-dialog" class="shell invite-panel" aria-labelledby="invite-title" hidden>
+      ${host ? `<section id="invite-dialog" class="shell invite-panel" aria-labelledby="invite-title" hidden>
         <div class="dialog-header"><h2 id="invite-title">Приглашение</h2><button type="button" class="dialog-close" id="dismiss-invite" aria-label="Закрыть приглашение">×</button></div>
         <div class="invite-row"><label for="invite-url" class="sr-only">Ссылка-приглашение</label><input id="invite-url" class="invite-url" type="url" readonly /><button class="button primary" id="copy-invite" type="button">Скопировать ссылку</button></div>
         <p id="copy-feedback" role="status">Ссылка действует 30 минут.</p>
@@ -394,7 +394,7 @@ function arrangeRoomControls(screen: HTMLElement) {
   const headerInner = header.querySelector('.header-inner')!
   const tools = header.querySelector('.room-tools')!
   const playerPanel = screen.querySelector('.player-panel')!
-  const invitePanels = header.querySelectorAll('#invite-status, #invite-dialog, #invite-error')
+  const invitePanels = header.querySelectorAll('#invite-dialog, #invite-error')
   const chatHeading = screen.querySelector('.chat-heading')!
   const chatWatch = chatHeading.querySelector('.chat-watch')!
 
@@ -526,14 +526,10 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
   const dialog = element('invite-dialog')
   const url = element<HTMLInputElement>('invite-url')
   const feedback = element('copy-feedback')
-  const status = element('invite-status')
   const error = element('invite-error')
-  let statusTimer = 0
   async function showInvite() {
     invite.disabled = true
     error.hidden = true
-    status.hidden = true
-    window.clearTimeout(statusTimer)
     const key = 'nrave-invite:' + roomId
     let previous = invitationCache.get(roomId)
     try {
@@ -552,9 +548,6 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
       dismissRoomMenu()
       if (await copying) {
         dialog.hidden = true
-        status.textContent = 'Ссылка скопирована'
-        status.hidden = false
-        statusTimer = window.setTimeout(() => { status.hidden = true }, 2500)
         return
       }
       feedback.textContent = 'Скопируйте выделенную ссылку.'
@@ -573,7 +566,7 @@ function bindInvite(roomId: string, dismissRoomMenu: () => void) {
   element('copy-invite').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(url.value)
-      feedback.textContent = 'Ссылка скопирована'
+      dialog.hidden = true
     } catch {
       url.focus()
       url.select()

@@ -818,20 +818,6 @@ h1, h2, p, figure { margin: 0; }
 .message-page { padding-block: 80px; }
 .message-page p { margin-block: 16px 23px; color: var(--muted); line-height: 1.55; }
 .message-page p:first-child { margin-top: 0; }
-.invite-status {
-  position: absolute;
-  inset-block-start: calc(100% + 7px);
-  inset-inline-end: clamp(10px, 2vw, 36px);
-  max-width: calc(100% - 20px);
-  padding: 8px 11px;
-  border: 1px solid var(--border);
-  border-radius: var(--panel-radius);
-  color: var(--text);
-  background: var(--overlay);
-  box-shadow: 0 8px 22px #0005;
-  font-size: .875rem;
-  pointer-events: none;
-}
 .invite-panel {
   border: 1px solid var(--border);
   border-radius: var(--panel-radius);
@@ -1124,7 +1110,7 @@ h1, h2, p, figure { margin: 0; }
   width: max-content;
 }
 .room-screen[data-mobile-layout] .room-menu-list { margin-inline-end: 0; box-shadow: 0 8px 22px #0005; }
-.room-screen[data-mobile-layout] .player-panel :is(.video-panel, .media-notice, .invite-status, .invite-panel, :where(#invite-error)) {
+.room-screen[data-mobile-layout] .player-panel :is(.video-panel, .media-notice, .invite-panel, :where(#invite-error)) {
   position: fixed;
   z-index: 4;
   inset-block-start: calc(var(--visible-top, 0px) + env(safe-area-inset-top) + var(--room-popover-top));
