@@ -85,6 +85,10 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
           <h2 class="sr-only" id="media-title">Тестовое видео</h2>
           <div class="player-stage" id="player-stage"><span class="player-placeholder">Загружаем видео…</span></div>
           <div class="connection-badge" id="connection" role="status"><span class="status-dot" aria-hidden="true"></span><span id="connection-text">Подключаемся</span></div>
+          <button type="button" id="enable-sound" hidden>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4 5 9H2v6h3l6 5zM15 9q3 3 0 6M18 5q7 7 0 14"/></svg>
+            Включить звук
+          </button>
           <div class="player-message" id="player-message" hidden><span id="player-message-text" role="status"></span><button class="button secondary" id="player-action" type="button" hidden></button></div>
           <div class="player-message consent" id="youtube-consent" hidden>
             <div><strong>Подключить YouTube</strong><p>Плеер обращается к YouTube и может показывать рекламу. Продолжая, вы принимаете условия YouTube и политику NRAVE.</p><p>${youtubeTerms} · ${googlePrivacy} · <a href="/privacy" target="_blank" rel="noopener">Политика NRAVE</a></p></div>
@@ -167,6 +171,8 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const connectionText = element('connection-text')
   const mediaTitle = element('media-title')
   const renderParticipants = bindParticipants(roomId, role, () => forgetInvite(roomId))
+  const enableSound = element('enable-sound')
+  enableSound.addEventListener('click', () => player.enableSound())
   const playerMessage = element('player-message')
   const playerMessageText = element('player-message-text')
   const playerAction = element<HTMLButtonElement>('player-action')
@@ -304,6 +310,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     }
     if (playerMessageText.textContent !== notice) playerMessageText.textContent = notice
     playerMessage.hidden = !notice
+    enableSound.hidden = !view.offerSound || Boolean(notice)
     if (playerAction.textContent !== buttonLabel) playerAction.textContent = buttonLabel
     playerAction.hidden = !actionForMessage
   }

@@ -22,6 +22,7 @@ export type PlayerView = {
   startError: string | null
   advertising: boolean
   needsActivation: boolean
+  offerSound: boolean
   consentNeeded: boolean
   error: string | null
 }
@@ -56,7 +57,9 @@ export class RoomPlayer {
   private confirmedDuration: number | null = null
   private reportedDuration = false
   private youtubeConsent = false
-  private muted = true
+  // Only the viewer's choice carries over between videos, never a blocked autoplay.
+  private muted = false
+  private soundState: 'pending' | 'synced' | 'retrying' | 'blocked' = 'pending'
   private nativeRequest: { revision: number; until: number; pausePending?: boolean } | null = null
   private preparation: Preparation | null = null
   private resumeSeekRevision: number | null = null
@@ -158,6 +161,13 @@ export class RoomPlayer {
     try { localStorage.setItem('nrave-youtube-consent', '1') } catch { /* This visit is still allowed. */ }
     this.openPlayer()
     this.reconcile()
+  }
+
+  enableSound() {
+    if (!this.player || this.media.provider === 'demo') return
+    this.muted = false
+    this.restoreSound()
+    this.emitView()
   }
 
   retryMedia() {
@@ -276,6 +286,7 @@ export class RoomPlayer {
   }
 
   private openPlayer({ recoveringPlayback = false, autoplay = false } = {}) {
+    this.soundState = 'pending'
     const epoch = ++this.playerEpoch
     const previousPlayer = this.player
     this.player = null
@@ -481,12 +492,17 @@ export class RoomPlayer {
     }
   }
 
+  private restoreSound() {
+    this.soundState = 'pending'
+    this.player?.setMuted(this.media.provider === 'demo' || this.muted)
+  }
+
   private finishPreparation() {
     if (!this.preparation) return
     this.preparation = null
     this.appliedRevision = -1
     this.lastPlayAttempt = -Infinity
-    this.player?.setMuted(this.muted)
+    this.restoreSound()
   }
 
   private seekPlayer(player: Player, position: number, playing: boolean, now: number) {
@@ -608,7 +624,7 @@ export class RoomPlayer {
     }
     if (this.rutubeWarmup) {
       this.rutubeWarmup = null
-      this.player?.setMuted(this.muted)
+      this.restoreSound()
     }
     if (reading?.mode === 'ended' && !reading.error && duration != null) {
       const latest = this.timeline.pending.at(-1) ?? this.timeline.active
@@ -738,11 +754,12 @@ export class RoomPlayer {
       }
       const playAllowed = nativeVideo || (document.visibilityState === 'visible' && this.stageInView())
       const canStart = reading.mode !== 'buffering' && (!rutube || !player.read().seekPending)
-      const retryMuted = reading.needsActivation && !this.muted
+      const retryMuted = reading.needsActivation && !this.muted && this.media.provider !== 'demo'
+        && this.soundState !== 'retrying' && this.soundState !== 'blocked'
       if (playing && playAllowed && (!reading.needsActivation || retryMuted) && reading.mode !== 'playing'
         && canStart && observedAt - this.lastPlayAttempt > 650) {
         if (retryMuted) {
-          this.muted = true
+          this.soundState = 'retrying'
           player.setMuted(true)
         }
         this.expectPlayerEvents()
@@ -775,7 +792,20 @@ export class RoomPlayer {
       && peers.length > 0 && peers.every((peer) => !peer.rutubePrimed)
     const warmingRutube = initialRutube && this.role !== this.controller && !this.rutubeWarmup?.primed
     const preparing = Boolean(this.timeline?.start) || waitingForRutube || warmingRutube
-    if (!preparing && !this.rutubeWarmup && this.media.provider !== 'demo' && reading?.muted !== undefined) this.muted = reading.muted
+    const trackSound = !preparing && !this.rutubeWarmup && this.media.provider !== 'demo'
+      && reading?.ready && !reading.error && reading.mode !== 'ad'
+    if (trackSound && reading.muted !== undefined) {
+      // SDKs can report the previous volume until a mute/unmute command takes effect.
+      if (reading.needsActivation && reading.muted && !this.muted && reading.mode === 'playing') {
+        this.soundState = 'blocked'
+      } else if (this.soundState === 'retrying') {
+        if (reading.muted) this.soundState = 'blocked'
+      } else if (this.soundState === 'synced' && !reading.needsActivation) {
+        this.muted = reading.muted
+      } else if (reading.muted === this.muted) {
+        this.soundState = 'synced'
+      }
+    }
     const playing = Boolean(this.timeline?.start || (latest?.playing && (duration === null
       || positionAt(latest, Math.max(latest.effectiveAt, this.connection.serverTime()), duration) < duration)))
     const ready = Boolean(reading?.ready && !reading.error)
@@ -837,7 +867,9 @@ export class RoomPlayer {
       waitingForRutube,
       startError: this.timeline?.startError ?? null,
       advertising,
-      needsActivation: this.connection.state === 'connected' && (playing || warmingRutube) && Boolean(reading?.needsActivation),
+      needsActivation: this.connection.state === 'connected' && (playing || warmingRutube) && Boolean(reading?.needsActivation && reading.mode !== 'playing'),
+      offerSound: Boolean(trackSound && this.connection.state === 'connected' && !this.muted
+        && reading?.muted && reading.mode === 'playing'),
       consentNeeded,
       error,
     })

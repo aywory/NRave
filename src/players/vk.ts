@@ -54,6 +54,7 @@ export function vkPlayer(stage: HTMLElement, media: MediaSource, muted: boolean,
           error = null
           ready = true
           if (desiredMute) player.mute()
+          else player.unmute()
           report()
         })
         player.on('timeupdate', () => report())

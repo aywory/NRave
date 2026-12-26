@@ -1975,16 +1975,17 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
   const pausedSeek = source.provider === 'youtube' ? 180 : 12
   const gaps = []
   const play = source.provider === 'youtube'
-    ? () => contexts[0].locator('.ytp-large-play-button:visible, .ytp-play-button:visible').first().click({ timeout: 12_000 })
+    ? () => contexts[0].locator('.ytmCuedOverlayPlayButton:visible, .ytp-large-play-button:visible, .ytp-play-button:visible').first().click({ timeout: 12_000 })
     : () => playVideo(contexts[0], selector)
 
   await clearMediaEvents(contexts)
   await play()
   if (source.provider === 'rutube') {
     await eventGap(contexts, 'playing')
-    await contexts[0].locator('video').first().evaluate((video) => { video.muted = false })
-    assert.equal(await contexts[1].locator('video').first().evaluate((video) => video.muted), true)
+    const guestMuted = await contexts[1].locator('video').first().evaluate(video => video.muted)
     await contexts[0].locator('video').first().evaluate((video) => { video.muted = true })
+    assert.equal(await contexts[1].locator('video').first().evaluate(video => video.muted), guestMuted)
+    await contexts[0].locator('video').first().evaluate((video) => { video.muted = false })
   }
   const playGap = await eventGap(contexts, 'playing', 0, source.provider === 'youtube' ? 'pause' : undefined)
   gaps.push(await sampleGap(contexts, { paused: false, samples: 12, selector }))
@@ -2080,7 +2081,7 @@ function sampleYoutubeMetadata(endpoint, options) {
 test('RUTUBE запускается с таймкода, сохраняет синхронизацию после входа и рекламы', { timeout: 60_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
-  const [chrome, gecko] = await Promise.all([chromium.launch(), firefox.launch()])
+  const [chrome, gecko] = await Promise.all([chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE }), firefox.launch()])
   const [host, guest] = await Promise.all([chrome.newPage(), gecko.newPage()])
   closeTestRoom(t, host, guest, app.origin)
   t.after(() => Promise.all([chrome.close(), gecko.close(), app.close?.()]))
@@ -2327,9 +2328,9 @@ test('RUTUBE запускается с таймкода, сохраняет си
   }
   const [hostTime, guestTime] = await Promise.all(frames.map((frame) => frame.evaluate(() => window.rutube.time())))
   assert.ok(Math.abs(hostTime - guestTime) < MAX_GAP_SECONDS)
-  await hostFrame.evaluate(() => window.rutube.setMuted(false))
-  assert.equal(await guestFrame.evaluate(() => window.rutube.muted), true)
+  assert.equal(await hostFrame.evaluate(() => window.rutube.muted), false)
   await hostFrame.evaluate(() => window.rutube.setMuted(true))
+  assert.equal(await guestFrame.evaluate(() => window.rutube.muted), false)
   await pause()
   await Promise.all(frames.map((frame) => frame.waitForFunction(() => !window.rutube.playing)))
 

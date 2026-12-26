@@ -333,6 +333,24 @@ h1, h2, p, figure { margin: 0; }
   gap: 16px;
   padding-block: 13px;
 }
+.player-panel:has(> #enable-sound:not([hidden])) { position: relative; }
+#enable-sound {
+  position: absolute;
+  z-index: 2;
+  left: 16px;
+  bottom: clamp(54px, 15%, 96px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 15px;
+  border: 1px solid #ffffff30;
+  border-radius: 24px;
+  background: #0b1321db;
+  color: white;
+  font: 600 14px 'Segoe UI', sans-serif;
+  cursor: pointer;
+}
+#enable-sound:hover { background: #24364a; }
 .player-message {
   display: flex;
   flex-wrap: wrap;

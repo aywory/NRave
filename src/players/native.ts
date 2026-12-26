@@ -19,6 +19,11 @@ export function nativePlayer(stage: HTMLElement, media: MediaSource, muted: bool
   let fallback = demo ? (useMp4 ? mediaUrl : demoMp4) : null
   if (demo) video.poster = `/demo-poster.webp?v=${demoVersion}`
   const listeners = new AbortController()
+  video.addEventListener('loadedmetadata', () => {
+    for (const track of Array.from(video.textTracks)) {
+      if (track.kind === 'captions' || track.kind === 'subtitles') track.mode = 'disabled'
+    }
+  }, { signal: listeners.signal, once: true })
   let activation = false
   let playing: Promise<void> | null = null
   let requestedPlay = false

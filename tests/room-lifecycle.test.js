@@ -309,6 +309,101 @@ test('Освобождение места отменяет старую ссыл
   assert.equal(await next.locator('#member-count').textContent(), '2 / 2')
 })
 
+test('YouTube и VK Видео запускаются со звуком и учитывают ручное отключение при смене площадки', { timeout: 25000 }, async t => {
+  const { host, create, request } = await setup(t, {
+    youtubeApiKey: 'test-only', youtubeRequest: async () => Response.json({ items: [{
+      id: 'M7lc1UVf-VE', status: { embeddable: true, madeForKids: false },
+      contentDetails: { duration: 'PT1M' }, snippet: { title: 'Test', liveBroadcastContent: 'none' },
+    }] }),
+    videoTitleRequest: async () => Response.json({ response: { title: 'Test' } }),
+  })
+  await host.route(/^https:\/\/(www\.youtube\.com|vkvideo\.ru)\//, route => route.fulfill({ contentType: 'text/html', body: '<body></body>' }))
+  await host.addInitScript(() => {
+    localStorage.setItem('nrave-youtube-consent', '1')
+    window.volumeCommands = []
+    function mock(provider) {
+      let muted = true
+      const set = value => { muted = value; window.volumeCommands.push([provider, value]) }
+      const api = { mute: () => set(true), unMute: () => set(false), unmute: () => set(false),
+        isMuted: () => muted, getPlayerState: () => 2, getState: () => 'paused',
+        getDuration: () => 60, getCurrentTime: () => 0, destroy() {}, seek() {}, seekTo() {},
+        pause() {}, pauseVideo() {}, cueVideoById() {},
+        on(name, handler) { if (name === 'inited') queueMicrotask(handler) },
+      }
+      window.testPlayer = api
+      return api
+    }
+    window.YT = { Player: function (_, { events }) {
+      const target = mock('youtube')
+      queueMicrotask(() => events.onReady({ target }))
+      return target
+    } }
+    window.VK = { VideoPlayer: () => mock('vk') }
+  })
+  await create()
+  const change = async (provider, muted) => {
+    const url = provider === 'youtube' ? 'https://youtu.be/M7lc1UVf-VE' : 'https://vkvideo.ru/video-10_20'
+    await host.evaluate(() => { window.volumeCommands = [] })
+    assert.ok((await request('source', { url })).ok())
+    await host.waitForFunction(() => window.volumeCommands.length > 0, null, { timeout: 4500 })
+    assert.deepEqual(await host.evaluate(() => window.volumeCommands[0]), [provider, muted])
+    assert.ok(!(await host.locator('#player-stage iframe').getAttribute('src')).includes('cc_load_policy=1'))
+  }
+  await change('youtube', false)
+  await change('vk', false)
+  await host.evaluate(() => window.testPlayer.mute())
+  await host.waitForTimeout(450)
+  await change('youtube', true)
+  await host.evaluate(() => window.testPlayer.unMute())
+  await host.waitForTimeout(450)
+  await change('vk', false)
+})
+
+test('Звук включён, блокировка гостя не меняет выбор ведущего и снимается одной кнопкой', { timeout: 30000 }, async t => {
+  const { host, browser, create, invite } = await setup(t)
+  await create()
+  await dropDemo(host)
+  await host.waitForFunction(() => document.querySelector('#media-title')?.textContent === 'demo.webm'
+    && document.querySelector('#room-video')?.readyState >= 3)
+  const video = host.locator('#room-video')
+  assert.equal(await video.evaluate(v => v.muted), false)
+  await video.evaluate(v => { void v.play() })
+  await host.waitForFunction(() => document.querySelector('#room-video').currentTime > 0.5)
+  const guest = await browser.newPage()
+  await guest.addInitScript(() => {
+    document.addEventListener('loadedmetadata', e => {
+      if (e.target instanceof HTMLVideoElement) e.target.addTextTrack('subtitles', 'Test').mode = 'showing'
+    }, true)
+    let activated = false
+    document.addEventListener('click', () => { activated = true }, { once: true })
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      if (!this.muted && !activated) {
+        return Promise.reject(new DOMException('Blocked', 'NotAllowedError'))
+      }
+      return play.call(this)
+    }
+  })
+  await guest.goto(await invite())
+  const sound = guest.getByRole('button', { name: 'Включить звук' })
+  await sound.waitFor({ timeout: 9000 })
+  assert.ok(await guest.locator('#room-video').evaluate(v => v.muted && !v.paused))
+  assert.equal(await video.evaluate(v => v.muted), false)
+  if (process.env.NRAVE_SNAPSHOTS) await guest.screenshot({ path: '.cache/audio-button.png' })
+  const guestVideo = guest.locator('#room-video')
+  assert.equal(await guestVideo.evaluate(v => v.textTracks[0].mode), 'disabled')
+  await guestVideo.evaluate(v => { v.textTracks[0].mode = 'showing' })
+  await sound.click()
+  assert.equal(await guestVideo.evaluate(v => v.textTracks[0].mode), 'showing')
+  await sound.waitFor({ state: 'hidden' })
+  await guest.waitForFunction(() => {
+    const v = document.querySelector('#room-video')
+    return !v.muted && !v.paused
+  })
+  await video.evaluate(v => { v.muted = true })
+  assert.equal(await guest.locator('#room-video').evaluate(v => v.muted), false)
+})
+
 test('Запуск файла ждёт общего старта, а ответ на паузу не сбрасывает начатую перемотку', { timeout: 45_000 }, async (t) => {
   const { host, browser, create, invite } = await setup(t)
   await create()

@@ -89,6 +89,7 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
         error = null
         ready = true
         if (desiredMute) event.target.mute()
+        else event.target.unMute()
         report()
       },
       onStateChange(event) {
