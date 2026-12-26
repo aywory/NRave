@@ -134,11 +134,6 @@ export class RoomPlayer {
       mediaVersion: this.mediaVersion, controlVersion: this.controlVersion })
   }
 
-  transferControl(role: Role, guestEpoch: number) {
-    if (this.role !== 'host' || this.connection.state !== 'connected' || !this.timeline) return false
-    return this.connection.send({ type: 'transfer-control', role, guestEpoch, controlVersion: this.controlVersion })
-  }
-
   waitForPeer() {
     if (this.connection.state !== 'connected' || !this.timeline) return
     this.connection.send({ type: 'wait-for-peer', mediaVersion: this.mediaVersion })

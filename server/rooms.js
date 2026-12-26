@@ -16,7 +16,7 @@ import {
   CONTROLLER_GRACE, COOKIE_NAME, INACTIVE_TAB, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, SEAT_UNAVAILABLE, START_ERROR,
   activeConnection, canEditVideo, setVideoAccess, canOpenSocket, detachRoomFiles, disconnectPlaybackPeer, manageInvite, releaseSeat, skipWait, suggestionFor,
   addChatMessage, changeSource, chatSnapshot, chatUpdatesSince, clearStart, joinRoom, newRoom,
-  playbackSnapshot as snapshotAt, prepareStart, presence, removeFromStart, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback,
+  playbackSnapshot as snapshotAt, prepareStart, presence, removeFromStart, roleOf, roomProfiles, sessionCookie, stagePlayback,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
 } from './room-state.js'
 
@@ -474,12 +474,7 @@ export function createRoomService(isAllowedOrigin, lookupYoutube, lookupVideoTit
         if (validation === 'stale') return send(peer, playbackSnapshot(room))
         if (validation !== 'accepted') return
 
-        if (message.type === 'transfer-control') {
-          if (setPlaybackController(room, message.role, message.controlVersion, message.guestEpoch, playbackTime())) {
-            clearTimeout(room.controllerGraceTimer)
-            broadcast(room, playbackSnapshot(room))
-          } else send(peer, playbackSnapshot(room))
-        } else if (message.type === 'ended') {
+        if (message.type === 'ended') {
           const result = advanceVideoQueue(room, message.observedRevision, playbackTime(), message.position, role)
           if (result && !result.deferred) {
             publishQueueChange(room, result)

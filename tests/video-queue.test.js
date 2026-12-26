@@ -12,15 +12,15 @@ const file = { url: 'https://media.example/next.mp4', title: 'MP4 · media.examp
 
 test('Видимый участник подтверждает только естественное окончание при скрытом управляющем', () => {
   const room = newRoom('room', 'host', 0)
-  room.control = { role: 'guest', version: 2 }
-  room.peers = { host: {}, guest: { hidden: true }, 'guest-2': {} }
+  room.control = { role: 'host', version: 2 }
+  room.peers = { host: { hidden: true }, guest: {}, 'guest-2': {} }
   const end = { type: 'ended', mediaVersion: 0, controlVersion: 2, observedRevision: 1 }
   assert.equal(checkPlaybackMessage(room, 'guest-2', end), 'accepted')
   assert.equal(checkPlaybackMessage(room, 'guest-2', { ...end, controlVersion: 1 }), 'ignored')
   assert.equal(checkPlaybackMessage(room, 'guest-2', { ...end, type: 'control', action: 'play' }), 'ignored')
-  room.peers.guest.hidden = false
+  room.peers.host.hidden = false
   assert.equal(checkPlaybackMessage(room, 'guest-2', end), 'ignored')
-  room.peers.guest.hidden = true
+  room.peers.host.hidden = true
   room.peers['guest-2'].issue = 'ad'
   assert.equal(checkPlaybackMessage(room, 'guest-2', end), 'ignored')
   room.peers['guest-2'].issue = null

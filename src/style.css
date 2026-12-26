@@ -860,7 +860,7 @@ h1, h2, p, figure { margin: 0; }
   color: var(--text);
   font-size: 1.42rem;
 }
-:is(.close-room-dialog, .transfer-room-dialog) {
+:is(.close-room-dialog, .participants-dialog) {
   position: fixed;
   inset: 0;
   width: min(316px, calc(100% - 24px));
@@ -873,9 +873,9 @@ h1, h2, p, figure { margin: 0; }
   background: var(--overlay);
   box-shadow: 0 18px 48px #0007;
 }
-:is(.close-room-dialog, .transfer-room-dialog)[open] { display: grid; gap: 12px; }
-:is(.close-room-dialog, .transfer-room-dialog)::backdrop { background: color-mix(in srgb, var(--page) 62%, transparent); }
-.transfer-room-dialog h2 { margin: 0; font-size: 1.125rem; }
+:is(.close-room-dialog, .participants-dialog)[open] { display: grid; gap: 12px; }
+:is(.close-room-dialog, .participants-dialog)::backdrop { background: color-mix(in srgb, var(--page) 62%, transparent); }
+.participants-dialog h2 { margin: 0; font-size: 1.125rem; }
 .room-page .chat-name { position: relative; }
 #chat-participants {
   position: relative;
@@ -899,8 +899,6 @@ h1, h2, p, figure { margin: 0; }
 #participant-list span { color: var(--muted); font-size: .8125rem; }
 #participant-list .text-button { margin: 0; justify-self: start; }
 #participant-confirm .button { margin-top: 10px; font-size: .875rem; }
-.transfer-room-options { display: grid; gap: 6px; }
-.transfer-room-options .button { justify-content: start; overflow-wrap: anywhere; }
 .close-room-heading {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

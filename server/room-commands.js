@@ -7,7 +7,7 @@ const CONTROL_LIMIT = 12
 const encoder = new TextEncoder()
 const commandTypes = new Set([
   'ping', 'resume', 'pull', 'chat-sync', 'nickname', 'profile', 'chat-typing', 'chat-react', 'chat-send',
-  'transfer-control', 'visibility', 'ready', 'wait-for-peer', 'skip-wait', 'prepared', 'ended', 'duration', 'control',
+  'visibility', 'ready', 'wait-for-peer', 'skip-wait', 'prepared', 'ended', 'duration', 'control',
 ])
 
 export function roomMessageTooLarge(text) {
@@ -25,7 +25,6 @@ export function parseRoomCommand(text) {
 }
 
 export function checkPlaybackMessage(room, role, message) {
-  if (message.type === 'transfer-control') return role === 'host' ? 'accepted' : 'ignored'
   if (message.type === 'pull') return 'ignored'
   if (message.mediaVersion !== room.mediaVersion) return 'stale'
 

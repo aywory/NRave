@@ -4,7 +4,7 @@ import type { Member, Presence, Role } from './room-protocol.js'
 import { element } from './site-shell.js'
 import type { PlayerView } from './sync.js'
 
-export const participantsMarkup = `<dialog id="participants" class="transfer-room-dialog" aria-labelledby="participants-title">
+export const participantsMarkup = `<dialog id="participants" class="participants-dialog" aria-labelledby="participants-title">
   <div class="dialog-header"><h2 id="participants-title">Участники</h2>
     <button class="button secondary" id="dismiss-participants" type="button" aria-label="Закрыть список участников" autofocus>×</button>
   </div>
@@ -89,9 +89,8 @@ export function bindParticipants(roomId: string, role: Role, clearInvite: () => 
       const waiting = view.waitingFor === peer.role || view.waitingToStart?.includes(peer.role)
       const status = playbackLabel(peer, view)
       const labels = [peer.role === role && 'Вы', peer.role === 'host' && 'Ведущий',
-        peer.role === view.controller && 'Управляет', waiting && 'Ждём', status]
+        waiting && 'Ждём', status]
       const summary = [peer.role === role && 'Вы', peer.role === 'host' && 'Ведущий',
-        peer.role !== 'host' && peer.role === view.controller && 'Управляет',
         (!peer.online || peer.issue || waiting) && status]
       return { role: peer.role, allowed: Boolean(peer.videoAccess), name, online: peer.online,
         label: labels.filter(Boolean).join(' · '), summary: summary.filter(Boolean).join(' · ') }

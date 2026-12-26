@@ -62,8 +62,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
             <div id="room-menu-panel" class="room-menu-panel" inert>
               <div class="room-menu-clip">
                 <div class="room-menu-list" role="group" aria-label="Действия комнаты">
-                  ${host ? `<button id="transfer-control" type="button" aria-label="Передать управление" title="Передать управление" hidden><span class="room-menu-icon" aria-hidden="true">⏯︎</span><span class="room-menu-label">Передать управление</span></button>
-                  <button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату" aria-haspopup="dialog" aria-controls="close-room-dialog"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
+                  ${host ? `<button id="close-room" type="button" aria-label="Закрыть комнату" title="Закрыть комнату" aria-haspopup="dialog" aria-controls="close-room-dialog"><span class="room-menu-icon" aria-hidden="true">×</span><span class="room-menu-label">Закрыть комнату</span></button>` : '<a href="/" aria-label="Выйти из комнаты" title="Выйти из комнаты"><span class="room-menu-icon" aria-hidden="true">↪</span><span class="room-menu-label">Выйти из комнаты</span></a>'}
                   <button id="show-participants" type="button" aria-label="Участники" title="Участники" aria-haspopup="dialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a7 6 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5v1"/></svg></button>
                   <button id="room-settings-toggle" type="button" aria-label="Настройки" title="Настройки" aria-expanded="false" aria-controls="room-settings"><span class="room-settings-gear" aria-hidden="true">⚙︎</span></button>
                 </div>
@@ -152,10 +151,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
         <button id="cancel-close-room" class="button secondary" type="button" autofocus>Отмена</button>
         <button id="confirm-close-room" class="button primary" type="button">Закрыть комнату</button>
       </div>
-    </dialog><dialog id="transfer-room-dialog" class="transfer-room-dialog" aria-labelledby="transfer-room-title">
-      <h2 id="transfer-room-title">Передать управление</h2>
-      <div id="transfer-room-options" class="transfer-room-options"></div>
-      <button id="cancel-transfer-room" class="button secondary" type="button" autofocus>Отмена</button>
     </dialog>` : ''}
     </div>`
 
@@ -164,7 +159,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const waitingStatus = element('watch-wait-state')
   const peerStatus = element('peer-status')
   const peerStatusLabel = element('peer-status-label')
-  const transfer = host ? element<HTMLButtonElement>('transfer-control') : null
+
   const rememberPosition = host ? trackWatchBookmark() : undefined
   const connection = element('connection')
   const connectionText = element('connection-text')
@@ -213,17 +208,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     waitingStatus.hidden = !connected || !view.waitingFor
     const waitLabel = view.canContinue ? 'Можно продолжать' : 'Общий просмотр на паузе'
     if (waitingStatus.textContent !== waitLabel) waitingStatus.textContent = waitLabel
-
-    if (transfer) {
-      transfer.hidden = !online.length && view.controller === 'host'
-      transfer.disabled = !connected
-      const label = view.controller === 'host' ? 'Передать управление' : 'Вернуть управление'
-      if (transfer.title !== label) {
-        transfer.title = label
-        transfer.setAttribute('aria-label', label)
-        transfer.querySelector('.room-menu-label')!.textContent = label
-      }
-    }
   }
 
   function renderView(next: PlayerView) {
@@ -251,7 +235,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
       element('invite-room').inert = inactive
       if (inactive) {
         element<HTMLDialogElement>('close-room-dialog').close()
-        element<HTMLDialogElement>('transfer-room-dialog').close()
         element('invite-dialog').hidden = true
       }
     }
@@ -347,50 +330,9 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   element('allow-youtube').addEventListener('click', () => player.allowYouTube())
   wait.addEventListener('click', () => player.waitForPeer())
   if (host) {
-    bindTransfer(roomId, () => presence, () => view.controller, (target, epoch) => player.transferControl(target, epoch), dismissRoomMenu)
     bindInvite(roomId, dismissRoomMenu)
     bindCloseRoom(roomId, dismissRoomMenu)
   }
-}
-
-function bindTransfer(
-  roomId: string, presence: () => Presence | undefined, controller: () => Role,
-  transfer: (target: Role, epoch: number) => boolean, dismissRoomMenu: () => void,
-) {
-  const dialog = element<HTMLDialogElement>('transfer-room-dialog')
-  const options = element('transfer-room-options')
-  const menuToggle = element('room-menu-toggle')
-  element('cancel-transfer-room').addEventListener('click', () => dialog.close())
-  dialog.addEventListener('close', () => menuToggle.focus({ preventScroll: true }))
-
-  function choose(target: Role, epoch: number) {
-    const current = presence()
-    if (current?.guestEpoch !== epoch || (target !== 'host' && !current.members.some((member) => member.role === target && member.online))) return
-    if (transfer(target, epoch)) dismissRoomMenu()
-    if (dialog.open) dialog.close()
-  }
-
-  element('transfer-control').addEventListener('click', () => {
-    const current = presence()
-    if (!current) return
-    const { guestEpoch } = current
-    if (controller() !== 'host') return choose('host', guestEpoch)
-    const guests = current.members.filter((member) => member.role !== 'host' && member.online)
-    if (guests.length < 2) {
-      if (guests[0]) choose(guests[0].role, guestEpoch)
-      return
-    }
-    options.replaceChildren(...guests.map(({ role, nickname }) => {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.className = 'button secondary'
-      button.textContent = roomMemberName(roomId, role, guestEpoch, nickname)
-      button.addEventListener('click', () => choose(role, guestEpoch))
-      return button
-    }))
-    dismissRoomMenu()
-    dialog.showModal()
-  })
 }
 
 function arrangeRoomControls(screen: HTMLElement) {

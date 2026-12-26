@@ -79,10 +79,6 @@ export function releaseSeat(room, role) {
   delete room.peers[role]
   room.invite = null
   if (room.waitingFor === role) room.waitingFor = null
-  if (room.control?.role === role) {
-    room.control = { role: 'host', version: room.control.version + 1 }
-    room.pauseAt = null
-  }
   if (room.profileStyles?.[role]) {
     delete room.profileStyles[role]
     room.profileRevision = (room.profileRevision ?? 0) + 1
@@ -234,17 +230,18 @@ export function playbackSnapshot(room, now) {
 
 export function controlsPlayback(room, role, version = 0) {
   const control = room.control ?? DEFAULT_CONTROL
-  return role === control.role && version === control.version
+  return role === 'host' && version === control.version
 }
 
-export function setPlaybackController(room, role, version, guestEpoch, now) {
-  const current = room.control ?? DEFAULT_CONTROL
-  if (version !== current.version || role === current.role) return false
-  if (role !== 'host' && (typeof role !== 'string' || !Object.hasOwn(room.peers, role)
-    || !room.peers[role] || guestEpoch !== room.chat.epoch)) return false
-  room.control = { role, version: current.version + 1 }
-  if (peerHidden(room, role)) advanceHiddenPlayback(room, now)
-  return true
+// Older rooms could delegate playback. Invalidate commands from that controller.
+export function restoreHostControl(room, now) {
+  if (room.control && room.control.role !== 'host') {
+    room.control = { role: 'host', version: room.control.version + 1 }
+    delete room.suspendedControlVersion
+    if (room.peers?.host) room.pauseAt = null
+    else if (now !== undefined) room.pauseAt ??= now + CONTROLLER_GRACE
+  }
+  return room
 }
 
 export function updatePlayerReadiness(peer, { ready, issue, position, rutubePrimed }, now) {

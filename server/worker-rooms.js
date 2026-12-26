@@ -9,7 +9,7 @@ import {
   CONTROLLER_GRACE, COOKIE_NAME, INACTIVE_TAB, INVITE_REQUIRED, ROOM_CREATION_LIMIT, ROOM_FULL, ROOM_ROUTE, SEAT_UNAVAILABLE, START_ERROR,
   activeConnection, canEditVideo, setVideoAccess, canOpenSocket, detachRoomFiles, disconnectPlaybackPeer, manageInvite, releaseSeat, skipWait, suggestionFor,
   addChatMessage, changeSource, chatUpdatesSince, clearStart, joinRoom, newRoom,
-  playbackSnapshot, prepareStart, presence, removeFromStart, roleOf, roomProfiles, sessionCookie, setPlaybackController, stagePlayback,
+  playbackSnapshot, prepareStart, presence, removeFromStart, roleOf, roomProfiles, sessionCookie, restoreHostControl, stagePlayback,
   observeRutubePlayback, updateChatReaction, updateChatTyping, updateNickname, updatePeerVisibility, updatePlayerReadiness, updateRoomProfile, waitForPeer,
 } from './room-state.js'
 
@@ -123,9 +123,11 @@ async function updateRoom(db, id, transform, initial, reserveUpload = 0) {
     const now = Date.now()
     if (!current || current.room.expiresAt <= now) return null
     const { room, revision } = current
+    const migrated = room.control && room.control.role !== 'host'
+    if (migrated) restoreHostControl(room, now)
     const expired = expireRoomState(room, now)
     const result = transform(room, now) ?? {}
-    if (!result.changed && !expired) return { ...result, room, revision }
+    if (!result.changed && !expired && !migrated) return { ...result, room, revision }
     if (room.start?.waiting.length === 0) finishStart(room, now)
     let statement
     let values
@@ -389,13 +391,6 @@ async function openSocket(db, bucket, id, session, protocol) {
       if (validation === 'stale') return { changed: touch, response: playbackSnapshot(room, time) }
       if (validation !== 'accepted') return { changed: touch }
 
-      if (message.type === 'transfer-control') {
-        if (setPlaybackController(room, message.role, message.controlVersion, message.guestEpoch, time)) {
-          room.pauseAt = null
-          return { changed: true }
-        }
-        return { changed: touch, response: playbackSnapshot(room, time) }
-      }
       if (message.type === 'ended') return advanceVideoQueue(room, message.observedRevision, time, message.position, role) ?? { changed: touch }
       if (message.type === 'ready') {
         const changed = updatePlayerReadiness(peer, message, time)

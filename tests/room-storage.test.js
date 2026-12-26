@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { chromium } from 'playwright'
 import { startServer } from '../server/index.js'
 import { createLocalFileBucket } from '../server/local-files.js'
-import { newRoom } from '../server/room-state.js'
+import { CONTROLLER_GRACE, newRoom, restoreHostControl } from '../server/room-state.js'
 import { openRoomStorage, videoFilename } from '../server/room-storage.js'
 import { createRoomService } from '../server/rooms.js'
 import { roomHeaders, watchConnection } from './room-client.js'
@@ -85,10 +85,6 @@ test('Открытые вкладки принимают снимок с рав�
   await host.locator('#chat-send').click()
   await guest.getByText('Новое сообщение').waitFor()
   assert.match(await guest.locator('#queue-items').textContent(), /next\.webm/)
-  await host.locator('#room-menu-toggle').click()
-  await host.click('#show-participants')
-  await host.locator('#transfer-control').click()
-  await host.locator('#transfer-control[title="Вернуть управление"]').waitFor({ state: 'attached' })
   await host.locator('#chat-input').fill('Черновик')
   const waitForVideo = (name, count) => Promise.all(pages.map((page) => page.waitForFunction(({ name, count }) => {
     const video = document.querySelector('#room-video')
@@ -182,6 +178,17 @@ test('Недоступный каталог данных явно останав
   await assert.rejects(startServer({ port: 0, dataDirectory }), /NRAVE_DATA_DIR/)
 })
 
+test('Старая комната без ведущего сохраняет срок автоматической паузы', () => {
+  for (const pauseAt of [null, 1500]) {
+    const room = newRoom('test', 'host', 0)
+    room.control = { role: 'guest', version: 1 }
+    room.pauseAt = pauseAt
+    restoreHostControl(room, 1000)
+    assert.deepEqual(room.control, { role: 'host', version: 2 })
+    assert.equal(room.pauseAt, pauseAt ?? 1000 + CONTROLLER_GRACE)
+  }
+})
+
 test('Снимки прошлого формата открываются, пропавшее видео заменяется демороликом, просроченные данные удаляются', async (t) => {
   const root = await temporaryDirectory(t)
   const store = await openRoomStorage(root)
@@ -191,12 +198,17 @@ test('Снимки прошлого формата открываются, пр�
   expired.expiresAt = now - 1
   const id = '2'.repeat(32)
   const key = 'room-video/' + alive.expiresAt + '/' + alive.id + '/' + crypto.randomUUID()
+  alive.guests = { guest: 'old-guest' }
+  alive.control = { role: 'guest', version: 3 }
+  alive.videoEditors = ['guest']
   alive.file = { id, key, size: 4, title: 'Test.mp4', type: 'video/mp4' }
   alive.media = { provider: 'file', fileSize: 4, title: 'Test.mp4', duration: null, url: '/api/rooms/' + alive.id + '/file/' + id }
   const saveLegacy = (room) => writeFile(join(store.directory, room.id + '.json'), JSON.stringify(room))
   await Promise.all([saveLegacy(alive), saveLegacy(expired)])
   const recovered = await openRoomStorage(root)
   const room = recovered.rooms.get(alive.id)
+  assert.deepEqual(room.control, { role: 'host', version: 4 })
+  assert.deepEqual(room.videoEditors, ['guest'])
   assert.equal(room.media.provider, 'demo')
   assert.equal(room.mediaVersion, 1)
   assert.equal(room.creationId, undefined)

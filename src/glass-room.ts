@@ -28,7 +28,7 @@ export function bindGlassRoom(host: boolean, updateAccess: () => void) {
     element('participant-list').before(heading)
   }
 
-  const moved = [video, ...(host ? [element('invite-room'), element('transfer-control'), element('close-room')] : [list.querySelector('a')!])]
+  const moved = [video, ...(host ? [element('invite-room'), element('close-room')] : [list.querySelector('a')!])]
   const slots = moved.map(node => {
     const slot = document.createComment('mobile')
     node.before(slot)

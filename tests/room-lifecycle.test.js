@@ -8,7 +8,7 @@ import { startServer } from '../server/index.js'
 import siteWorker from '../server/worker.js'
 import { createRoomLimiter } from '../server/room-limits.js'
 import { CONTROLLER_GRACE, canStartPlayback, disconnectPlaybackPeer, joinRoom, newRoom, presence, releaseSeat,
-  setPlaybackController, skipWait, stagePlayback, updatePlayerReadiness, waitForPeer } from '../server/room-state.js'
+  updatePeerVisibility, skipWait, stagePlayback, updatePlayerReadiness, waitForPeer } from '../server/room-state.js'
 import { checkPlaybackMessage } from '../server/room-commands.js'
 import { roomHeaders, watchConnection } from './room-client.js'
 
@@ -126,6 +126,7 @@ test('Ведущий может отозвать право гостя меня�
   await host.click('#show-participants')
   await host.getByText('Могут менять видео', { exact: true }).waitFor()
   assert.ok(await host.locator('#participants-media').isHidden())
+  assert.equal(await host.locator('#transfer-control').count(), 0)
   await host.check('.video-access')
   await guest.waitForFunction(() => document.querySelector('#media-submit').title === 'Открыть видео')
   assert.equal((await request('queue', { action: 'add', url })).status(), 200)
@@ -541,20 +542,20 @@ test('Сворачивание ведущего и обрыв связи в фо
 test('Свёрнутый управляющий не замораживает RUTUBE и не передаёт паузу в комнату', () => {
   const room = newRoom('room', 'host', 0)
   room.media = { provider: 'rutube', duration: 60 }
-  room.peers = { host: { ready: true }, guest: { hidden: true } }
+  room.peers = { host: { ready: true }, guest: { ready: true } }
   stagePlayback(room, 'play', 0, 0, 0, 100)
   assert.equal(room.pending[0].advancing, false)
-  assert.ok(setPlaybackController(room, 'guest', 0, room.chat.epoch, 500))
+  assert.ok(updatePeerVisibility(room, 'host', true, 500))
   assert.equal(room.pending[0].advancing, true)
   assert.equal(room.pending[0].effectiveAt, 500)
-  const message = { type: 'control', action: 'pause', mediaVersion: 0, controlVersion: 1 }
-  assert.equal(checkPlaybackMessage(room, 'guest', message), 'ignored')
-  assert.equal(disconnectPlaybackPeer(room, 'guest').pause, false)
-  assert.equal(presence(room).guest.hidden, true)
-  assert.equal(checkPlaybackMessage(room, 'host', { ...message, type: 'ended' }), 'accepted')
-  assert.equal(disconnectPlaybackPeer(room, 'host').pause, true)
-  room.peers = { host: { ready: true }, guest: { ready: true } }
+  const message = { type: 'control', action: 'pause', mediaVersion: 0, controlVersion: 0 }
+  assert.equal(checkPlaybackMessage(room, 'host', message), 'ignored')
+  assert.equal(disconnectPlaybackPeer(room, 'host').pause, false)
+  assert.equal(presence(room).members.find(member => member.role === 'host').hidden, true)
+  assert.equal(checkPlaybackMessage(room, 'guest', { ...message, type: 'ended' }), 'accepted')
   assert.equal(disconnectPlaybackPeer(room, 'guest').pause, true)
+  room.peers = { host: { ready: true }, guest: { ready: true } }
+  assert.equal(disconnectPlaybackPeer(room, 'host').pause, true)
 })
 
 test('Очередь переключается один раз у двух гостей в отсутствие ведущего и синхронизируется при возврате', { timeout: 45_000 }, async (t) => {
@@ -650,8 +651,9 @@ test('Заполненная комната принимает нового го
   const room = newRoom('test', 'host', 0)
   room.invite = { hash: 'first', expiresAt: 100 }
   for (let i = 1; i <= 7; i++) joinRoom(room, 'user-' + i, 'first', 0)
-  room.control = { role: 'guest-4', version: 1 }
+  room.videoEditors = ['guest-4']
   assert.ok(releaseSeat(room, 'guest-4'))
+  assert.deepEqual(room.videoEditors, [])
   assert.equal(room.control.role, 'host')
   assert.equal(joinRoom(room, 'user-4', 'first', 1).status, 403)
   room.invite = { hash: 'new', expiresAt: 100 }

@@ -1,3 +1,4 @@
+import { restoreHostControl } from './room-state.js'
 import { isStoredImage, isCatalogGif, MAX_ATTACHMENTS } from '../shared/chat-media.js'
 import { CHAT_HISTORY, CHAT_LIMIT } from '../shared/chat.js'
 import { parseMediaLink } from '../shared/media-links.js'
@@ -88,8 +89,8 @@ export function restoreSnapshot(data, id) {
       || !Array.isArray(data.videoQueue) || data.videoQueue.length > VIDEO_QUEUE_LIMIT
       || !data.videoQueue.every((item) => text(item?.id) && position(item.position)
         && (item.file == null || validFile(item.file, data)) && validMedia(item.media, item.file, id))) return null
-  return {
+  return restoreHostControl({
     ...persisted(data, data.active),
     peers: { host: null }, pending: [], start: null, startError: null, waitingFor: null, sourceRequest: 0, upload: null,
-  }
+  })
 }

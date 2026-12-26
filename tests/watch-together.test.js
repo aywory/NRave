@@ -48,6 +48,8 @@ test('Проверка команд учитывает формат, права,
   const room = newRoom('test-room', 'host', 0)
   const seek = { type: 'control', action: 'seek', id: 1, position: 15, mediaVersion: 0, controlVersion: 0 }
   assert.deepEqual(parseRoomCommand(JSON.stringify(seek)), seek)
+  assert.equal(parseRoomCommand('{"type":"transfer-control","role":"guest"}'), null)
+  room.videoEditors = ['guest']
   assert.equal(parseRoomCommand('{'), null)
   assert.equal(parseRoomCommand('{"type":"resume","id":"1","clientTime":0}'), null)
   assert.equal(parseRoomCommand('{"type":"visibility","hidden":"false"}'), null)
@@ -92,16 +94,15 @@ test('Часы RUTUBE идут без подтверждения из свёрн
   const room = newRoom('test-room', 'host', 0)
   const source = parseMediaLink(`https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`)
   room.peers = { host: { ready: true }, guest: { ready: true } }
-  room.control = { role: 'guest', version: 1 }
   changeSource(room, source, 0)
   stagePlayback(room, 'play', undefined, undefined, 0, 200)
   assert.equal(positionAt(room.pending[0], 1000, null), 0)
-  updatePeerVisibility(room, 'guest', true, 1000)
+  updatePeerVisibility(room, 'host', true, 1000)
   assert.equal(positionAt(room.pending[0], 3000, null), 2)
   changeSource(room, source, 3000)
   stagePlayback(room, 'play', undefined, undefined, 3000, 200)
   assert.equal(positionAt(room.pending[0], 5200, null), 2)
-  updatePeerVisibility(room, 'guest', false, 5200)
+  updatePeerVisibility(room, 'host', false, 5200)
   assert.equal(positionAt(room.pending[0], 6200, null), 3)
 })
 
@@ -940,16 +941,12 @@ test('Две комнаты работают одновременно, а три
   await chatRow(first, reply).locator('.message-quote').waitFor()
   assert.equal(await chatRow(first, reply).locator('.message-quote').textContent(), message)
 
-  await openManagement(host)
-  await host.getByRole('button', { name: 'Передать управление', exact: true }).click()
-  await host.getByRole('dialog', { name: 'Передать управление' }).getByRole('button', { name: guestName, exact: true }).click()
-  await host.waitForFunction(() => document.querySelector('#transfer-control')?.title === 'Вернуть управление')
-  await playVideo(third)
+  await playVideo(host)
   await Promise.all(group.map((page) => waitForPosition(page, 0.1, false)))
   assert.equal(await otherGuest.locator(VIDEO).evaluate((video) => video.paused), true)
-  await pauseVideo(third)
+  await pauseVideo(host)
   await Promise.all(group.map((page) => page.waitForFunction(() => document.querySelector('#room-video')?.paused)))
-  await seekTo(third, 18)
+  await seekTo(host, 18)
   await Promise.all(group.map((page) => waitForPosition(page, 18, true)))
   assert.equal(await otherGuest.locator(VIDEO).evaluate((video) => Math.round(video.currentTime)), 0)
 
@@ -2546,10 +2543,10 @@ test('RUTUBE запускается с таймкода, сохраняет си
   assert.ok(Math.abs(pausedTimes[0] - pausedTimes[1]) < MAX_GAP_SECONDS)
 })
 
-test('Ожидание загрузки и передача управления в двух браузерах', { timeout: 65_000 }, async (t) => {
+test('Ожидание загрузки и управление ведущего в двух браузерах', { timeout: 65_000 }, async (t) => {
   const target = process.env.NRAVE_TEST_ORIGIN
   const app = target ? { origin: new URL(target).origin } : await startServer({ port: 0 })
-  const [chrome, gecko] = await Promise.all([chromium.launch(), firefox.launch()])
+  const [chrome, gecko] = await Promise.all([chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE }), firefox.launch()])
   const [host, guest] = await Promise.all([
     chrome.newPage({ viewport: { width: 390, height: 844 } }),
     gecko.newPage(),
@@ -2560,17 +2557,9 @@ test('Ожидание загрузки и передача управления
   await Promise.all(pages.map(trackMedia))
   await openRoom(host, guest, app.origin)
   const roomButton = (page, name) => page.getByRole('button', { name, exact: true })
-  const changeController = async (name, nextName) => {
-    await openManagement(host)
-    await roomButton(host, name).click()
-    await host.waitForFunction((label) => document.querySelector('#transfer-control')?.getAttribute('aria-label') === label, nextName)
-  }
-  await changeController('Передать управление', 'Вернуть управление')
-  assert.equal(await guest.getByText('Управляешь ты', { exact: true }).count(), 0)
-  assert.equal(await host.getByText('Управляет гость', { exact: true }).count(), 0)
   assert.equal(await host.locator('.player-panel .controls').count(), 0)
 
-  await playVideo(guest)
+  await playVideo(host)
   const playGap = await eventGap(pages, 'playing')
   const waitForGuest = roomButton(host, 'Подождать')
   await guest.locator(VIDEO).evaluate((video) => {
@@ -2594,13 +2583,13 @@ test('Ожидание загрузки и передача управления
   await host.getByText('Можно продолжать', { exact: true }).waitFor({ state: 'visible' })
   await Promise.all(pages.map((page) => waitForPosition(page, pausedAt, true)))
   await clearMediaEvents(pages)
-  await playVideo(guest)
+  await playVideo(host)
   const resumeGap = await eventGap(pages, 'playing', pausedAt - MAX_GAP_SECONDS)
   await clearMediaEvents(pages)
-  await seekTo(guest, 21)
+  await seekTo(host, 21)
   const seekGap = await eventGap(pages, 'seeked', 20)
   await clearMediaEvents(pages)
-  await pauseVideo(guest)
+  await pauseVideo(host)
   const pauseGap = await eventGap(pages, 'pause', 20)
   const positionGap = await sampleGap(pages, { paused: true, samples: 4 })
 
@@ -2610,7 +2599,6 @@ test('Ожидание загрузки и передача управления
   await host.setViewportSize({ width: 1280, height: 720 })
   await host.waitForFunction(() => document.querySelector('#room-screen').getBoundingClientRect().height === innerHeight)
   await host.locator('.chat-heading .chat-watch').waitFor({ state: 'attached' })
-  await changeController('Вернуть управление', 'Передать управление')
   await playVideo(host)
   await Promise.all(pages.map((page) => waitForPosition(page, 21, false)))
   await guest.locator(VIDEO).evaluate((video) => {
@@ -2623,7 +2611,7 @@ test('Ожидание загрузки и передача управления
     video.dispatchEvent(new Event('canplay'))
   })
   await host.locator('#peer-status[data-state="ready"]').waitFor({ state: 'attached' })
-  t.diagnostic(`Разница событий при управлении гостем и общей паузе до ${Math.round(Math.max(playGap, waitGap, resumeGap, seekGap, pauseGap) * 1000)} мс. Позиции после паузы разошлись на ${Math.round(positionGap * 1000)} мс.`)
+  t.diagnostic(`Разница событий при управлении ведущим и общей паузе до ${Math.round(Math.max(playGap, waitGap, resumeGap, seekGap, pauseGap) * 1000)} мс. Позиции после паузы разошлись на ${Math.round(positionGap * 1000)} мс.`)
 })
 
 test('Продолжить просмотр по ссылке и с повторным выбором файла', { timeout: 75_000 }, async (t) => {
