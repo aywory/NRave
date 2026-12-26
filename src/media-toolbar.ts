@@ -28,6 +28,10 @@ export function mediaToolbarMarkup(host: boolean) {
       <span class="video-toggle-label">Видео</span>
     </button>
     <section class="video-panel" id="video-panel" aria-label="Видео и очередь" hidden inert>
+      <div class="video-panel-heading">
+        <strong>Видео</strong>
+        <button type="button" class="dialog-close" id="close-video-panel" aria-label="Закрыть меню видео" title="Закрыть меню видео">×</button>
+      </div>
       ${linkForm}${actions}
     </section>
     <div id="media-notice" class="media-popover media-notice" hidden>

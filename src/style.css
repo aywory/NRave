@@ -468,6 +468,9 @@ h1, h2, p, figure { margin: 0; }
 }
 .room-tools .video-panel { inset-inline: auto 0; width: min(400px, 100%); }
 .video-panel[data-open] { clip-path: inset(-28px); translate: none; opacity: 1; }
+.video-panel-heading { display: flex; align-items: center; justify-content: space-between; margin: -4px 0 4px 10px; }
+.video-panel-heading .dialog-close { flex: none; background: transparent; border-color: transparent; color: var(--muted); }
+.video-panel-heading .dialog-close:hover { background: var(--surface-hover); color: var(--text); }
 .queue-toggle {
   display: flex;
   align-items: center;

@@ -41,6 +41,7 @@ export function bindVideoPanel(toolbar: HTMLElement, onClose: () => void) {
   }
 
   toggle.addEventListener('click', () => setOpen(!opened))
+  panel.querySelector('#close-video-panel')!.addEventListener('click', () => setOpen(false))
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || event.defaultPrevented || !opened) return
     event.preventDefault()
