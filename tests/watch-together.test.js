@@ -25,6 +25,7 @@ const LIVE_SOURCES = {
   mp4: { link: process.env.NRAVE_TEST_MP4_URL ?? 'https://media.w3.org/2010/05/sintel/trailer.mp4', provider: 'file' },
   webm: { link: process.env.NRAVE_TEST_WEBM_URL ?? 'https://media.w3.org/2010/05/sintel/trailer.webm', provider: 'file' },
   youtube: { link: `https://youtu.be/${SAMPLE_YOUTUBE_ID}`, provider: 'youtube' },
+  'youtube-buffered': { link: `https://youtu.be/${SAMPLE_YOUTUBE_ID}`, provider: 'youtube', buffered: true },
   vk: { link: process.env.NRAVE_TEST_VK_URL, provider: 'vk' },
   'vk-sdk': { link: 'https://vkvideo.ru/video-10_20', provider: 'vk', fixture: true },
   rutube: { link: process.env.NRAVE_TEST_RUTUBE_URL ?? `https://rutube.ru/video/${SAMPLE_RUTUBE_ID}/`, provider: 'rutube' },
@@ -265,6 +266,12 @@ test('VK Видео и RUTUBE открываются до получения н�
   assert.deepEqual(await opacity(), ['1', '1'])
   await host.waitForFunction(() => getComputedStyle(document.querySelector('.frame-fit')).opacity === '0', null, { timeout: 1500 })
   assert.deepEqual(await opacity(), ['0', '0'])
+  for (const x of [10, host.viewportSize().width / 2, host.viewportSize().width - 10]) {
+    await host.mouse.move(x, 2)
+    assert.deepEqual(await opacity(), ['1', '1'])
+    await host.mouse.move(x, 250)
+    await host.waitForFunction(() => getComputedStyle(document.querySelector('.frame-fit')).opacity === '0', null, { timeout: 2000 })
+  }
   await host.mouse.move(host.viewportSize().width - 2, 70)
   assert.deepEqual(await opacity(), ['1', '1'])
   const queue = await openVideoQueue(host)
@@ -1971,8 +1978,12 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
   const ready = Promise.all(pages.map((page) => readyForSource(page, source.provider)))
   const [contexts] = await Promise.all([ready, openSource(host, guest, source)])
   const selector = source.provider === 'file' ? VIDEO : source.provider === 'youtube' ? 'video.html5-main-video' : 'video'
-  const playingSeek = source.provider === 'youtube' ? 120 : 8
-  const pausedSeek = source.provider === 'youtube' ? 180 : 12
+  const longSeek = source.provider === 'youtube' && !source.buffered
+  const playingSeek = longSeek ? 120 : 8
+  const pausedSeek = longSeek ? 180 : 12
+  const jump = time => source.provider === 'youtube'
+    ? host.evaluate(t => window.YT.get(document.querySelector('#player-stage iframe').id).seekTo(t, true), time)
+    : seekTo(contexts[0], time, selector)
   const gaps = []
   const play = source.provider === 'youtube'
     ? () => contexts[0].locator('.ytmCuedOverlayPlayButton:visible, .ytp-large-play-button:visible, .ytp-play-button:visible').first().click({ timeout: 12_000 })
@@ -1996,17 +2007,18 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
   }
 
   await clearMediaEvents(contexts)
-  await seekTo(contexts[0], playingSeek, selector)
+  await jump(playingSeek)
   const playingSeekGap = await eventGap(contexts, 'seeked', playingSeek - MAX_GAP_SECONDS)
   gaps.push(await sampleGap(contexts, { paused: false, samples: 8, selector }))
 
   await clearMediaEvents(contexts)
-  await pauseVideo(contexts[0], selector)
+  if (source.provider === 'youtube') await host.evaluate(() => window.YT.get(document.querySelector('#player-stage iframe').id).pauseVideo())
+  else await pauseVideo(contexts[0], selector)
   const pauseGap = await eventGap(contexts, 'pause')
   gaps.push(await sampleGap(contexts, { paused: true, selector }))
 
   await clearMediaEvents(contexts)
-  await seekTo(contexts[0], pausedSeek, selector)
+  await jump(pausedSeek)
   const pausedSeekGap = await eventGap(contexts, 'seeked', pausedSeek - MAX_GAP_SECONDS)
   gaps.push(await sampleGap(contexts, { paused: true, samples: 4, selector }))
   for (const { position } of await positions(contexts, selector)) {
@@ -2019,10 +2031,12 @@ async function liveSourceScenario(t, hostBrowser, guestBrowser, origin, source) 
   }, { selector, afterPause }, { timeout: 8500 })
   await setHidden(guest, true)
   await host.waitForFunction(() => document.querySelector('#peer-status')?.dataset.state === 'waiting')
-  await play()
+  if (source.provider === 'youtube') await host.evaluate(() => window.YT.get(document.querySelector('#player-stage iframe').id).playVideo())
+  else await play()
   await videoPlaying(contexts[0])
   await setHidden(guest, false)
   await videoPlaying(contexts[1])
+  await videoPlaying(contexts[0])
   const recoveredGap = await sampleGap(contexts, { paused: false, samples: 6, selector })
   const ms = (seconds) => Math.round(seconds * 1000)
   t.diagnostic(`Запуск ${ms(playGap)} мс, пауза ${ms(pauseGap)} мс, перемотка при просмотре ${ms(playingSeekGap)} мс и на паузе ${ms(pausedSeekGap)} мс.`)

@@ -704,7 +704,12 @@ export class RoomPlayer {
           : rutube && state.action === 'play' ? 0.55
             : rutube && (this.role === this.controller || state.action !== 'seek') ? 0.45
             : state.action === 'seek' || force ? 0.05 : 0.18
-        const needsSeek = seekGap > seekTolerance
+        // The YouTube controller has already sought locally. Repeating the same seek
+        // on acknowledgement can discard the buffer just fetched for that position.
+        const ownYoutubeSeek = this.media.provider === 'youtube' && this.role === this.controller
+          && state.action === 'seek' && !force && this.appliedRevision >= 0
+          && Math.abs(reading.position - state.position) <= 0.65
+        const needsSeek = !ownYoutubeSeek && seekGap > seekTolerance
         const newCommand = this.appliedRevision >= 0 && state.revision > this.appliedRevision
         // Apply the latest room position once the iframe has replied to the previous seek.
         const canSeek = reading.seekable && (newCommand || reading.mode !== 'buffering') && !reading.seekPending

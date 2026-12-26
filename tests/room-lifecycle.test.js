@@ -309,6 +309,48 @@ test('Освобождение места отменяет старую ссыл
   assert.equal(await next.locator('#member-count').textContent(), '2 / 2')
 })
 
+test('YouTube передаёт перемотку во время загрузки и следующую перемотку на паузе', { timeout: 20000 }, async t => {
+  const { host, browser, create, request, invite } = await setup(t, {
+    youtubeApiKey: 'test-only', youtubeRequest: async () => Response.json({ items: [{
+      id: 'M7lc1UVf-VE', status: { embeddable: true, madeForKids: false },
+      contentDetails: { duration: 'PT22M24S' }, snippet: { title: 'Test', liveBroadcastContent: 'none' },
+    }] }),
+  })
+  const guest = await browser.newPage()
+  for (const page of [host, guest]) {
+    await page.route('https://www.youtube.com/**', route => route.fulfill({ contentType: 'text/html', body: '<body></body>' }))
+    await page.addInitScript(() => {
+      localStorage.setItem('nrave-youtube-consent', '1')
+      window.YT = { Player: function (_, { events }) {
+        let position = 0, state = 2
+        window.seeks = []
+        window.scrub = (time, code) => {
+          position = time
+          state = code
+          events.onStateChange({ data: code })
+        }
+        const target = {
+          getPlayerState: () => state, getCurrentTime: () => position, getDuration: () => 1344,
+          seekTo(time) { position = time; window.seeks.push(time) },
+          isMuted: () => false, unMute() {}, mute() {}, pauseVideo() {}, destroy() {},
+        }
+        queueMicrotask(() => events.onReady({ target }))
+        return target
+      } }
+    })
+  }
+  await create()
+  await guest.goto(await invite())
+  await guest.waitForSelector('#connection[data-state="connected"]', { state: 'attached' })
+  assert.ok((await request('source', { url: 'https://youtu.be/M7lc1UVf-VE' })).ok())
+  for (const page of [host, guest]) await page.waitForFunction(() => Boolean(window.scrub))
+  await host.evaluate(() => window.scrub(120, 3))
+  await guest.waitForFunction(() => window.seeks.includes(120), null, { timeout: 3000 })
+  await host.evaluate(() => window.scrub(180, 2))
+  await guest.waitForFunction(() => window.seeks.at(-1) === 180, null, { timeout: 3000 })
+  assert.deepEqual(await host.evaluate(() => window.seeks), [])
+})
+
 test('YouTube и VK Видео запускаются со звуком и учитывают ручное отключение при смене площадки', { timeout: 25000 }, async t => {
   const { host, create, request } = await setup(t, {
     youtubeApiKey: 'test-only', youtubeRequest: async () => Response.json({ items: [{

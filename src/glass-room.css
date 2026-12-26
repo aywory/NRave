@@ -7,6 +7,10 @@
 }
 .glass-room:has(.player-stage > iframe) { --toolbar-offset: 54px; }
 .glass-room:has(.player-stage > iframe) .room-header { top: var(--toolbar-offset); }
+/* A narrow strip reveals the toolbar without covering the player's top buttons. */
+.glass-room .room-header::after {
+  content: ''; position: fixed; inset: 0 0 auto; height: 7px; pointer-events: auto;
+}
 /* Keep the hover target below the embedded player's own controls. */
 .glass-room .room-header::before {
   content: ''; position: absolute; top: -6px; right: -18px; width: 78px; height: 58px; pointer-events: auto;

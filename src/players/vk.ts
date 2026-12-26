@@ -57,16 +57,28 @@ export function vkPlayer(stage: HTMLElement, media: MediaSource, muted: boolean,
           else player.unmute()
           report()
         })
-        player.on('timeupdate', () => report())
+        // VK may report the paused state in timeupdate before emitting paused.
+        // Forward that transition once, before reconciliation can restart playback.
+        let playing = false
+        const paused = () => {
+          if (!playing) return
+          playing = false
+          actions.received('pause')
+        }
+        player.on('timeupdate', () => {
+          if (playing && !showingAd && player.getState() === 'paused') paused()
+          else report()
+        })
         player.on('volumechange', () => report())
         for (const name of ['started', 'resumed']) {
           player.on(name, () => {
+            playing = true
             const startedAfterBlock = activation
             activation = false
             actions.received('play', startedAfterBlock ? 'activated' : 'play')
           })
         }
-        player.on('paused', () => actions.received('pause'))
+        player.on('paused', paused)
         player.on('seeked', () => actions.received('seek'))
         player.on('ended', () => report('ended'))
         player.on('error', () => fail('VK Видео не смогло открыть ролик во встроенном плеере.'))

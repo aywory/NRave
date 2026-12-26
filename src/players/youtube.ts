@@ -53,21 +53,25 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
   const actions = iframeActions(report)
 
   // YouTube exposes the playhead through its API, with no seek event for the built-in timeline.
-  const monitorPosition = window.setInterval(() => {
+  function observePosition() {
     if (!ready || !api || error || cue !== null || api.getPlayerState() === -1) return
     const time = api.getCurrentTime()
     if (!Number.isFinite(time)) return
     const now = performance.now()
     const previous = lastPosition
     lastPosition = { time, at: now }
+    const jumped = previous && (time < previous.time - 0.65
+      || time - previous.time > Math.max(0.65, (now - previous.at) / 500 + 0.35))
     if (requestedSeek) {
-      if (Math.abs(time - requestedSeek.position) <= 0.65 || now >= requestedSeek.until) requestedSeek = null
-      return
+      // Ignore the SDK's acknowledgement, but let a newer scrub supersede it.
+      const acknowledged = Math.abs(time - requestedSeek.position) <= 0.65
+      if (!jumped && !acknowledged && now < requestedSeek.until) return
+      requestedSeek = null
+      if (acknowledged) return
     }
-    if (previous && (time < previous.time - 0.65 || time - previous.time > Math.max(0.65, (now - previous.at) / 500 + 0.35))) {
-      report('seek', true)
-    }
-  }, 200)
+    if (jumped) report('seek', true)
+  }
+  const monitorPosition = window.setInterval(observePosition, 200)
 
   function fail(detail: string) {
     if (destroyed) return
@@ -90,10 +94,13 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
         ready = true
         if (desiredMute) event.target.mute()
         else event.target.unMute()
+        observePosition()
         report()
       },
       onStateChange(event) {
         if (destroyed) return
+        // Capture a scrub before the next room tick, even if the new frames are still loading.
+        if (event.data === 3 || event.data === 2) observePosition()
         if (event.data === 1) {
           const current = api?.getVideoUrl()
           if (current) {
