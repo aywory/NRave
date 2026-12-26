@@ -5,8 +5,23 @@
   position: absolute; inset: 12px 18px auto auto; width: min(415px, 90vw);
   background: transparent; border: none; pointer-events: none;
 }
-.glass-room:has(.player-stage > iframe) { --toolbar-offset: 64px; }
+.glass-room:has(.player-stage > iframe) { --toolbar-offset: 54px; }
 .glass-room:has(.player-stage > iframe) .room-header { top: var(--toolbar-offset); }
+/* Keep the hover target below the embedded player's own controls. */
+.glass-room .room-header::before {
+  content: ''; position: absolute; top: -6px; right: -18px; width: 78px; height: 58px; pointer-events: auto;
+}
+.glass-room:has(.player-stage > iframe) .room-header::before { width: 128px; }
+/* Let the page see the pointer leave before the cross-origin player takes over. */
+.glass-room:has(.room-header:hover) .player-stage > iframe { pointer-events: none; }
+.glass-room .room-header:not(:hover, :has(:focus-visible, .room-menu[data-open=true], #video-panel[data-open], #invite-dialog:not([hidden])))
+  :is(.frame-fit, .room-menu-toggle) {
+  animation: toolbar-hide .15s ease 1s forwards;
+}
+@keyframes toolbar-hide { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .glass-room .room-header :is(.frame-fit, .room-menu-toggle) { animation-duration: 0s !important; }
+}
 .glass-room .room-header .header-inner { width: 100%; height: 44px; padding: 0; }
 .glass-room .room-header :is(.brand,.cinema-brand) { display: none; }
 .glass-room .room-header :is(.room-menu,.video-panel,.media-notice,.invite-panel,#invite-error) { pointer-events: auto; }

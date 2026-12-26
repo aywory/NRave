@@ -255,9 +255,18 @@ test('VK Видео и RUTUBE открываются до получения н�
   await post('source', { url: rutube })
   await waitForTitle('RUTUBE')
   const frame = await host.locator('#player-stage iframe').elementHandle()
-  for (const selector of ['.frame-fit', '#room-menu-toggle']) {
-    assert.ok((await host.locator(selector).boundingBox()).y >= 60)
-  }
+  const tools = host.locator('.frame-fit, #room-menu-toggle')
+  const opacity = () => tools.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).opacity))
+  const toggle = host.locator('#room-menu-toggle')
+  assert.equal((await toggle.boundingBox()).y, 54)
+  await toggle.hover()
+  await host.mouse.move(300, 300, { steps: 12 })
+  await host.waitForTimeout(700)
+  assert.deepEqual(await opacity(), ['1', '1'])
+  await host.waitForFunction(() => getComputedStyle(document.querySelector('.frame-fit')).opacity === '0', null, { timeout: 1500 })
+  assert.deepEqual(await opacity(), ['0', '0'])
+  await host.mouse.move(host.viewportSize().width - 2, 70)
+  assert.deepEqual(await opacity(), ['1', '1'])
   const queue = await openVideoQueue(host)
   await queue.getByRole('button', { name: 'Убрать из очереди Видео 1', exact: true }).click()
 
