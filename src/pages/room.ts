@@ -614,7 +614,9 @@ function bindCloseRoom(roomId: string, dismissRoomMenu: () => void) {
 }
 
 export async function enterRoom(app: HTMLElement, roomId: string) {
-  app.innerHTML = `${header()}<main class="shell message-page"><p role="status">Открываем комнату…</p></main>`
+  const loading = window.setTimeout(() => {
+    app.innerHTML = '<progress class="room-loading" aria-label="Подключение к комнате"></progress>'
+  }, 700)
   try {
     await post('/api/session')
     const invite = new URLSearchParams(location.hash.slice(1)).get('invite')
@@ -623,5 +625,7 @@ export async function enterRoom(app: HTMLElement, roomId: string) {
     renderRoom(app, roomId, role)
   } catch (failure) {
     showRoomError(app, messageOf(failure))
+  } finally {
+    window.clearTimeout(loading)
   }
 }
