@@ -40,10 +40,12 @@ export function bindChatPosition(screen: HTMLElement, chat: HTMLElement) {
     const x = Math.round(width * p.x) + margin
     const down = p.y < .5
     // Keep the menu and the playback controls usable even at the corners.
-    const minimum = down ? (x + chat.offsetWidth > screen.clientWidth - 120 ? 64 : margin) : 76
+    const nearToolbar = down && x + chat.offsetWidth > screen.clientWidth - 120
+    const minimum = down ? margin : 76
     const edge = Math.max(minimum, Math.round(height * (down ? p.y : 1 - p.y)) + margin)
     chat.style.setProperty('--chat-x', x + 'px')
-    chat.style.setProperty('--chat-edge', edge + 'px')
+    chat.style.setProperty('--chat-edge', nearToolbar
+      ? `max(${edge}px, var(--toolbar-offset, 12px) + 52px)` : edge + 'px')
   }
   function save() {
     try {

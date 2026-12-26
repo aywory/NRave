@@ -1,10 +1,12 @@
-.glass-label, .glass-hint, .glass-actions, .video-access { display: none; }
+.participant-summary, .access-fixed, .access-heading, .glass-label, .glass-actions, .video-access { display: none; }
 
 .room-screen.glass-room { grid-template-rows: minmax(0, 1fr); }
 .glass-room .room-header {
   position: absolute; inset: 12px 18px auto auto; width: min(415px, 90vw);
   background: transparent; border: none; pointer-events: none;
 }
+.glass-room:has(.player-stage > iframe) { --toolbar-offset: 64px; }
+.glass-room:has(.player-stage > iframe) .room-header { top: var(--toolbar-offset); }
 .glass-room .room-header .header-inner { width: 100%; height: 44px; padding: 0; }
 .glass-room .room-header :is(.brand,.cinema-brand) { display: none; }
 .glass-room .room-header :is(.room-menu,.video-panel,.media-notice,.invite-panel,#invite-error) { pointer-events: auto; }
@@ -28,7 +30,7 @@
 .glass-room #room-menu-panel #room-settings-toggle { position: relative; margin-top: 9px; }
 .glass-room #room-settings-toggle::before { content: ''; position: absolute; top: -6px; inset-inline: 10px; height: 1px; background: #ffffff26; }
 .glass-room .room-menu-list .video-toggle-label { font: inherit; }
-.glass-room .glass-label, .glass-room .glass-hint { display: inline; }
+.glass-room .glass-label { display: inline; }
 .glass-room .room-layout {
   display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); padding: 0; width: 100%; max-width: none;
 }
@@ -159,12 +161,29 @@
 }
 .glass-room:has(.player-stage > iframe) .room-header .frame-fit:hover { background: #10151cc9; }
 .glass-room #participants {
-  inset: 65px 18px auto auto; margin: 0; max-height: calc(100dvh - 84px);
+  inset: calc(var(--toolbar-offset, 12px) + 53px) 18px auto auto;
+  margin: 0; max-height: calc(100dvh - var(--toolbar-offset, 12px) - 72px);
   border-radius: 17px; background: #14181d; color: white; padding: 17px;
 }
 .glass-room #participants::backdrop { background: #0002; }
-.glass-room #participant-list li { grid-template-columns: 1fr auto; align-items: center; }
-.glass-room #participant-list li > :not(input) { grid-column: 1; }
+.glass-room #participants-media, .glass-room #participant-list .participant-details { display: none; }
+.glass-room #dismiss-participants {
+  min-height: 32px; width: 32px; padding: 0; background: transparent; color: #c0c6d0; border: none; font-size: 20px;
+}
+.glass-room #dismiss-participants:hover { background: #ffffff14; }
+.glass-room .access-heading {
+  display: flex; justify-content: space-between; color: #b4bcc7; font-size: 13px;
+}
+.glass-room .access-heading:not(:has(+ ul .video-access)) { display: none; }
+.glass-room #participant-list li { grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 2px 12px; padding: 13px 0; }
+.glass-room #participant-list li > :is(strong,.text-button,.participant-summary) { grid-column: 1; }
+.glass-room #participant-list .participant-summary:not(:empty) { display: block; }
+.glass-room #participant-list .access-fixed { display: block; grid-area: 1 / 2 / 3; color: var(--accent); }
+.glass-room #participant-list:not(:has(.video-access)) .access-fixed { display: none; }
+.glass-room #revoke-invite {
+  min-height: 34px; font-size: 14px; font-weight: 400; border: none; background: transparent; color: #c1c9d3;
+}
+.glass-room #revoke-invite:hover { background: #ffffff0f; color: white; }
 .glass-room .video-access {
   grid-area: 1 / 2 / 3; appearance: none; display: block; width: 36px; height: 21px;
   border: none; border-radius: 20px; background: #525963; padding: 3px; cursor: pointer;

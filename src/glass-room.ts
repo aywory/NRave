@@ -21,10 +21,12 @@ export function bindGlassRoom(host: boolean, updateAccess: () => void) {
   const actions = document.createElement('div')
   actions.className = 'glass-actions'
   participants.append(actions)
-  const hint = document.createElement('p')
-  hint.className = 'glass-hint'
-  hint.textContent = 'Кому разрешено менять видео по ссылке и добавлять его в очередь'
-  if (host) element('participant-list').before(hint)
+  if (host) {
+    const heading = document.createElement('div')
+    heading.className = 'access-heading'
+    heading.innerHTML = '<span>Участники</span><span>Могут менять видео</span>'
+    element('participant-list').before(heading)
+  }
 
   const moved = [video, ...(host ? [element('invite-room'), element('transfer-control'), element('close-room')] : [list.querySelector('a')!])]
   const slots = moved.map(node => {

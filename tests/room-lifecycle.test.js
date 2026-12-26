@@ -101,6 +101,8 @@ test('Ведущий может отозвать право гостя меня�
   assert.equal((await request('video-access', { role: 'guest', allowed: true })).status(), 403)
   await host.click('#room-menu-toggle')
   await host.click('#show-participants')
+  await host.getByText('Могут менять видео', { exact: true }).waitFor()
+  assert.ok(await host.locator('#participants-media').isHidden())
   await host.check('.video-access')
   await guest.waitForFunction(() => document.querySelector('#media-submit').title === 'Открыть видео')
   assert.equal((await request('queue', { action: 'add', url })).status(), 200)

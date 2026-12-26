@@ -87,9 +87,14 @@ export function bindParticipants(roomId: string, role: Role, clearInvite: () => 
     const rows = presence.members.map((peer) => {
       const name = roomMemberName(roomId, peer.role, presence.guestEpoch, peer.nickname)
       const waiting = view.waitingFor === peer.role || view.waitingToStart?.includes(peer.role)
+      const status = playbackLabel(peer, view)
       const labels = [peer.role === role && 'Вы', peer.role === 'host' && 'Ведущий',
-        peer.role === view.controller && 'Управляет', waiting && 'Ждём', playbackLabel(peer, view)]
-      return { role: peer.role, allowed: Boolean(peer.videoAccess), name, online: peer.online, label: labels.filter(Boolean).join(' · ') }
+        peer.role === view.controller && 'Управляет', waiting && 'Ждём', status]
+      const summary = [peer.role === role && 'Вы', peer.role === 'host' && 'Ведущий',
+        peer.role !== 'host' && peer.role === view.controller && 'Управляет',
+        (!peer.online || peer.issue || waiting) && status]
+      return { role: peer.role, allowed: Boolean(peer.videoAccess), name, online: peer.online,
+        label: labels.filter(Boolean).join(' · '), summary: summary.filter(Boolean).join(' · ') }
     })
     const signature = JSON.stringify([view.media.title, presence.inviteActive, rows])
     if (signature === lastRows) return
@@ -103,12 +108,24 @@ export function bindParticipants(roomId: string, role: Role, clearInvite: () => 
       name.textContent = row.name
       const info = document.createElement('span')
       info.textContent = row.label
-      item.append(name, info)
+      info.className = 'participant-details'
+      const summary = document.createElement('span')
+      summary.className = 'participant-summary'
+      summary.textContent = row.summary
+      name.title = row.label
+      item.append(name, info, summary)
+      if (role === 'host' && row.role === 'host') {
+        const fixed = document.createElement('span')
+        fixed.className = 'access-fixed'
+        fixed.textContent = 'Всегда'
+        item.append(fixed)
+      }
       if (role === 'host' && row.role !== 'host') {
         const access = document.createElement('input')
         access.type = 'checkbox'
         access.className = 'video-access'
         access.checked = row.allowed
+        access.title = 'Разрешить менять видео по ссылке и добавлять в очередь'
         access.setAttribute('aria-label', row.name + ' может включать видео')
         access.addEventListener('change', async () => {
           access.disabled = true
@@ -117,6 +134,7 @@ export function bindParticipants(roomId: string, role: Role, clearInvite: () => 
             await post(`/api/rooms/${roomId}/video-access`, { role: row.role, allowed: access.checked })
           } catch (error) {
             access.checked = row.allowed
+        access.title = 'Разрешить менять видео по ссылке и добавлять в очередь'
             notice.textContent = messageOf(error)
             notice.hidden = false
           } finally { access.disabled = false }

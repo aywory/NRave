@@ -255,6 +255,9 @@ test('VK Видео и RUTUBE открываются до получения н�
   await post('source', { url: rutube })
   await waitForTitle('RUTUBE')
   const frame = await host.locator('#player-stage iframe').elementHandle()
+  for (const selector of ['.frame-fit', '#room-menu-toggle']) {
+    assert.ok((await host.locator(selector).boundingBox()).y >= 60)
+  }
   const queue = await openVideoQueue(host)
   await queue.getByRole('button', { name: 'Убрать из очереди Видео 1', exact: true }).click()
 
