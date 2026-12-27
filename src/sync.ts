@@ -25,6 +25,7 @@ export type PlayerView = {
   offerSound: boolean
   consentNeeded: boolean
   error: string | null
+  embedBlocked: boolean
 }
 
 type Preparation = { id: number; phase: 'starting' | 'pausing' | 'ready'; attemptedAt: number }
@@ -313,7 +314,6 @@ export class RoomPlayer {
     previousPlayer?.destroy()
     const placeholder = document.createElement('span')
     placeholder.className = 'player-placeholder'
-    placeholder.textContent = this.media.provider === 'youtube' && !this.youtubeConsent ? 'YouTube' : ''
     this.stage.replaceChildren(placeholder)
     if (this.media.provider === 'youtube' && !this.youtubeConsent) return
     if (recoveringPlayback && current && startPosition !== undefined) {
@@ -871,6 +871,7 @@ export class RoomPlayer {
       offerSound: Boolean(trackSound && this.connection.state === 'connected' && !this.muted
         && reading?.muted && reading.mode === 'playing'),
       consentNeeded,
+      embedBlocked: Boolean(reading?.embedBlocked),
       error,
     })
   }

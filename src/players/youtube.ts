@@ -33,7 +33,6 @@ declare global {
 
 function youtubeError(code: number) {
   if (code === 100) return 'Ролик YouTube удалён или закрыт.'
-  if (code === 101 || code === 150) return 'Владелец ролика запретил воспроизведение на других сайтах.'
   if (code === 153) return 'YouTube не принял адрес сайта. Откройте комнату напрямую в браузере.'
   return 'YouTube не смог воспроизвести этот ролик.'
 }
@@ -44,6 +43,7 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
   let ready = false
   let destroyed = false
   let error: string | null = null
+  let embedBlocked = false
   let activation = false
   let cue: number | null = null
   let desiredMute = muted
@@ -73,10 +73,11 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
   }
   const monitorPosition = window.setInterval(observePosition, 200)
 
-  function fail(detail: string) {
+  function fail(detail: string, blocked = false) {
     if (destroyed) return
     window.clearTimeout(timeout)
     error = detail
+    embedBlocked = blocked
     report()
   }
   const timeout = window.setTimeout(() => fail('Плеер YouTube не ответил. Проверьте доступ к YouTube и повторите загрузку.'), 18_000)
@@ -90,6 +91,7 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
       onReady(event) {
         if (destroyed) return
         window.clearTimeout(timeout)
+        if (embedBlocked) return
         error = null
         ready = true
         if (desiredMute) event.target.mute()
@@ -120,7 +122,10 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
         } else if (event.data === 0) report('ended')
         else report()
       },
-      onError: (event) => fail(youtubeError(event.data)),
+      onError({ data }) {
+        if (data === 101 || data === 150) fail('YouTube не разрешает показ этого видео в комнате.', true)
+        else fail(youtubeError(data))
+      },
       onAutoplayBlocked() {
         if (destroyed) return
         activation = true
@@ -136,7 +141,7 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
       const mode = !ready ? 'loading' : code === 1 ? 'playing' : code === 3 ? 'buffering' : code === 0 ? 'ended' : 'paused'
       const duration = (ready && api ? validDuration(api.getDuration()) : null) ?? media.duration
       const position = cue ?? (ready ? api?.getCurrentTime() ?? 0 : 0)
-      return { ready, seekable: ready && duration !== null, position, duration, mode, error, needsActivation: activation,
+      return { ready, seekable: ready && duration !== null, position, duration, mode, error, embedBlocked, needsActivation: activation,
         muted: ready ? api?.isMuted() : undefined }
     },
     play() {

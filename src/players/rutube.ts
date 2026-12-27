@@ -20,6 +20,7 @@ export function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: bool
   const listeners = new AbortController()
   let ready = false
   let error: string | null = null
+  let embedBlocked = false
   let loadWarning: string | null = null
   let duration = media.duration
   let position = 0
@@ -446,7 +447,8 @@ export function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: bool
         if (data?.state === 'complete') endAdvert()
         break
       case 'player:error':
-        fail(data?.type === 'blocked_by_copyright'
+        embedBlocked = data?.type === 'blocked_by_copyright'
+        fail(embedBlocked
           ? 'Правообладатель запретил встраивать этот ролик RUTUBE.'
           : 'RUTUBE не смог открыть ролик во встроенном плеере. Проверьте ссылку или выберите другое видео.')
         return
@@ -487,7 +489,7 @@ export function rutubePlayer(stage: HTMLElement, media: MediaSource, muted: bool
       const mode = modeAt(now)
       return {
         ready, seekable: ready, position: currentPosition(), reportedPosition, duration, mode,
-        error: error ?? loadWarning, needsActivation: needsActivation(), playPending: playRequestedAt !== null,
+        error: error ?? loadWarning, embedBlocked, needsActivation: needsActivation(), playPending: playRequestedAt !== null,
         contentReady, contentStarted,
         muted: desiredMute,
         pauseFailed: Boolean(pauseRequest?.startedAt != null && !pauseRequest.confirmed && now - pauseRequest.startedAt >= 1200),

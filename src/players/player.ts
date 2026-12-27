@@ -13,6 +13,7 @@ export type Reading = {
   duration: number | null
   mode: PlaybackMode
   error: string | null
+  embedBlocked?: boolean
   needsActivation: boolean
   muted?: boolean
   playPending?: boolean

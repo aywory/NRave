@@ -118,7 +118,11 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role, loading: Retur
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4 5 9H2v6h3l6 5zM15 9q3 3 0 6M18 5q7 7 0 14"/></svg>
             Включить звук
           </button>
-          <div class="player-message" id="player-message" hidden><span id="player-message-text" role="status"></span><button class="button secondary" id="player-action" type="button" hidden></button></div>
+          <div class="player-message" id="player-message" hidden>
+            <span id="player-message-text" role="status"></span>
+            <button class="button secondary" id="player-action" type="button" hidden></button>
+            <a id="player-source" target="_blank" rel="noopener noreferrer" hidden></a>
+          </div>
           <div class="player-message consent" id="youtube-consent" hidden>
             <div><strong>Подключить YouTube</strong><p>Плеер обращается к YouTube и может показывать рекламу. Продолжая, вы принимаете условия YouTube и политику NRAVE.</p><p>${youtubeTerms} · ${googlePrivacy} · <a href="/privacy" target="_blank" rel="noopener">Политика NRAVE</a></p></div>
             <button class="button primary" id="allow-youtube" type="button">Подключить YouTube</button>
@@ -199,6 +203,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role, loading: Retur
   const playerMessage = element('player-message')
   const playerMessageText = element('player-message-text')
   const playerAction = element<HTMLButtonElement>('player-action')
+  const sourceLink = element<HTMLAnchorElement>('player-source')
   const media = bindRoomMedia(element('media-toolbar'), roomId, role, post, messageOf)
   const chatPanel = element('chat-panel')
   bindChatWallpaper(chatPanel)
@@ -265,10 +270,12 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role, loading: Retur
         element('invite-dialog').hidden = true
       }
     }
-    element('youtube-consent').hidden = !view.consentNeeded
+    const consent = view.consentNeeded && view.connection === 'connected'
+    element('youtube-consent').hidden = !consent
 
     let notice = ''
     let buttonLabel = ''
+    let external = false
     actionForMessage = undefined
     if (view.connection === 'replaced') {
       notice = 'Просмотр открыт в другой вкладке.'
@@ -288,8 +295,16 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role, loading: Retur
       actionForMessage = () => player.connection.reconnect()
     } else if (view.error) {
       notice = view.error
-      buttonLabel = 'Повторить загрузку'
-      actionForMessage = () => player.retryMedia()
+      if (view.embedBlocked && (view.media.provider === 'youtube' || view.media.provider === 'rutube')) {
+        external = true
+        notice += ' В новой вкладке просмотр не синхронизируется.'
+        if (sourceLink.href !== view.media.url) sourceLink.href = view.media.url
+        const label = view.media.provider === 'youtube' ? 'Открыть на YouTube' : 'Открыть на RUTUBE'
+        if (sourceLink.textContent !== label) sourceLink.textContent = label
+      } else {
+        buttonLabel = 'Повторить загрузку'
+        actionForMessage = () => player.retryMedia()
+      }
     } else if (view.needsActivation) {
       notice = view.media.provider === 'rutube' && view.preparing
         ? 'RUTUBE не запустился автоматически. Проверьте фильтры браузера или нажмите Play в плеере.'
@@ -305,7 +320,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role, loading: Retur
     } else if (view.startError) {
       notice = view.startError
     }
-    if (view.connection === 'connected' && view.controller === role && !buttonLabel) {
+    if (view.connection === 'connected' && view.controller === role && !buttonLabel && !external && !consent) {
       if (view.waitingToStart?.some((member) => member !== role)) {
         buttonLabel = 'Начать без ожидающих'
         actionForMessage = () => player.skipWait()
@@ -316,6 +331,8 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role, loading: Retur
       }
     }
     const reconnecting = view.connection === 'reconnecting'
+    sourceLink.hidden = !external
+    playerMessage.classList.toggle('playback-error', Boolean(view.error || view.startError) && !reconnecting)
     playerMessage.classList.toggle('reconnecting', reconnecting)
     if (reconnecting) playerAction.setAttribute('aria-label', buttonLabel)
     else playerAction.removeAttribute('aria-label')
@@ -327,7 +344,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role, loading: Retur
     else if (pending && (!view.ready || view.buffering)) loading.show('Загружаем видео', !!readyPlayer && readyPlayer === stage.firstElementChild)
     else loading.show('')
     if (playerMessageText.textContent !== notice) playerMessageText.textContent = notice
-    playerMessage.hidden = !notice
+    playerMessage.hidden = !notice || consent
     enableSound.hidden = !view.offerSound || Boolean(notice)
     if (playerAction.textContent !== buttonLabel) playerAction.textContent = buttonLabel
     playerAction.hidden = !actionForMessage

@@ -285,9 +285,17 @@ test('VK Видео и RUTUBE открываются до получения н�
   rutubeReady.resolve()
   await waitForTitle('Название RUTUBE')
   assert.ok(await frame.evaluate((element) => element.isConnected && element.title === 'Название RUTUBE'))
+  await (await frame.contentFrame()).evaluate(() => {
+    parent.postMessage({ type: 'player:error', data: { type: 'blocked_by_copyright' } }, '*')
+  })
+  const sourceLink = host.locator('#player-source')
+  await sourceLink.waitFor()
+  assert.equal(await sourceLink.getAttribute('href'), rutube)
+  assert.equal(await host.locator('#player-action').isVisible(), false)
 
   await post('source', { url: vk })
   await waitForTitle('Название VK')
+  await sourceLink.waitFor({ state: 'hidden' })
   assert.deepEqual(requests, ['api.vk.com', 'rutube.ru'])
 })
 

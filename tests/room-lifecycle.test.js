@@ -306,6 +306,50 @@ test('Освобождение места отменяет старую ссыл
   assert.equal(await next.locator('#member-count').textContent(), '2 / 2')
 })
 
+test('Ошибки YouTube различают запрет встраивания и временный сбой без сдвига видео', { timeout: 20000 }, async t => {
+  const { host, create, request } = await setup(t, {
+    youtubeApiKey: 'test-only', youtubeRequest: async () => Response.json({ items: [{
+      id: 'M7lc1UVf-VE', status: { embeddable: true, madeForKids: false },
+      contentDetails: { duration: 'PT1M' }, snippet: { title: 'Test', liveBroadcastContent: 'none' },
+    }] }),
+  })
+  await host.context().route('https://www.youtube.com/**', route => route.fulfill({ contentType: 'text/html', body: '<body></body>' }))
+  await host.addInitScript(() => {
+    window.YT = { Player: function (_, { events }) {
+      window.failVideo = data => events.onError({ data })
+      return { destroy() {} }
+    } }
+  })
+  await create()
+  assert.ok((await request('source', { url: 'https://youtu.be/M7lc1UVf-VE' })).ok())
+  await host.locator('#allow-youtube').click()
+  await host.waitForFunction(() => Boolean(window.failVideo))
+  const source = host.locator('#player-source')
+  const retry = host.locator('#player-action')
+  for (const [width, height, code] of [[1280, 720, 101], [390, 844, 150]]) {
+    await host.setViewportSize({ width, height })
+    await host.waitForFunction(mobile => document.querySelector('#room-screen').hasAttribute('data-mobile-layout') === mobile, width < 500)
+    const stage = host.locator('#player-stage')
+    const frame = await stage.boundingBox()
+    await host.evaluate(data => window.failVideo(data), code)
+    await source.waitFor()
+    assert.equal(await source.getAttribute('href'), 'https://www.youtube.com/watch?v=M7lc1UVf-VE')
+    assert.equal(await source.getAttribute('target'), '_blank')
+    assert.equal(await retry.isVisible(), false)
+    assert.deepEqual(await stage.boundingBox(), frame)
+    const roomUrl = host.url()
+    const [popup] = await Promise.all([host.waitForEvent('popup'), source.click()])
+    await popup.waitForURL('https://www.youtube.com/watch?v=M7lc1UVf-VE')
+    await popup.close()
+    assert.equal(host.url(), roomUrl)
+    await host.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+    await host.evaluate(() => window.failVideo(5))
+    await retry.waitFor()
+    assert.equal(await source.isVisible(), false)
+    assert.equal(await retry.textContent(), 'Повторить загрузку')
+  }
+})
+
 test('YouTube передаёт перемотку во время загрузки и следующую перемотку на паузе', { timeout: 20000 }, async t => {
   const { host, browser, create, request, invite } = await setup(t, {
     youtubeApiKey: 'test-only', youtubeRequest: async () => Response.json({ items: [{
