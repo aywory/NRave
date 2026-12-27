@@ -4,9 +4,9 @@ import { bindVideoFit } from './video-fit.js'
 import { bindChatPosition } from './chat-position.js'
 import './glass-room.css'
 
-export function bindGlassRoom(host: boolean, updateAccess: () => void) {
+export function bindGlassRoom(host: boolean, closePopovers: () => void, updateAccess: () => void) {
   const desktop = matchMedia('(min-width: 761px) and (hover: hover) and (pointer: fine)')
-  if (/Android/i.test(navigator.userAgent)) return { enabled: false, bindMenu() {}, onIncoming() {} }
+  if (/Android/i.test(navigator.userAgent)) return { enabled: false, afterSend() {}, bindMenu() {}, onIncoming() {} }
   const enabled = () => desktop.matches
   const screen = element('room-screen')
   const chat = element('chat-panel')
@@ -59,28 +59,70 @@ export function bindGlassRoom(host: boolean, updateAccess: () => void) {
     launcher.setAttribute('aria-label', count ? `Открыть чат. Новых сообщений: ${count}` : 'Открыть чат')
   }
   element('chat-form').append(launcher)
-  launcher.addEventListener('click', () => input.focus({ preventScroll: true }))
+  // Remember the entire approach area, but only intercept clicks on the plane itself.
+  chat.addEventListener('pointerenter', () => {
+    if (enabled() && chat.hasAttribute('data-compact')) launcher.setAttribute('data-opening', '')
+  })
+  chat.addEventListener('pointermove', event => {
+    if (!launcher.hasAttribute('data-opening')) return
+    const bounds = launcher.getBoundingClientRect()
+    if (Math.hypot(event.clientX - bounds.x - 24, event.clientY - bounds.y - 24) > 36) {
+      launcher.removeAttribute('data-opening')
+    }
+  })
+  chat.addEventListener('pointerdown', event => {
+    if (!launcher.contains(event.target as Node)) launcher.removeAttribute('data-opening')
+  })
+  launcher.addEventListener('click', () => {
+    launcher.removeAttribute('data-opening')
+    input.focus({ preventScroll: true })
+  })
 
   let delay = readChatDelay()
   let timer = 0
+  let typingUntil = 0
+  let composing = false
+  let typingOutside = false
   function fold() {
-    if (!enabled() || screen.classList.contains('moving-chat')) return
-    if (delay === 'instant' && document.activeElement instanceof HTMLElement && chat.contains(document.activeElement)) {
+    if (!enabled() || !delay || screen.classList.contains('moving-chat') || chat.matches(':hover')) return
+    if ((composing || typingOutside && input.value) && document.activeElement === input) return
+    const remaining = typingUntil - performance.now()
+    if (document.activeElement === input && input.value && remaining > 0) {
+      timer = window.setTimeout(fold, Math.ceil(remaining))
+      return
+    }
+    launcher.removeAttribute('data-opening')
+    closePopovers()
+    if (document.activeElement instanceof HTMLElement && chat.contains(document.activeElement)) {
       document.activeElement.blur()
     }
     chat.setAttribute('data-idle', '')
     chat.setAttribute('data-compact', '')
+  }
+  function scheduleFold() {
+    clearTimeout(timer)
+    if (!enabled() || !delay || chat.matches(':hover')) return
+    if (delay === 'instant') fold()
+    else timer = window.setTimeout(fold, delay * 1000)
   }
   function reveal() {
     if (!enabled()) return
     setUnread(0)
     chat.removeAttribute('data-idle')
     chat.removeAttribute('data-compact')
-    clearTimeout(timer)
-    if (typeof delay === 'number' && delay > 0) {
-      timer = window.setTimeout(() => { if (!chat.matches(':hover')) fold() }, delay * 1000)
+    if (chat.matches(':hover')) clearTimeout(timer)
+    else if (typeof delay === 'number' && delay > 0) scheduleFold()
+  }
+  function typing() {
+    typingUntil = performance.now() + 2000
+    if (enabled() && delay === 'instant' && !chat.matches(':hover')) {
+      typingOutside = document.activeElement === input && Boolean(input.value)
+      clearTimeout(timer)
+      if (!typingOutside) timer = window.setTimeout(fold, 2000)
     }
   }
+  input.addEventListener('compositionstart', () => { composing = true })
+  input.addEventListener('compositionend', () => { composing = false; typing() })
   function applyDelay() {
     clearTimeout(timer)
     chat.toggleAttribute('data-instant', delay === 'instant')
@@ -92,13 +134,20 @@ export function bindGlassRoom(host: boolean, updateAccess: () => void) {
     delay = readChatDelay()
     applyDelay()
   })
-  chat.addEventListener('pointerleave', () => {
-    if (delay === 'instant') fold()
-    else reveal()
+  chat.addEventListener('pointerenter', () => { typingOutside = false })
+  chat.addEventListener('pointerleave', scheduleFold)
+  input.addEventListener('blur', () => {
+    if (!typingOutside) return
+    typingOutside = false
+    queueMicrotask(scheduleFold)
+  })
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && typingOutside && !event.isComposing) input.blur()
   })
   for (const event of ['pointerenter', 'pointerup', 'focusin', 'input', 'keydown', 'pointerdown']) {
-    chat.addEventListener(event, reveal)
+    chat.addEventListener(event, reveal, event === 'keydown')
   }
+  chat.addEventListener('input', event => { if (event.target === input) typing() })
   // A folded chat announces arrivals only through the unread badge.
   new MutationObserver(() => {
     if (chat.hasAttribute('data-compact') && launcher.offsetWidth) return
@@ -120,6 +169,8 @@ export function bindGlassRoom(host: boolean, updateAccess: () => void) {
       applyDelay()
     } else {
       clearTimeout(timer)
+      setUnread(0)
+      launcher.removeAttribute('data-opening')
       chat.removeAttribute('data-compact')
       chat.removeAttribute('data-idle')
       moved.forEach((node, i) => slots[i].after(node))
@@ -127,6 +178,11 @@ export function bindGlassRoom(host: boolean, updateAccess: () => void) {
   }
 
   return {
+    afterSend() {
+      typingOutside = false
+      typingUntil = 0
+      scheduleFold()
+    },
     get enabled() { return enabled() },
     onIncoming(count: number) {
       if (!count) setUnread(0)

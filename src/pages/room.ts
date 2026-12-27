@@ -175,7 +175,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   bindChatWallpaper(chatPanel)
   const chat = bindChat(chatPanel, roomId, role,
     (text, replyTo, retryId, media) => player.connection.sendChat(text, replyTo, retryId, media), (typing) => player.connection.sendTyping(typing),
-    (sequence, reaction) => player.connection.sendReaction(sequence, reaction), count => glass.onIncoming(count))
+    (sequence, reaction) => player.connection.sendReaction(sequence, reaction), count => glass.onIncoming(count), () => glass.afterSend())
   const connectionLabels = {
     connecting: 'Подключаемся', connected: 'Подключено', resuming: 'Сверяем позицию', reconnecting: 'Переподключение',
     replaced: 'Комната в другой вкладке', closed: 'Комната закрыта', removed: 'Доступ завершён',
@@ -297,7 +297,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     playerAction.hidden = !actionForMessage
   }
 
-  const glass = bindGlassRoom(host, () => {
+  const glass = bindGlassRoom(host, chat.closePopovers, () => {
     media.setAccess(glass.enabled && Boolean(presence?.members.find(member => member.role === role)?.videoAccess))
   })
   const player = new RoomPlayer(stage, roomId, role, renderView, (members) => {
@@ -316,7 +316,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     (profile) => player.connection.setProfile(profile))
   glass.bindMenu(dismissRoomMenu)
   watchAppUpdates(() => view.connection === 'connected' && !view.playing && !view.actualPlaying && !view.buffering && !view.advertising
-    && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !screen.querySelector(
+    && !roomMenu.hasAttribute('data-layout-open') && !media.hasDraft() && !chatInput.value && !chat.sending && !screen.querySelector(
       '#chat-previews:not([hidden]), #chat-reply:not([hidden]), #chat-actions:not([hidden]), #chat-emoji-picker:not([hidden]), #room-settings:not([hidden]), #chat-wallpaper-picker:not([hidden]), #invite-dialog:not([hidden]), #invite-room:disabled, dialog[open]',
     ))
   playerAction.addEventListener('click', () => actionForMessage?.())

@@ -498,7 +498,10 @@ export function addChatMessage(room, role, message, now, resolveFiles) {
     reply = { sequence: original.sequence, role: original.role, text: chatExcerpt(original.text || attachmentLabel(original.attachments)) }
   }
   const recent = (room.chat.recent[role] ?? []).filter((time) => now - time < 4000)
-  if (recent.length >= 5) return { response: { type: 'chat-error', id, error: 'Подождите секунду перед отправкой.' } }
+  if (recent.length >= 5) {
+    const retryAfterMs = Math.ceil(recent[0] + 4000 - now)
+    return { response: { type: 'chat-error', id, retryAfterMs, error: `Повторите через ${Math.ceil(retryAfterMs / 1000)} с.` } }
+  }
   room.chat.recent[role] = [...recent, now]
   const entry = { id, sequence: ++room.chat.sequence, role, text, sentAt: now, ...(attachments && {attachments}), ...(reply && { reply }) }
   let evicted

@@ -38,6 +38,7 @@ export function bindChat(
   sendTyping: (typing: boolean) => boolean,
   sendReaction: (sequence: number, reaction: ChatReaction | null) => boolean,
   onIncoming: (count: number) => void,
+  afterSend: () => void,
 ) {
   const heading = panel.querySelector<HTMLHeadingElement>('#chat-title')!
   const log = panel.querySelector<HTMLDivElement>('#chat-log')!
@@ -75,8 +76,12 @@ export function bindChat(
   let wheelTarget: number | null = null
   let replying: ChatEntry | null = null
   let openActions: { entry: ChatEntry; trigger: HTMLButtonElement } | null = null
-  let pending: { media?: ChatMediaDraft; revision: number; id: string; text: string; replyTo?: number; retries: number; waiting: boolean } | null = null
+  type Outgoing = { text: string; reply: ChatEntry | null; withFiles: boolean; media?: ChatMediaDraft; id?: string; retries: number }
+  const outbox: Outgoing[] = []
   let retryTimer = 0
+  let countdownTimer = 0
+  let cooling = false
+  let paused = false
   let typingSentAt: number | null = null
   let peerTypingEpoch: number | null = null
   let peerTypingTimer = 0
@@ -158,15 +163,16 @@ export function bindChat(
   }
 
   function showFeedback(text: string) {
+    if (paused && feedback.childElementCount) return
     if (feedback.textContent !== text) feedback.textContent = text
     feedback.hidden = !text
   }
 
   function updateComposer() {
-    send.disabled = connection !== 'connected' || epoch === null || epoch < 0 || Boolean(pending?.waiting)
-      || attachments.busy || (!input.value.trim() && !attachments.hasFiles)
+    send.disabled = connection !== 'connected' || epoch === null || epoch < 0 || paused || cooling || outbox.length >= 5
+      || (!input.value.trim() && (!attachments.hasFiles || outbox.length > 0))
     input.disabled = connection === 'removed' || connection === 'closed'
-    attachments.lock(Boolean(pending?.waiting), input.disabled)
+    attachments.lock(outbox.length > 0 && !attachments.busy, input.disabled)
     emojiToggle.disabled = input.disabled
     input.style.height = 'auto'
     input.style.height = `${Math.min(input.scrollHeight, 106)}px`
@@ -426,63 +432,129 @@ export function bindChat(
     return row
   }
 
-  async function submit() {
-    if (send.disabled) return
-    const text = input.value
-    const replyTo = replying?.sequence
-    const revision = attachments.revision
-    const retryId = pending?.text === text && pending.replyTo === replyTo && pending.revision === revision ? pending.id : undefined
-    let media: ChatMediaDraft | undefined
-    if (attachments.hasFiles) {
-      try { media = await attachments.upload() }
+  function resetOutbox() {
+    outbox.length = 0
+    paused = false
+    window.clearTimeout(retryTimer)
+    window.clearTimeout(countdownTimer)
+    cooling = false
+    showFeedback('')
+  }
+
+  function countdown(ms: number, button?: HTMLButtonElement) {
+    window.clearTimeout(countdownTimer)
+    const until = performance.now() + ms
+    function tick() {
+      const left = until - performance.now()
+      const seconds = Math.ceil(left / 1000)
+      cooling = seconds > 0
+      const label = cooling ? `Повторить через ${seconds} с` : 'Повторить'
+      if (button) {
+        button.textContent = label
+        button.disabled = cooling
+      } else showFeedback(cooling ? label : '')
+      if (cooling) countdownTimer = window.setTimeout(tick, Math.ceil(left - (seconds - 1) * 1000))
+      updateComposer()
+    }
+    tick()
+  }
+
+  // A rejected message can be edited again, but never replace a newer draft.
+  function deliveryFailed(reason: string, retryAfterMs = 0) {
+    window.clearTimeout(retryTimer)
+    const item = outbox[0]
+    if (outbox.length === 1 && !input.value && !replying && !item.id) {
+      outbox.shift()
+      input.value = item.text
+      if (item.reply && messages.has(item.reply.sequence)) setReply(item.reply)
+      if (retryAfterMs) countdown(retryAfterMs)
+      else showFeedback(reason)
+    } else {
+      paused = true
+      const resume = () => {
+        window.clearTimeout(countdownTimer)
+        cooling = paused = false
+        showFeedback('')
+        pump()
+        updateComposer()
+      }
+      const retry = document.createElement('button')
+      retry.type = 'button'
+      retry.className = 'text-button'
+      retry.textContent = 'Повторить'
+      retry.onclick = () => { item.retries = 0; resume() }
+      const discard = document.createElement('button')
+      discard.type = 'button'
+      discard.className = 'text-button'
+      discard.textContent = 'Пропустить'
+      discard.onclick = () => {
+        if (item.withFiles) attachments.clear()
+        outbox.shift()
+        resume()
+      }
+      showFeedback(reason + ' ' + chatExcerpt(item.text || 'Вложение') + ' ')
+      feedback.append(retry, ' ', discard)
+      if (retryAfterMs) countdown(retryAfterMs, retry)
+    }
+    updateComposer()
+  }
+
+  async function pump() {
+    const item = outbox[0]
+    if (!item || paused || connection !== 'connected' || attachments.busy) return
+    if (item.withFiles && !item.media) {
+      const revision = attachments.revision
+      try { item.media = await attachments.upload() }
       catch (error) {
-        showFeedback(error instanceof DOMException && error.name === 'AbortError' ? 'Загрузка отменена.'
+        if (outbox[0] !== item) return
+        deliveryFailed(error instanceof DOMException && error.name === 'AbortError' ? 'Загрузка отменена.'
           : error instanceof Error && !(error instanceof TypeError) ? error.message : 'Не удалось загрузить. Повторите отправку.')
         return
       }
-      if (revision !== attachments.revision) return
+      if (outbox[0] !== item || revision !== attachments.revision) return
+      if (connection !== 'connected') return
     }
-    const id = sendMessage(text, replyTo, retryId, media)
-    if (!id) { showFeedback('Соединение прервалось. Повторите отправку.'); return }
-    stopTyping()
-    pending = { id, text, replyTo, media, revision, retries: 0, waiting: true }
-    showFeedback('Отправляем…')
+    const id = sendMessage(item.text, item.reply?.sequence, item.id, item.media)
+    if (!id) return deliveryFailed('Соединение прервалось.')
+    item.id = id
+    showFeedback(outbox.length > 1 ? `Отправляем… (${outbox.length})` : 'Отправляем…')
     scheduleRetry()
+  }
+
+  function submit() {
+    if (send.disabled) return
+    outbox.push({ text: input.value, reply: replying, withFiles: !outbox.length && attachments.hasFiles, retries: 0 })
+    input.value = ''
+    setReply(null)
+    stopTyping()
+    if (outbox.length === 1) void pump()
     updateComposer()
+    afterSend()
   }
 
   function scheduleRetry() {
     window.clearTimeout(retryTimer)
-    if (connection !== 'connected' || !pending?.waiting) return
+    const item = outbox[0]
+    if (!item || paused || connection !== 'connected') return
+    if (!item.id) {
+      void pump()
+      return
+    }
     retryTimer = window.setTimeout(() => {
-      if (!pending?.waiting || connection !== 'connected') return
-      if (pending.retries >= 2) {
-        pending.waiting = false
-        showFeedback('Сообщение осталось в поле ввода. Можно отправить его снова.')
-        updateComposer()
-        return
-      }
-      pending.retries += 1
-      sendMessage(pending.text, pending.replyTo, pending.id, pending.media)
-      scheduleRetry()
+      if (item.retries >= 2) return deliveryFailed('Нет подтверждения доставки.')
+      item.retries++
+      pump()
     }, 1600)
   }
 
-  function clearPending() {
-    pending = null
-    window.clearTimeout(retryTimer)
-  }
-
   function confirmDelivery(entry: ChatEntry) {
-    if (entry.role !== role || pending?.id !== entry.id) return
-    if (pending.media && pending.revision === attachments.revision) attachments.clear(true)
-    if (input.value === pending.text && pending.replyTo === replying?.sequence) {
-      input.value = ''
-      stopTyping()
-      setReply(null)
-    }
-    clearPending()
+    if (entry.role !== role || outbox[0]?.id !== entry.id) return
+    window.clearTimeout(retryTimer)
+    window.clearTimeout(countdownTimer)
+    if (outbox.shift()?.withFiles) attachments.clear(true)
+    cooling = paused = false
     showFeedback('')
+    pump()
   }
 
   function editDraft() {
@@ -671,6 +743,12 @@ export function bindChat(
   newest.addEventListener('click', () => scrollToBottom(true))
 
   return {
+    get sending() { return outbox.length > 0 || attachments.busy },
+    closePopovers() {
+      cancelPendingTap()
+      closeActions()
+      if (!emojiPicker.hidden) setEmojiOpen(false)
+    },
     setParticipants(presence: Presence) {
       members = presence
       list.toggleAttribute('data-group', presence.members.filter((member) => member.online).length >= 3)
@@ -688,7 +766,7 @@ export function bindChat(
       if (connection === state) return
       connection = state
       if (state === 'closed' || state === 'removed') {
-        clearPending()
+        resetOutbox()
         attachments.clear()
         gallery.close()
         list.replaceChildren()
@@ -723,10 +801,14 @@ export function bindChat(
         return
       }
       if (update.type === 'chat-error') {
-        if (pending?.id === update.id) {
-          if (update.expired) attachments.expire()
-          clearPending()
-          showFeedback(update.error)
+        const item = outbox[0]
+        if (item?.id === update.id) {
+          item.id = undefined
+          if (update.expired) {
+            attachments.expire()
+            item.media = undefined
+          }
+          deliveryFailed(update.retryAfterMs ? 'Слишком частая отправка.' : update.error, update.retryAfterMs)
         }
       } else if (update.type === 'chat-snapshot') {
         const previousEpoch = epoch
@@ -761,17 +843,16 @@ export function bindChat(
           log.removeAttribute('aria-busy')
         }
         if (reset && previousEpoch !== null) {
-          clearPending()
+          resetOutbox()
           attachments.clear()
           typingSentAt = null
           input.value = ''
           setReply(null)
           showFeedback('')
         } else {
-          const delivered = pending && update.chat.messages.find((entry) => entry.id === pending?.id && entry.role === role)
+          const delivered = outbox.length && update.chat.messages.find((entry) => entry.id === outbox[0].id && entry.role === role)
           if (delivered) confirmDelivery(delivered)
           if (replying && messages.get(replying.sequence)?.entry.id !== replying.id) {
-            clearPending()
             setReply(null)
             showFeedback('Исходное сообщение больше недоступно. Текст ответа сохранён.')
           }

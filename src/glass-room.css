@@ -98,14 +98,10 @@
 .glass-room #chat-form #chat-send { transition: transform .28s ease; }
 /* Keep gaps between messages and the composer inside the hover target. */
 .glass-room #chat-panel[data-instant]:not([data-compact]) { pointer-events: auto; }
-.glass-room #chat-panel[data-instant][data-compact] {
+.glass-room #chat-panel[data-compact] {
   & :is(#chat-reply, #chat-previews, #chat-actions, #chat-emoji-picker, #chat-feedback) { display: none; }
   & #chat-input { max-height: 36px; }
-  & .chat-history { transition-duration: .18s; }
-}
-.glass-room #chat-panel[data-instant][data-compact],
-.glass-room #chat-panel[data-compact]:not(:has(#chat-input:not(:placeholder-shown),#chat-reply:not([hidden]),#chat-previews:not([hidden]),#chat-actions:not([hidden]),#chat-emoji-picker:not([hidden]))) {
-  & .chat-history { opacity: 0; }
+  & .chat-history { transition-duration: .18s; opacity: 0; }
   & .chat-history :is(.chat-log li,.chat-new,.chat-typing) { pointer-events: none; }
   & #chat-form {
     pointer-events: none;
@@ -125,7 +121,7 @@
   position: absolute; right: -1px; bottom: -1px; width: 48px; height: 48px;
   background: transparent; border: 0; border-radius: 50%; padding: 0; cursor: text;
 }
-.glass-room #chat-form:not(:has(#chat-input:focus)) .chat-launcher:is(:hover,:focus-visible) { display: block; pointer-events: auto; }
+.glass-room #chat-form:not(:has(#chat-input:focus)) .chat-launcher:is([data-opening],:focus-visible) { display: block; pointer-events: auto; }
 .glass-room #chat-form button:focus-visible { outline-color: #ffffff80; outline-offset: -2px; }
 .glass-room .chat-unread {
   position: absolute; top: 0; right: 0; display: grid; place-items: center;
@@ -138,8 +134,7 @@
   .glass-room .chat-unread:not([hidden]) { animation: unread-in .2s ease-out; }
   @keyframes unread-in { from { opacity: 0; transform: scale(.7); } }
 }
-.glass-room #chat-panel:not([data-compact]) .chat-launcher::before { left: 0; }
-.glass-room .chat-launcher::before { content: ''; position: absolute; inset: -12px; border-radius: 50%; }
+.glass-room #chat-panel[data-compact] .chat-launcher::before { content: ''; position: absolute; inset: -12px; border-radius: 50%; }
 @media (prefers-reduced-motion: reduce) {
   .glass-room #chat-panel #chat-form::before, .glass-room #chat-panel #chat-form > * { transition: none; }
 }

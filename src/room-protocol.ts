@@ -13,7 +13,7 @@ export type ChatUpdate = { type: 'chat-snapshot'; chat: ChatSnapshot }
   | { type: 'chat-profiles'; styles: Partial<Record<Role, ProfileStyle>> }
   | { type: 'chat-entry'; epoch: number; entry: ChatEntry }
   | { type: 'chat-reaction'; epoch: number; sequence: number; reactions: ChatReactions; reactionRevision: number }
-  | { type: 'chat-error'; expired?: boolean; id: string; error: string }
+  | { type: 'chat-error'; retryAfterMs?: number; expired?: boolean; id: string; error: string }
 export type RoomUpdate = (PlaybackTimeline & { type: 'timeline' }) | Presence | ChatUpdate
   | { type: 'suggestion'; suggestion: Suggestion | null }
   | { type: 'video-queue'; queue: VideoQueue }
