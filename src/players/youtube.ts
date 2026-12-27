@@ -53,7 +53,7 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
   let requestedSeek: { position: number; until: number } | null = null
   const videoId = media.id!
   const actions = iframeActions(report)
-  // Local desktop experiment. Leave the initial play gesture to YouTube.
+  // Only the desktop glass layout displays the surface. Leave initial play to YouTube.
   const surface = document.createElement('button')
   surface.type = 'button'
   surface.className = 'youtube-click-surface'
@@ -115,7 +115,7 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
     url.search = new URLSearchParams({ enablejsapi: '1', origin: location.origin, playsinline: '1', autoplay: '0' }).toString()
     iframe = iframeFor(media, url)
     stage.replaceChildren(iframe)
-    if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+    if (['nrave.onrender.com', 'localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
       stage.append(surface)
       const frame = iframe
       let fromTop = false
