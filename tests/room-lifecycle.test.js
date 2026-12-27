@@ -350,6 +350,111 @@ test('Ошибки YouTube различают запрет встраивани�
   }
 })
 
+test('Локальный YouTube на ПК оставляет края плееру и синхронизирует клик в центре', { timeout: 30000 }, async t => {
+  const { host, browser, create, request, invite } = await setup(t, {
+    youtubeApiKey: 'test-only', youtubeRequest: async () => Response.json({ items: [{
+      id: 'M7lc1UVf-VE', status: { embeddable: true, madeForKids: false },
+      contentDetails: { duration: 'PT22M24S' }, snippet: { title: 'Test', liveBroadcastContent: 'none' },
+    }] }),
+  })
+  const guest = await browser.newPage()
+  for (const page of [host, guest]) {
+    await page.route('https://www.youtube.com/**', route => route.fulfill({ contentType: 'text/html', body: '<body></body>' }))
+    await page.addInitScript(() => {
+      localStorage.setItem('nrave-youtube-consent', '1')
+      window.YT = { Player: function (frame, { events }) {
+        let state = 2, offset = 0, started = 0
+        const position = () => offset + (state === 1 ? (performance.now() - started) / 1000 : 0)
+        function change(next) {
+          offset = position()
+          started = performance.now()
+          state = next
+          events.onStateChange({ data: state })
+        }
+        const target = {
+          getPlayerState: () => state, getCurrentTime: position, getDuration: () => 1344,
+          getVideoUrl: () => 'https://www.youtube.com/watch?v=M7lc1UVf-VE',
+          // The iframe replies asynchronously, including when sync requests a restart.
+          playVideo: () => queueMicrotask(() => change(1)), pauseVideo: () => queueMicrotask(() => change(2)),
+          seekTo(time) { offset = time; started = performance.now() },
+          isMuted: () => false, unMute() {}, mute() {}, destroy() {},
+        }
+        window.testPlayer = { ...target, end: () => change(0), events }
+        queueMicrotask(() => events.onReady({ target }))
+        return target
+      } }
+    })
+  }
+  await create()
+  await guest.goto(await invite())
+  await guest.waitForSelector('#connection[data-state="connected"]', { state: 'attached' })
+  assert.ok((await request('source', { url: 'https://youtu.be/M7lc1UVf-VE' })).ok())
+  const both = state => Promise.all([host, guest].map(page =>
+    page.waitForFunction(expected => window.testPlayer?.getPlayerState() === expected, state, { timeout: 5000 })))
+  await both(2)
+  const surface = host.locator('.youtube-click-surface')
+  assert.equal(await surface.isVisible(), false)
+  await host.evaluate(() => window.testPlayer.playVideo())
+  await both(1)
+  await surface.waitFor()
+  for (const width of [1280, 1600]) {
+    await host.setViewportSize({ width, height: 720 })
+    assert.deepEqual(await surface.boundingBox(), { x: 0, y: 50, width, height: 590 })
+    assert.deepEqual(await host.evaluate(() => [10, 49, 50, 639, 640, 719].map(y =>
+      document.elementFromPoint(500, y).tagName)), ['IFRAME', 'IFRAME', 'BUTTON', 'BUTTON', 'IFRAME', 'IFRAME'])
+  }
+  await host.hover('.chat-launcher')
+  await host.locator('#chat-input').fill('Черновик')
+  await host.mouse.move(500, 300)
+  await both(1)
+  await host.mouse.click(500, 300)
+  await both(2)
+  await host.mouse.click(500, 300)
+  await both(1)
+  await host.locator('.frame-fit').click()
+  assert.equal(await host.locator('#room-screen').getAttribute('data-video-fit'), 'contain')
+  assert.deepEqual(await surface.boundingBox(), { x: 0, y: 50, width: 1600, height: 590 })
+  const middleTarget = () => host.evaluate(() => document.elementFromPoint(500, 300).tagName)
+  for (const steps of [16, 1]) {
+    await host.mouse.move(1552, 24)
+    await host.mouse.move(500, 300, { steps })
+    assert.equal(await middleTarget(), 'BUTTON')
+    await host.mouse.click(1552, 24)
+    await host.mouse.move(500, 300, { steps })
+    assert.equal(await middleTarget(), 'IFRAME')
+    if (steps === 16) {
+      await host.evaluate(() => window.testPlayer.events.onPlaybackQualityChange())
+    } else {
+      await host.mouse.down()
+      await host.evaluate(() => window.testPlayer.events.onPlaybackRateChange())
+      await host.mouse.up()
+      assert.equal(await middleTarget(), 'IFRAME')
+      await host.evaluate(() => window.testPlayer.events.onPlaybackRateChange())
+    }
+    assert.equal(await middleTarget(), 'BUTTON')
+    await host.hover('.chat-launcher')
+    await host.mouse.move(500, 300)
+    assert.equal(await middleTarget(), 'BUTTON')
+  }
+  await host.keyboard.down('Shift')
+  await host.mouse.move(500, 300)
+  await host.keyboard.up('Shift')
+  await host.waitForFunction(() => document.elementFromPoint(500, 300).tagName === 'IFRAME')
+  await host.evaluate(() => window.testPlayer.events.onPlaybackQualityChange())
+  assert.equal(await middleTarget(), 'IFRAME')
+  await host.hover('.chat-launcher')
+  await host.mouse.move(500, 300)
+  await host.waitForFunction(() => document.elementFromPoint(500, 300).tagName === 'BUTTON')
+  await host.setViewportSize({ width: 390, height: 844 })
+  await surface.waitFor({ state: 'hidden' })
+  await host.setViewportSize({ width: 1280, height: 720 })
+  await surface.waitFor()
+  assert.equal(await host.evaluate(() => {
+    window.testPlayer.end()
+    return document.elementFromPoint(500, 300).tagName
+  }), 'IFRAME')
+})
+
 test('YouTube передаёт перемотку во время загрузки и следующую перемотку на паузе', { timeout: 20000 }, async t => {
   const { host, browser, create, request, invite } = await setup(t, {
     youtubeApiKey: 'test-only', youtubeRequest: async () => Response.json({ items: [{

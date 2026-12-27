@@ -18,6 +18,8 @@ type Youtube = {
 }
 
 type YoutubeEvents = {
+  onPlaybackQualityChange: () => void
+  onPlaybackRateChange: () => void
   onReady: (event: { target: Youtube }) => void
   onStateChange: (event: { data: number }) => void
   onError: (event: { data: number }) => void
@@ -51,6 +53,31 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
   let requestedSeek: { position: number; until: number } | null = null
   const videoId = media.id!
   const actions = iframeActions(report)
+  // Local desktop experiment. Leave the initial play gesture to YouTube.
+  const surface = document.createElement('button')
+  surface.type = 'button'
+  surface.className = 'youtube-click-surface'
+  surface.hidden = true
+  // The API reports applied settings, not dismissal of the settings panel.
+  function restoreAfterSelection() {
+    if (surface.dataset.pass === 'menu') delete surface.dataset.pass
+  }
+  // Shift remains a fallback for menus opened by keyboard or from another edge.
+  surface.addEventListener('pointermove', event => {
+    if (event.shiftKey) surface.dataset.pass = 'shift'
+  })
+  surface.addEventListener('click', () => {
+    if (!api || destroyed || error) return
+    const state = api.getPlayerState()
+    // This is a user action, not an echo of a command received from the room.
+    if (state === 1) {
+      actions.clear('pause')
+      api.pauseVideo()
+    } else if (state === 2 || state === 5) {
+      actions.clear('play')
+      api.playVideo()
+    }
+  })
 
   // YouTube exposes the playhead through its API, with no seek event for the built-in timeline.
   function observePosition() {
@@ -77,6 +104,7 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
     if (destroyed) return
     window.clearTimeout(timeout)
     error = detail
+    surface.hidden = true
     embedBlocked = blocked
     report()
   }
@@ -87,7 +115,35 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
     url.search = new URLSearchParams({ enablejsapi: '1', origin: location.origin, playsinline: '1', autoplay: '0' }).toString()
     iframe = iframeFor(media, url)
     stage.replaceChildren(iframe)
+    if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+      stage.append(surface)
+      const frame = iframe
+      let fromTop = false
+      // YouTube exposes no settings-open event. A click in its top strip
+      // focuses the frame; simply moving across the strip does not.
+      frame.addEventListener('pointerenter', event => {
+        if (event.pointerType !== 'mouse' || !surface.offsetHeight || surface.dataset.pass) return
+        fromTop = event.clientY < surface.getBoundingClientRect().top
+        if (fromTop && document.activeElement === frame) frame.blur()
+      })
+      frame.addEventListener('pointerleave', event => {
+        // The room toolbar sits directly below the gear, so a diagonal path
+        // to the menu often crosses the toolbar before reaching the surface.
+        const toolbar = event.relatedTarget instanceof Element && event.relatedTarget.closest('.room-header')
+        if ((event.relatedTarget === surface || toolbar) && fromTop && document.activeElement === frame) {
+          surface.dataset.pass = 'menu'
+        } else if (!toolbar) {
+          delete surface.dataset.pass
+        }
+        fromTop = false
+      })
+    }
     api = new window.YT!.Player!(iframe, { events: {
+      onPlaybackQualityChange: restoreAfterSelection,
+      onPlaybackRateChange() {
+        // Dragging the speed slider also emits changes but leaves its menu open.
+        if (!iframe?.matches(':active')) restoreAfterSelection()
+      },
       onReady(event) {
         if (destroyed) return
         window.clearTimeout(timeout)
@@ -101,6 +157,9 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
       },
       onStateChange(event) {
         if (destroyed) return
+        if (event.data === 1 && !error) surface.hidden = false
+        if (event.data === 0) surface.hidden = true
+        surface.setAttribute('aria-label', event.data === 1 ? 'Пауза' : 'Продолжить просмотр')
         // Capture a scrub before the next room tick, even if the new frames are still loading.
         if (event.data === 3 || event.data === 2) observePosition()
         if (event.data === 1) {
@@ -128,6 +187,7 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
       },
       onAutoplayBlocked() {
         if (destroyed) return
+        surface.hidden = true
         activation = true
         actions.clear('play')
         report()
@@ -180,6 +240,7 @@ export function youtubePlayer(stage: HTMLElement, media: MediaSource, muted: boo
       destroyed = true
       window.clearTimeout(timeout)
       window.clearInterval(monitorPosition)
+      surface.remove()
       api?.destroy()
       iframe?.remove()
     },

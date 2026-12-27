@@ -165,6 +165,17 @@
 .glass-room [data-down] .chat-log ul { justify-content: flex-start; }
 .glass-room[data-video-fit=cover] .player-stage > video { object-fit: cover; }
 .glass-room .player-stage:has(> iframe) { container-type: size; }
+.youtube-click-surface { display: none; }
+.youtube-click-surface[data-pass] { pointer-events: none; }
+.glass-room .player-stage > .youtube-click-surface {
+  display: block;
+  position: absolute;
+  inset: 50px 0 80px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: default;
+}
 /* Embedded players do their own letterboxing. Fill using their usual 16:9 viewport. */
 .glass-room[data-video-fit=cover] .player-stage > iframe:not(:fullscreen) {
   width: max(100cqw, 100cqh * 16 / 9); height: max(100cqh, 100cqw * 9 / 16);
