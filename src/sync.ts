@@ -313,7 +313,7 @@ export class RoomPlayer {
     previousPlayer?.destroy()
     const placeholder = document.createElement('span')
     placeholder.className = 'player-placeholder'
-    placeholder.textContent = this.media.provider === 'youtube' && !this.youtubeConsent ? 'YouTube' : 'Загружаем видео…'
+    placeholder.textContent = this.media.provider === 'youtube' && !this.youtubeConsent ? 'YouTube' : ''
     this.stage.replaceChildren(placeholder)
     if (this.media.provider === 'youtube' && !this.youtubeConsent) return
     if (recoveringPlayback && current && startPosition !== undefined) {

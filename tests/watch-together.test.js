@@ -347,6 +347,41 @@ async function delayRoomMessages(page, delayMs, downMs = delayMs) {
   }
 }
 
+test('Заставка объединяет вход и загрузку, а при обрыве оставляет кадр на месте', { timeout: 25000 }, async (t) => {
+  const app = await startServer({ port: 0 })
+  t.after(() => app.close())
+  const browser = await chromium.launch({ executablePath: process.env.NRAVE_CHROMIUM_EXECUTABLE })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1024, height: 550 } })
+  const wire = await delayRoomMessages(page, 5)
+  const join = Promise.withResolvers()
+  const media = Promise.withResolvers()
+  await page.route('**/join', async route => { await join.promise; await route.continue() })
+  await page.route('**/demo.webm*', async route => { await media.promise; await route.continue() })
+  await page.goto(app.origin)
+  await page.getByRole('button', { name: 'Создать комнату', exact: true }).click()
+  const loading = page.locator('#connection')
+  await loading.waitFor({ state: 'attached' })
+  await wait(200)
+  assert.equal(await loading.isVisible(), false)
+  await loading.waitFor()
+  assert.equal(await loading.innerText(), 'Подключаемся к комнате')
+  join.resolve()
+  await page.locator('#connection[data-state="connected"]').waitFor()
+  assert.equal(await loading.innerText(), 'Загружаем видео')
+  assert.equal(await page.locator('#player-message').isVisible(), false)
+  media.resolve()
+  await loading.waitFor({ state: 'hidden' })
+  const video = page.locator('#room-video')
+  const frame = await video.boundingBox()
+  await wire.disconnect()
+  await page.getByText('Восстанавливаем связь', { exact: true }).waitFor()
+  assert.deepEqual(await video.boundingBox(), frame)
+  await page.getByRole('button', { name: 'Подключиться снова' }).click()
+  await page.locator('#connection[data-state="connected"]').waitFor({ state: 'attached' })
+  await page.locator('#player-message').waitFor({ state: 'hidden' })
+})
+
 async function clearMediaEvents(pages) {
   await Promise.all(pages.map((page) => page.evaluate(() => { window.mediaEvents.length = 0 })))
 }

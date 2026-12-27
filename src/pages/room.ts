@@ -44,7 +44,38 @@ function renderPresence(presence: Presence, role: Role) {
   if (role === 'host') element('invite-room').hidden = !presence.canInvite
 }
 
-function renderRoom(app: HTMLElement, roomId: string, role: Role) {
+function createRoomLoading(app: HTMLElement) {
+  const overlay = document.createElement('div')
+  overlay.className = 'room-loading'
+  overlay.id = 'connection'
+  overlay.setAttribute('role', 'status')
+  overlay.innerHTML = `<svg width="46" height="38" viewBox="0 0 46 38" aria-hidden="true">
+    <path fill="currentColor" d="M3 35V3h8l16 21V3h7v32h-8L10 14v21Z M38 12l7 7-7 7Z"/>
+  </svg><i aria-hidden="true"></i><span></span>`
+  const text = overlay.querySelector('span')!
+  let timer: number | undefined
+  function show(label: string, compact = false) {
+    if (!label) {
+      window.clearTimeout(timer)
+      timer = undefined
+      overlay.classList.remove('visible')
+      return
+    }
+    overlay.classList.toggle('compact', compact)
+    if (text.textContent !== label) {
+      text.textContent = label
+      if (overlay.classList.contains('visible') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        text.animate([{ opacity: 0 }, { opacity: 1 }], 220)
+      }
+    }
+    if (timer === undefined) timer = window.setTimeout(() => overlay.classList.add('visible'), 500)
+  }
+  app.replaceChildren(overlay)
+  show('Подключаемся к комнате')
+  return { overlay, show }
+}
+
+function renderRoom(app: HTMLElement, roomId: string, role: Role, loading: ReturnType<typeof createRoomLoading>) {
   const host = role === 'host'
   document.title = 'Комната просмотра — NRAVE'
   document.body.classList.add('room-page')
@@ -82,8 +113,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
         <div class="room-main">
         <section class="player-panel" aria-labelledby="media-title">
           <h2 class="sr-only" id="media-title">Тестовое видео</h2>
-          <div class="player-stage" id="player-stage"><span class="player-placeholder">Загружаем видео…</span></div>
-          <div class="connection-badge" id="connection" role="status"><span class="status-dot" aria-hidden="true"></span><span id="connection-text">Подключаемся</span></div>
+          <div class="player-stage" id="player-stage"></div>
           <button type="button" id="enable-sound" hidden>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4 5 9H2v6h3l6 5zM15 9q3 3 0 6M18 5q7 7 0 14"/></svg>
             Включить звук
@@ -161,8 +191,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   const peerStatusLabel = element('peer-status-label')
 
   const rememberPosition = host ? trackWatchBookmark() : undefined
-  const connection = element('connection')
-  const connectionText = element('connection-text')
+  stage.after(loading.overlay)
   const mediaTitle = element('media-title')
   const renderParticipants = bindParticipants(roomId, role, () => forgetInvite(roomId))
   const enableSound = element('enable-sound')
@@ -181,6 +210,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
     replaced: 'Комната в другой вкладке', closed: 'Комната закрыта', removed: 'Доступ завершён',
   }
   let view: PlayerView
+  let readyPlayer: Element | null = null
   let presence: Presence | undefined
   let presenceAt = 0
   let actionForMessage: (() => void) | undefined
@@ -213,10 +243,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
   function renderView(next: PlayerView) {
     if (host && next.connection === 'closed' && view?.connection !== 'closed') forgetInvite(roomId)
     view = next
-    const label = connectionLabels[view.connection]
-    if (connectionText.textContent !== label) connectionText.textContent = label
-    connection.dataset.state = view.connection
-    connection.hidden = view.connection === 'connected' || view.connection === 'closed' || view.connection === 'removed' || view.connection === 'replaced' || view.connection === 'reconnecting'
+    loading.overlay.dataset.state = view.connection
     chat.setConnection(view.connection)
     stage.setAttribute('aria-busy', String(view.preparing || view.buffering))
     stage.inert = view.waitingForRutube
@@ -256,7 +283,7 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
       buttonLabel = 'На главную'
       actionForMessage = () => location.assign('/')
     } else if (view.connection === 'reconnecting') {
-      notice = 'Восстанавливаем соединение с комнатой.'
+      notice = 'Восстанавливаем связь'
       buttonLabel = 'Подключиться снова'
       actionForMessage = () => player.connection.reconnect()
     } else if (view.error) {
@@ -277,8 +304,6 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
       notice = 'Готовим синхронный запуск…'
     } else if (view.startError) {
       notice = view.startError
-    } else if (!view.consentNeeded && (view.buffering || (view.connection === 'connected' && !view.ready))) {
-      notice = 'Загружаем видео…'
     }
     if (view.connection === 'connected' && view.controller === role && !buttonLabel) {
       if (view.waitingToStart?.some((member) => member !== role)) {
@@ -290,6 +315,17 @@ function renderRoom(app: HTMLElement, roomId: string, role: Role) {
         actionForMessage = () => player.skipWait()
       }
     }
+    const reconnecting = view.connection === 'reconnecting'
+    playerMessage.classList.toggle('reconnecting', reconnecting)
+    if (reconnecting) playerAction.setAttribute('aria-label', buttonLabel)
+    else playerAction.removeAttribute('aria-label')
+    if (!notice && buttonLabel) notice = 'Ждём готовности участника'
+    const pending = !notice && !view.consentNeeded
+    if (view.ready) readyPlayer = stage.firstElementChild
+    if (pending && view.connection === 'connecting') loading.show('Подключаемся к комнате')
+    else if (pending && view.connection === 'resuming') loading.show(connectionLabels.resuming, true)
+    else if (pending && (!view.ready || view.buffering)) loading.show('Загружаем видео', !!readyPlayer && readyPlayer === stage.firstElementChild)
+    else loading.show('')
     if (playerMessageText.textContent !== notice) playerMessageText.textContent = notice
     playerMessage.hidden = !notice
     enableSound.hidden = !view.offerSound || Boolean(notice)
@@ -562,23 +598,20 @@ function bindCloseRoom(roomId: string, dismissRoomMenu: () => void) {
 }
 
 export async function enterRoom(app: HTMLElement, roomId: string) {
-  const loading = window.setTimeout(() => {
-    app.innerHTML = '<progress class="room-loading" aria-label="Подключение к комнате"></progress>'
-  }, 700)
+  const loading = createRoomLoading(app)
   try {
     await post('/api/session')
     const invite = new URLSearchParams(location.hash.slice(1)).get('invite')
     const { role } = await post<{ role: Role }>(`/api/rooms/${roomId}/join`, { invite })
     if (location.hash) history.replaceState(null, '', location.pathname)
-    renderRoom(app, roomId, role)
+    renderRoom(app, roomId, role, loading)
   } catch (failure) {
+    loading.show('')
     if (failure instanceof ApiError && failure.status === 404 && failure.path === `/api/rooms/${roomId}/join`) {
       if (location.hash) history.replaceState(null, '', location.pathname)
       const home = await import('./home.js').catch(() => null)
       if (home) return home.showClosedRoom(app)
     }
     showRoomError(app, messageOf(failure))
-  } finally {
-    window.clearTimeout(loading)
   }
 }
